@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -98,8 +99,10 @@ class MirrorCLITest(unittest.TestCase):
         self.assertTrue(snapshot["published"])
         detail = json.loads((site / "api" / "reports" / "2026-08-29").read_text(encoding="utf-8"))
         self.assertIn("只读 Web 工作台", detail["body"])
-        self.assertTrue((site / "index.html").is_file())
-        self.assertTrue((site / "assets" / "app.js").is_file())
+        html = (site / "index.html").read_text(encoding="utf-8")
+        script = (site / "assets" / "app.js").read_bytes()
+        revision = hashlib.sha256(script).hexdigest()[:16]
+        self.assertIn(f'src="assets/app.js?v={revision}"', html)
         # 站点可以挂在子路径（如 /lifeos/）下：前端只用相对路径引用资源和接口
         front = (site / "index.html", site / "assets" / "app.js", site / "assets" / "app.css")
         self.assertFalse([

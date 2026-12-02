@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import json
+import hashlib
 import ipaddress
+import json
 import socket
 import subprocess
 from http import HTTPStatus
@@ -37,7 +38,11 @@ STATIC_FILES = {
 
 
 def _static_bytes(name: str) -> bytes:
-    return resources.files("lifeos_web").joinpath("static", *Path(name).parts).read_bytes()
+    body = resources.files("lifeos_web").joinpath("static", *Path(name).parts).read_bytes()
+    if name == "index.html":
+        revision = hashlib.sha256(_static_bytes("app.js")).hexdigest()[:16]
+        return body.replace(b"__APP_JS_REVISION__", revision.encode("ascii"))
+    return body
 
 
 class LifeOSWebServer(ThreadingHTTPServer):

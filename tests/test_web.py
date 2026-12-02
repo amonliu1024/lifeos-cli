@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import http.client
 import json
 import subprocess
@@ -261,6 +262,11 @@ class WebServerTest(unittest.TestCase):
             self.assertIn("aria-modal=\"true\"", html)
             self.assertEqual("no-store", response.headers["Cache-Control"])
             self.assertIn("connect-src 'self'", response.headers["Content-Security-Policy"])
+
+        src = html.split('<script src="', 1)[1].split('"', 1)[0]
+        with urlopen(self.base_url + "/" + src, timeout=2) as response:
+            revision = hashlib.sha256(response.read()).hexdigest()[:16]
+            self.assertEqual(f"assets/app.js?v={revision}", src)
 
         with urlopen(self.base_url + "/assets/lifeos-logo.svg", timeout=2) as response:
             self.assertEqual("image/svg+xml", response.headers["Content-Type"])
