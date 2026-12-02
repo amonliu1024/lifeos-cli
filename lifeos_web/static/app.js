@@ -174,11 +174,13 @@ function projectDay(project, day) {
   return `${name}<span>${monthDay(day)}</span>`;
 }
 
-function entryLine(entry, { aside = "", sub = "", badge = "" } = {}) {
+function entryLine(entry, { aside = "", sub = "" } = {}) {
+  const owner = entry.kind === "task" ? entry.owner : null;
+  const badge = owner ? ownerMark(owner) : "";
   const classes = ["entry-line", `is-${entry.kind}`];
   if (["done", "converted"].includes(entry.status)) classes.push("is-done");
   if (entry.status === "dropped") classes.push("is-dropped");
-  if (entry.kind === "task" && entry.owner && entry.live) classes.push("is-waiting");
+  if (owner && entry.live) classes.push("is-waiting");
   return `<button class="${classes.join(" ")}" data-open-id="${esc(entry.id)}">
     ${bullet(entry)}
     <span class="entry-body"><span class="entry-text">${esc(entry.text)}</span>${starMark(entry)}${badge}${sub ? `<span class="entry-sub">${esc(sub)}</span>` : ""}</span>
@@ -228,7 +230,6 @@ function doingCards(tasks) {
   })).sort((left, right) => Number(left.key === "") - Number(right.key === "") || left.order - right.order);
   return groups.map(({ members }) => workCard(projectTitle(members[0]), members.map((task) => entryLine(task, {
     aside: dueMark(task.due),
-    badge: task.mine ? "" : ownerMark(task.owner),
   })), { icon: Boolean(members[0].project?.name), count: members.length }));
 }
 
