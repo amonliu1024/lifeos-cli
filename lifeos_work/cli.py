@@ -13,6 +13,7 @@ from .config import (
     ENTRY_STATUS_VALUES,
     PROJECT_TRACKING_STATES,
     SCHEDULE_REASON_CODES,
+    TASK_LIVE_STATUSES,
 )
 from .model import (
     validate_date,
@@ -22,7 +23,7 @@ from .model import (
     validate_nonempty_text,
     validate_quarter,
 )
-from .runtime import command_init, command_refresh, command_validate
+from .runtime import command_init, command_migrate_task_status, command_refresh, command_validate
 from .commands.entries import (
     command_entries,
     command_entry_backfill,
@@ -36,7 +37,6 @@ from .commands.entries import (
     command_task_add,
     command_task_done,
     command_task_reschedule,
-    command_task_schedule,
     command_task_schedule_history,
 )
 from .commands.glossary import command_glossary, command_term_add, command_term_update
@@ -59,9 +59,9 @@ WORK_EPILOG = """查询与写入约定：
   写入命令会在锁内校验并更新声明的事实源，同时刷新派生视图并追加不可变 events.jsonl；跨事实源写入会先备份完整 Runtime，refresh 只重建视图，validate 只读校验。
   --source 是本次记录的事实来源（可重复；多数写入必填），写进审计事件；--idempotency-key 是重试时使用的稳定键，命中后不重复写入。
   每一笔只保留一句进展（--note）：还在账上时写现在怎样，了结时写完成了什么、为什么划掉或疑问的答案，洞见写写进了哪里；每次改动的前后值都在审计事件里，show 会按时间列出。
-  待办的 --due 是结果硬截止，只有 --due 过去才算逾期；7 天内到期算紧急。排到以后（task-schedule）只精确到月。等别人的事记成一条 --owner 是对方的待办。
+  待办的 --due 是结果硬截止，只有 --due 过去才算逾期；7 天内到期算紧急。进行中始终在办，未开始有截止且剩余不超过 14 天时进入在办。等别人的事记成一条 --owner 是对方的待办。
   随记或疑问要转成别的一笔时，在新一笔的 add 命令上用 --from 指向它，原来那笔会标成转成别的。
-  每月初用 brief --mode monthly 做一次月初盘点：久未变化的、排到本月的和所有星标，逐笔给个去向。"""
+  每月初用 brief --mode monthly 做一次月初盘点：未开始且无截止的、久未变化的、需要复核星标的，逐笔给个去向。"""
 
 
 QUERY_EPILOG = "只读命令：不会修改事实源、events.jsonl 或派生视图。"
@@ -72,7 +72,7 @@ DATE_EPILOG = "日期语义：--due 只表示结果硬截止；过了才算逾�
 
 COMMAND_DESCRIPTIONS = {
     "init": "创建全新的当前 Work Runtime，并建立唯一的 ENT-SELF 本人实体；不读取或迁移既有 Runtime。",
-    "now": "只读当前工作视图：待做、等别人、排到以后、没想通的和随记。",
+    "now": "只读工作账本视图：按进行中、等别人、未开始、没想通的和随记分组。查看在办待办用 brief --mode current。",
     "brief": (
         "只读聊天窗口简报。current 按重要紧急四组平铺待办；reminder 只列逾期、7 天内到期和等别人；"
         "closeout 列 18:00 仍逾期的结果；monthly 是月初盘点，列出要逐笔给去向的记录。"
@@ -85,9 +85,8 @@ COMMAND_DESCRIPTIONS = {
     "note-add": "记一条 – 随记：想到的点子或要记住的事，还没决定做，不进待办。",
     "question-add": "记一条 ? 疑问：要查、要问或要拍板的问题，可以标星。",
     "insight-add": "留下一条 ! 洞见：一句判断，--context 写让你想明白的那件事（来由）。只记本人认过有用的。",
-    "entry-update": "修改还没了结的一笔：正文、背景、进展、项目、星标；待办还可改负责人，排到以后的可用 --reopen 取回。已了结的只能改背景和进展的措辞，了结时间不变。",
+    "entry-update": "修改还没了结的一笔：正文、背景、进展、项目、星标；待办还可改负责人或用 --status 更新为进行中、未开始。已了结的只能改背景和进展的措辞，了结时间不变。",
     "task-done": "把待办标为完成 ✓，--note 写完成了什么。",
-    "task-schedule": "把待办排到以后某个月 <；到那个月之前不出现在当前简报。",
     "task-reschedule": "只调整待办的截止时间，并把每次变化追加到截止时间历史。",
     "task-schedule-history": "只读指定待办的截止时间历史。",
     "question-answer": "疑问想通了：--note 写答案；答案是一条洞见时用 --by 指向它。",
@@ -102,13 +101,14 @@ COMMAND_DESCRIPTIONS = {
     "review": "只读生成一个月度、季度或半年度复盘：完成的待办和新留下的洞见；必须显式指定一个周期。",
     "changes": "只读读取不可变变更记录；无时间窗默认返回最近 20 条，提供时间窗时默认返回窗口内全部事件。",
     "refresh": "重建当前派生 Markdown 视图；不改变事实 JSON 或 events.jsonl。",
+    "migrate-task-status": "备份 Work Runtime，将旧的按月排期待办迁移到未开始，并保留原月份的历史记录。",
     "validate": "只读校验当前事实源、项目跟踪关系、不可变变更记录和派生视图的一致性。",
 }
 
 
 COMMAND_SUMMARIES = {
     "init": "初始化新的 Work Runtime（写入）",
-    "now": "显示当前工作视图（只读）",
+    "now": "按状态显示工作账本（只读）",
     "brief": "生成聊天窗口简报（只读）",
     "entries": "列出记下的每一笔（无过滤时全量）",
     "projects": "列出项目引用（无过滤时全量）",
@@ -120,7 +120,6 @@ COMMAND_SUMMARIES = {
     "insight-add": "留下一条 ! 洞见（写入）",
     "entry-update": "修改一笔（写入）",
     "task-done": "完成待办 ✓（写入）",
-    "task-schedule": "把待办排到以后某个月 <（写入）",
     "task-reschedule": "调整待办截止时间（写入）",
     "task-schedule-history": "查看待办截止时间历史（只读）",
     "question-answer": "疑问想通了（写入）",
@@ -274,7 +273,7 @@ def register_work_parser(domains):
     add_source_argument(command, required=True)
     command.set_defaults(handler=command_init)
 
-    command = commands.add_parser("now", help="显示当前工作视图")
+    command = commands.add_parser("now", help="按状态显示工作账本")
     command.set_defaults(handler=command_now)
 
     command = commands.add_parser("brief", help="生成聊天窗口简报")
@@ -291,7 +290,7 @@ def register_work_parser(domains):
     command.add_argument(
         "--status",
         choices=ENTRY_STATUS_VALUES,
-        help="按状态过滤：open 待做/记着/没想通/有效，scheduled 排到以后，done 完成/想通了，converted 转成别的，dropped 划掉/退役。",
+        help="按状态过滤：open 进行中/记着/没想通/有效，not_started 未开始，done 完成/想通了，converted 转成别的，dropped 划掉/退役。",
     )
     command.add_argument(
         "--live",
@@ -344,6 +343,7 @@ def register_work_parser(domains):
     add_from_argument(command)
     command.add_argument("--star", action="store_true", help="标星：这件事重要。")
     command.add_argument("--due", type=validate_date, metavar="YYYY-MM-DD", help="结果硬截止日期。")
+    command.add_argument("--status", choices=TASK_LIVE_STATUSES, default="open", help="open 进行中（默认），not_started 未开始。")
     command.add_argument(
         "--note",
         type=validate_nonempty_text,
@@ -353,7 +353,7 @@ def register_work_parser(domains):
         "--owner",
         type=validate_nonempty_text,
         metavar="NAME",
-        help="负责人名字；省略表示你自己。写了别人，就进简报的「等别人」。",
+        help="负责人名字；省略表示你自己。别人负责且进入在办范围时，显示在简报的「等别人」。",
     )
     command.set_defaults(handler=command_task_add)
 
@@ -397,7 +397,7 @@ def register_work_parser(domains):
     owner_change = command.add_mutually_exclusive_group()
     owner_change.add_argument("--owner", type=validate_nonempty_text, metavar="NAME", help="改成别人负责。")
     owner_change.add_argument("--mine", action="store_true", help="改回自己负责。")
-    command.add_argument("--reopen", action="store_true", help="把排到以后的待办取回成待做。")
+    command.add_argument("--status", choices=TASK_LIVE_STATUSES, help="待办状态：open 进行中，not_started 未开始。改变状态时必须提供 --source。")
     add_source_argument(command)
     add_idempotency_argument(command)
     command.set_defaults(handler=command_entry_update)
@@ -408,14 +408,6 @@ def register_work_parser(domains):
     add_source_argument(command, required=True)
     add_idempotency_argument(command)
     command.set_defaults(handler=command_task_done)
-
-    command = commands.add_parser("task-schedule", help="把待办排到以后某个月")
-    command.add_argument("id", help="待办 ID（TASK-*）。")
-    command.add_argument("--month", required=True, type=validate_month, metavar="YYYY-MM", help="排到哪个月；必须是以后的月份。")
-    command.add_argument("--note", type=validate_nonempty_text, help="为什么现在不做；可选。")
-    add_source_argument(command, required=True)
-    add_idempotency_argument(command)
-    command.set_defaults(handler=command_task_schedule)
 
     command = commands.add_parser("task-reschedule", help="调整待办截止时间")
     command.add_argument("id", help="待办 ID（TASK-*）。")
@@ -537,6 +529,11 @@ def register_work_parser(domains):
 
     command = commands.add_parser("refresh", help="重建当前派生视图")
     command.set_defaults(handler=command_refresh)
+
+    command = commands.add_parser("migrate-task-status", help="迁移旧待办状态（写入）")
+    add_source_argument(command, required=True)
+    add_idempotency_argument(command)
+    command.set_defaults(handler=command_migrate_task_status)
 
     command = commands.add_parser("validate", help="验证当前事实源、内部审计与派生视图")
     command.set_defaults(handler=command_validate)

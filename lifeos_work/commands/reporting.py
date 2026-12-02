@@ -55,6 +55,8 @@ def command_show(args):
         if event.get("status_from") or event.get("status_to"):
             line += f"（{event.get('status_from') or '—'} → {event.get('status_to')}）"
         print(line)
+        if month := (event.get("legacy_task_months") or {}).get(args.id):
+            print(f"  原排期：{month}（迁移为未开始）")
         for field, change in (event.get("field_changes") or {}).items():
             label = _field_label(field, kind, statuses.get(event.get("event_id")))
             print(f"  {label}：{_field_value(field, change.get('to'))}")

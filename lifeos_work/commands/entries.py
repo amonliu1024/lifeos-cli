@@ -116,7 +116,7 @@ def add_entry(args, kind, prepare=None):
             entry_id=entry["id"],
             related_entry_id=source["id"] if source else None,
             sources=args.source,
-            status_change=(None, "open", entry.get("note")),
+            status_change=(None, entry["status"], entry.get("note")),
         )
         if kind == "task" and entry.get("due"):
             event["schedule"] = {"due": entry["due"]}
@@ -125,6 +125,7 @@ def add_entry(args, kind, prepare=None):
 
 def command_task_add(args):
     def prepare(entry, _entries):
+        entry["status"] = args.status
         entry["due"] = args.due
         entry["owner"] = args.owner
         entry["note"] = args.note
@@ -182,6 +183,10 @@ def update_entry(args, kinds, summary, event_kind, change):
         data["updated_at"] = timestamp
         after = entry.get("status")
         changed = before != after
+        field_changes = tracked_changes(previous, entry)
+        event_note = entry.get("note")
+        if event_kind == "entry_updated" and "note" not in field_changes:
+            event_note = None
         event = make_event(
             tx.events,
             args,
@@ -190,8 +195,8 @@ def update_entry(args, kinds, summary, event_kind, change):
             entry_id=args.id,
             related_entry_id=entry.get("ref") if changed else None,
             sources=args.source,
-            status_change=(before, after, entry.get("note")) if changed else None,
-            field_changes=tracked_changes(previous, entry),
+            status_change=(before, after, event_note) if changed else None,
+            field_changes=field_changes,
         )
         tx.commit("entries", event)
 
@@ -208,7 +213,7 @@ def require_editable(entry, args):
         or args.unstar
         or args.owner is not None
         or args.mine
-        or args.reopen
+        or args.status is not None
     )
     if not wording_only:
         label = status_label(entry.get("kind"), entry.get("status"))
@@ -251,13 +256,12 @@ def command_entry_update(args):
             if kind != "task":
                 fail("只有待办有负责人")
             set_field("owner", None if args.mine else args.owner)
-        if args.reopen:
-            if kind != "task" or entry.get("status") != "scheduled":
-                fail("--reopen 只用于排到以后的待办")
-            set_field("status", "open")
-            set_field("month", None)
-            if args.note is None:
-                set_field("note", None)
+        if args.status is not None:
+            if kind != "task":
+                fail("--status 只用于未了结的待办")
+            if args.status != entry["status"] and not args.source:
+                fail("改变待办状态必须提供 --source")
+            set_field("status", args.status)
         if not changes:
             fail("没有提供任何实际更新")
         return ", ".join(dict.fromkeys(changes))
@@ -271,24 +275,9 @@ def command_task_done(args):
             fail(f"{entry['id']} 已经{status_label('task', entry.get('status'))}")
         entry["status"] = "done"
         entry["note"] = args.note
-        entry["month"] = None
         return args.note
 
     update_entry(args, {"task"}, "完成待办", "task_done", change)
-
-
-def command_task_schedule(args):
-    def change(_tx, entry, _entries):
-        if not is_live(entry):
-            fail(f"{entry['id']} 已经{status_label('task', entry.get('status'))}")
-        if args.month <= now().strftime("%Y-%m"):
-            fail("--month 必须是以后的月份；这个月还要做就保持待做")
-        entry["status"] = "scheduled"
-        entry["month"] = args.month
-        entry["note"] = args.note
-        return f"排到 {args.month}"
-
-    update_entry(args, {"task"}, "排到以后", "task_scheduled", change)
 
 
 def command_task_reschedule(args):
@@ -412,8 +401,6 @@ def command_entry_drop(args):
         entry["status"] = "dropped"
         entry["note"] = args.note
         entry["ref"] = args.by
-        if entry["kind"] == "task":
-            entry["month"] = None
         return args.note
 
     update_entry(args, None, "划掉", "entry_dropped", change)

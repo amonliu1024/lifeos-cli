@@ -15,6 +15,7 @@ from lifeos_projects.catalog import discover_projects
 from lifeos_sessions.core import TimeWindow
 from lifeos_sessions.store import SessionsStore
 from lifeos_work.commands.reporting import _within_window
+from lifeos_work.model import is_live
 
 from . import store
 
@@ -189,7 +190,7 @@ def _work_summary(data_dir: Path, window_from: Any, window_to: Any) -> Dict[str,
     same_day_entries: List[Dict[str, Any]] = []
     live_tasks_count = 0
     for item in entries:
-        if item.get("kind") == "task" and item.get("status") == "open":
+        if item.get("kind") == "task" and is_live(item):
             live_tasks_count += 1
         if _within_window({"occurred_at": item.get("created_at")}, window_from, window_to):
             same_day_entries.append({

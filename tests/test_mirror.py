@@ -124,6 +124,17 @@ class MirrorCLITest(unittest.TestCase):
         self.assertTrue(json.loads(result.stdout)["dry_run"])
         self.assertIn("cd+++++++ data/", result.stderr)
 
+    def test_push_refuses_a_ledger_with_an_interrupted_work_transaction(self):
+        self.write_runtime()
+        self.run_cli("config", "mirror", "--target", "lab:mirror")
+        (self.runtime / ".work-transaction-interrupted").mkdir()
+
+        result = self.run_cli("push", "--json", check=False)
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("发现未完成的 Work 事务", result.stderr)
+        self.assertFalse(self.args_file.exists())
+
     def test_push_stages_company_time_once_for_recovery_and_web(self):
         self.write_runtime()
         self.run_cli("company-time", "set", "2026-10-31", "--start", "10:00", "--end", "2026-11-01 00:40")

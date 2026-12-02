@@ -38,6 +38,11 @@ const labels = {
 };
 
 const kindLabels = { task: "待办", note: "随记", question: "疑问", insight: "洞见" };
+const beijingDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short" });
+
+function workDate() {
+  return state.snapshot.published ? beijingDate.format(new Date()) : state.snapshot.reference_date;
+}
 
 function esc(value) {
   return String(value ?? "")
@@ -54,7 +59,7 @@ function text(value, fallback = "—") {
 
 function stateClass(value) {
   if (["open", "confirmed"].includes(value)) return "is-blue";
-  if (["scheduled", "draft"].includes(value)) return "is-amber";
+  if (value === "draft") return "is-amber";
   return "";
 }
 
@@ -100,11 +105,11 @@ function emptyState(message) {
   return `<section class="empty-state"><div class="empty-mark">∿</div><p>${esc(message)}</p></section>`;
 }
 
-// 子弹笔记的记号：手画的线性 SVG，线条故意不完全规整。完成用对号，排到以后用 <，转成别的用 >。
+// 子弹笔记的记号：未开始是空心点，完成用对号，转成别的用 >。
 const MARKS = {
   task: `<path class="is-filled" d="M8.3 5.5c1.5.1 2.6 1.3 2.4 2.7-.1 1.4-1.4 2.4-2.8 2.2-1.4-.1-2.4-1.3-2.2-2.7.1-1.3 1.3-2.3 2.6-2.2z"/>`,
   done: `<path d="M3.6 8.6c1.1.9 2 1.9 2.9 3 1.7-2.8 3.7-5.4 6.1-7.8"/>`,
-  scheduled: `<path d="M10.9 4.2C9 5.6 7.1 6.8 5.1 8.1c1.9 1.3 3.9 2.5 5.8 3.9"/>`,
+  not_started: `<circle cx="8" cy="8" r="2.4"/>`,
   converted: `<path d="M5.1 4.2c1.9 1.4 3.8 2.6 5.8 3.9-1.9 1.3-3.9 2.6-5.8 3.9"/>`,
   note: `<path d="M4.1 8.4c2.6-.4 5.2-.1 7.8-.5"/>`,
   question: `<path d="M5.8 6c.1-1.5 1.2-2.4 2.5-2.3 1.3.1 2.3 1.1 2.1 2.4-.2 1-1 1.5-1.7 1.9-.6.4-.9.9-.9 1.7"/><path d="M7.8 12.3h.1"/>`,
@@ -123,7 +128,7 @@ function svg(body) {
 }
 
 function markName(entry) {
-  if (["done", "scheduled", "converted"].includes(entry.status)) return entry.status;
+  if (["done", "not_started", "converted"].includes(entry.status)) return entry.status;
   return entry.kind;
 }
 
@@ -140,25 +145,12 @@ function monthDay(value) {
   return month && day ? `${month}/${day}` : esc(value);
 }
 
-function monthLabel(value) {
-  const [year, month] = String(value || "").split("-").map(Number);
-  if (!year || !month) return esc(value);
-  return year === new Date().getFullYear() ? `${month} 月` : `${year} 年 ${month} 月`;
-}
-
-function daysUntil(value) {
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const due = new Date(`${value}T00:00:00+08:00`);
-  return Number.isNaN(due.getTime()) ? null : Math.round((due - today) / 86400000);
-}
-
 // 截止只在有的时候写：普通的灰色日期，快到期的橙色写剩几天，过期的红色写逾期几天；前面的小圆点跟着变色。
-function dueMark(value) {
+function dueMark({ due: value, days_until_due: snapshotDays }, referenceDate) {
   if (!value) return "";
-  const days = daysUntil(value);
+  const elapsed = (Date.parse(referenceDate) - Date.parse(state.snapshot.reference_date)) / 86400000;
+  const days = snapshotDays - elapsed;
   const title = `截止 ${esc(value)}`;
-  if (days === null) return `<span class="due-mark" title="${title}">${esc(value)}</span>`;
   if (days < 0) return `<span class="due-mark is-overdue" title="${title}">逾期 ${-days} 天</span>`;
   if (days === 0) return `<span class="due-mark is-urgent" title="${title}">今天到期</span>`;
   if (days <= state.snapshot.urgent_window_days) return `<span class="due-mark is-urgent" title="${title}">${days} 天后</span>`;
@@ -220,25 +212,24 @@ function momentValue(value) {
 }
 
 // 在办：自己的按简报的重要紧急顺序排在前，等别人的跟在同一个项目的最后；项目按组里最靠前的那条排。
-function doingCards(tasks) {
-  const doing = tasks.filter((task) => task.current)
-    .sort((left, right) => Number(!left.mine) - Number(!right.mine) || left.rank - right.rank);
+function doingCards(tasks, referenceDate) {
+  const doing = tasks.sort((left, right) => Number(!left.mine) - Number(!right.mine) || left.rank - right.rank);
   const groups = [...groupBy(doing, (task) => task.project?.key || "").entries()].map(([key, members]) => ({
     key,
     members,
     order: Math.min(...members.map((task) => (task.mine ? task.rank : task.rank + doing.length))),
   })).sort((left, right) => Number(left.key === "") - Number(right.key === "") || left.order - right.order);
   return groups.map(({ members }) => workCard(projectTitle(members[0]), members.map((task) => entryLine(task, {
-    aside: dueMark(task.due),
+    aside: dueMark(task, referenceDate),
+    sub: task.status === "not_started" ? task.status_label : "",
   })), { icon: Boolean(members[0].project?.name), count: members.length }));
 }
 
-function laterCards(tasks) {
-  const later = tasks.filter((task) => task.status === "scheduled" && !task.current)
-    .sort((left, right) => String(left.month).localeCompare(String(right.month)));
+function laterCards(tasks, referenceDate) {
+  const later = tasks.sort((left, right) => (left.due ?? "9999").localeCompare(right.due ?? "9999"));
   return [...groupBy(later, (task) => task.project?.key || "").entries()]
     .sort(([left], [right]) => Number(left === "") - Number(right === ""))
-    .map(([, members]) => workCard(projectTitle(members[0]), members.map((task) => entryLine(task, { aside: monthLabel(task.month) })), {
+    .map(([, members]) => workCard(projectTitle(members[0]), members.map((task) => entryLine(task, { aside: dueMark(task, referenceDate) })), {
       icon: Boolean(members[0].project?.name),
       count: members.length,
     }));
@@ -246,8 +237,7 @@ function laterCards(tasks) {
 
 // 已结束：完成和划掉放在一起，按时间（了结的月份）或按项目分组；默认只展开最近的一组。
 function closedCards(tasks) {
-  const closed = tasks.filter((task) => ["done", "dropped"].includes(task.status))
-    .sort((left, right) => momentValue(right.updated_at) - momentValue(left.updated_at));
+  const closed = tasks.sort((left, right) => momentValue(right.updated_at) - momentValue(left.updated_at));
   const byMonth = state.closedGroup === "month";
   const groups = groupBy(closed, (task) => (byMonth ? String(task.updated_at).slice(0, 7) : projectTitle(task)));
   // 最近的一组变了（第一次出现分组、跨月、换分组方式）就回到默认：只展开最近的一组。
@@ -274,16 +264,18 @@ function closedCards(tasks) {
 function renderWork() {
   const tasks = state.snapshot.entries.filter((entry) => entry.kind === "task");
   const mode = state.workMode;
-  const cards = { doing: doingCards, later: laterCards, closed: closedCards }[mode](tasks);
-  const count = {
-    doing: tasks.filter((task) => task.current).length,
-    later: tasks.filter((task) => task.status === "scheduled" && !task.current).length,
-    closed: tasks.filter((task) => ["done", "dropped"].includes(task.status)).length,
-  }[mode];
-  const empty = { doing: "现在没有在办的待办。", later: "没有排到以后的待办。", closed: "还没有结束的待办。" }[mode];
+  const referenceDate = workDate();
+  const visible = tasks.filter((task) => {
+    const current = task.current_from ? task.current_from <= referenceDate : task.current;
+    if (mode === "doing") return current;
+    if (mode === "later") return task.live && !current;
+    return !task.live;
+  });
+  const cards = { doing: doingCards, later: laterCards, closed: closedCards }[mode](visible, referenceDate);
+  const empty = { doing: "现在没有在办的待办。", later: "没有留到以后的待办。", closed: "还没有结束的待办。" }[mode];
   const controls = segmented("work", mode, [["doing", "在办"], ["later", "以后"], ["closed", "已结束"]])
     + (mode === "closed" ? `<span class="heading-divider"></span>${segmented("closed", state.closedGroup, [["month", "按时间"], ["project", "按项目"]])}` : "");
-  app.innerHTML = `${viewHeading({ doing: "在办", later: "以后", closed: "已结束" }[mode], count, controls)}
+  app.innerHTML = `${viewHeading({ doing: "在办", later: "以后", closed: "已结束" }[mode], visible.length, controls)}
     ${cards.length ? `<section class="work-list">${cards.join("")}</section>` : emptyState(empty)}`;
 }
 
@@ -573,10 +565,10 @@ function earlierLabel(count) {
 function openDetail(id) {
   const item = findRecord(id);
   if (!item) return;
-  // 头部三行：记号引出记法、状态（默认状态不写）和 ID → 正文 → 与列表右侧同一写法的项目与截止，没有就不出这一行。
-  const kind = `${bullet(item)}<span>${esc(kindLabels[item.kind] || "")}</span>${item.status === "open" ? "" : `<span aria-hidden="true">·</span><span>${esc(item.status_label || item.status)}</span>`}<span class="aside-divider"></span><span class="id-label">${esc(item.id)}</span>`;
+  const showStatus = item.kind === "task" || item.status !== "open";
+  const kind = `${bullet(item)}<span>${esc(kindLabels[item.kind] || "")}</span>${showStatus ? `<span aria-hidden="true">·</span><span>${esc(item.status_label || item.status)}</span>` : ""}<span class="aside-divider"></span><span class="id-label">${esc(item.id)}</span>`;
   const project = item.project?.name ? `<span class="aside-project">${svg(ICONS.folder)}<span>${esc(item.project.name)}</span></span>` : "";
-  const due = item.kind === "task" && item.due ? (item.live ? dueMark(item.due) : `<span class="due-mark" title="截止 ${esc(item.due)}">截止 ${monthDay(item.due)}</span>`) : "";
+  const due = item.kind === "task" && item.due ? (item.live ? dueMark(item, workDate()) : `<span class="due-mark" title="截止 ${esc(item.due)}">截止 ${monthDay(item.due)}</span>`) : "";
   const header = `<p class="detail-kind${item.status === "dropped" ? " is-dropped" : ""}">${kind}</p><h2>${text(item.text)}${starMark(item)}</h2>
     ${project || due ? `<div class="detail-meta">${project}${project && due ? '<span class="aside-divider"></span>' : ""}${due}</div>` : ""}`;
   const refTitle = { converted: "转成了", done: "答案来自", dropped: "被它取代" }[item.status] || "指向";
@@ -584,7 +576,6 @@ function openDetail(id) {
     ${progressSection(item)}
     ${detailSection(refTitle, item.ref ? relatedLink(item.ref) : "")}
     ${detailSection("负责人", item.owner ? `<p>${text(item.owner)}</p>` : "")}
-    ${detailSection("排到", item.month ? `<p>${text(item.month)}</p>` : "")}
     ${detailSection(item.kind === "insight" ? "来由" : "背景", item.context ? `<p>${multiline(item.context)}</p>` : "")}
     ${detailSection("正文", item.text ? `<p>${multiline(item.text)}</p>` : "")}
     ${detailSection("记于", `<p>${esc(item.logged_on || "")}</p>`)}`;

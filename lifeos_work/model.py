@@ -19,6 +19,8 @@ from .config import (
     ENTRY_SYMBOLS,
     REVIEWED_KINDS,
     STALE_DAYS,
+    TASK_CURRENT_WINDOW_DAYS,
+    TASK_LIVE_STATUSES,
     TIMEZONE,
     TRACKED_ENTRY_FIELDS,
     URGENT_WINDOW_DAYS,
@@ -255,7 +257,7 @@ def event_entry_ids(event):
             event.get("task_id"),
         )
         if value
-    }
+    } | set(event.get("legacy_task_months") or {})
 
 
 def tracked_values(entry):
@@ -409,9 +411,9 @@ def is_live(entry):
     """Still on the books for briefs and the monthly check (insights excluded)."""
     if entry.get("kind") not in REVIEWED_KINDS:
         return False
-    return entry.get("status") == "open" or (
-        entry.get("kind") == "task" and entry.get("status") == "scheduled"
-    )
+    if entry.get("kind") == "task":
+        return entry.get("status") in TASK_LIVE_STATUSES
+    return entry.get("status") == "open"
 
 
 def is_kept(entry):
@@ -429,16 +431,15 @@ def brief_calendar_label(value):
     return f"{value.month}月{value.day}日"
 
 
-def month_label(value):
-    year, month = value.split("-")
-    return f"{int(month)}月" if year == str(now().year) else f"{year}年{int(month)}月"
+def days_until_due(value, reference_date):
+    target = parsed_date(value)
+    return None if target is None else (target - reference_date).days
 
 
 def brief_date_label(value, reference_date):
-    target = parsed_date(value)
-    if target is None:
+    days = days_until_due(value, reference_date)
+    if days is None:
         return None
-    days = (target - reference_date).days
     if days < 0:
         return f"已逾期 {-days} 天"
     if days == 0:
@@ -449,33 +450,35 @@ def brief_date_label(value, reference_date):
         return "后天到期"
     if days <= URGENT_WINDOW_DAYS:
         return f"{days} 天后到期"
-    return f"{brief_calendar_label(target)}到期"
+    return f"{brief_calendar_label(parsed_date(value))}到期"
 
 
 def is_urgent(task, reference_date):
-    due = parsed_date(task.get("due"))
-    return due is not None and due <= reference_date + timedelta(days=URGENT_WINDOW_DAYS)
+    days = days_until_due(task.get("due"), reference_date)
+    return days is not None and days <= URGENT_WINDOW_DAYS
 
 
 def is_overdue(task, reference_date):
+    days = days_until_due(task.get("due"), reference_date)
+    return days is not None and days < 0
+
+
+def task_current_from(task):
+    """First day an unstarted task with a deadline belongs in the current view."""
+    if task.get("kind") != "task" or task.get("status") != "not_started":
+        return None
     due = parsed_date(task.get("due"))
-    return due is not None and due < reference_date
-
-
-def scheduled_month_arrived(task, reference_date):
-    month = task.get("month")
-    return bool(month) and month <= reference_date.strftime("%Y-%m")
+    if due is None:
+        return None
+    return due - timedelta(days=min(TASK_CURRENT_WINDOW_DAYS, (due - date.min).days))
 
 
 def task_is_current(task, reference_date):
-    """Open tasks, plus scheduled ones whose month has come round."""
-    if task.get("kind") != "task":
-        return False
-    if task.get("status") == "open":
+    """Show ongoing tasks and unstarted tasks whose deadline window has opened."""
+    if task.get("kind") == "task" and task.get("status") == "open":
         return True
-    return task.get("status") == "scheduled" and scheduled_month_arrived(
-        task, reference_date
-    )
+    current_from = task_current_from(task)
+    return current_from is not None and current_from <= reference_date
 
 
 def is_mine(task):
@@ -512,7 +515,7 @@ def last_activity_date(entry):
 
 def is_stale(entry, reference_date):
     """Live entries untouched for STALE_DAYS need a decision in migration."""
-    if not is_live(entry) or entry.get("status") == "scheduled":
+    if not is_live(entry):
         return False
     last = last_activity_date(entry)
     return last is not None and (reference_date - last).days >= STALE_DAYS
@@ -535,6 +538,7 @@ def logged_on(entry):
 __all__ = [
     "brief_calendar_label",
     "brief_date_label",
+    "days_until_due",
     "date_in_period",
     "display_iso_time",
     "entry_matches_query",
@@ -559,7 +563,6 @@ __all__ = [
     "make_event",
     "matches_created_period",
     "matches_period",
-    "month_label",
     "note_versions",
     "now",
     "parse_moment",
@@ -569,9 +572,9 @@ __all__ = [
     "request_fingerprint",
     "review_period_label",
     "schedule_change",
-    "scheduled_month_arrived",
     "source_objects",
     "star_needs_review",
+    "task_current_from",
     "task_is_current",
     "task_quadrant",
     "task_sort_key",

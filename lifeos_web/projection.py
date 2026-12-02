@@ -9,12 +9,15 @@ from typing import Any
 from lifeos_reports import store as report_store
 from lifeos_work.config import ENTRY_SYMBOLS, URGENT_WINDOW_DAYS, note_label, status_label
 from lifeos_work.model import (
+    days_until_due,
     is_kept,
     is_live,
     is_mine,
     logged_on,
     note_versions,
+    now,
     owner_name,
+    task_current_from,
     task_is_current,
     task_quadrant,
     task_sort_key,
@@ -61,6 +64,7 @@ def _entry_projection(
 ) -> dict[str, Any]:
     kind = entry.get("kind")
     current = task_is_current(entry, reference_date)
+    current_from = task_current_from(entry)
     mine = kind == "task" and is_mine(entry)
     return {
         "id": entry.get("id"),
@@ -75,7 +79,7 @@ def _entry_projection(
         "starred": bool(entry.get("starred")),
         "owner": owner_name(entry) if kind == "task" else None,
         "due": entry.get("due"),
-        "month": entry.get("month"),
+        "days_until_due": days_until_due(entry.get("due"), reference_date),
         "context": entry.get("context"),
         "project": _project_summary(projects.get(entry.get("project"))),
         "logged_on": logged_on(entry),
@@ -85,6 +89,7 @@ def _entry_projection(
         "kept": is_kept(entry),
         "mine": mine,
         "current": current,
+        "current_from": current_from.isoformat() if current_from else None,
         "quadrant": task_quadrant(entry, reference_date) if current else None,
     }
 
@@ -142,7 +147,7 @@ def build_snapshot(
     """
 
     projects_data, entries_data, _glossary_data = current_data
-    reference_date = reference_date or date.today()
+    reference_date = reference_date or now().date()
     events_by_entry: dict[str, list[dict[str, Any]]] = {}
     for event in events or []:
         if event.get("entry_id"):
@@ -154,7 +159,7 @@ def build_snapshot(
     ranked = sorted(
         (
             entry for entry in raw_entries
-            if entry.get("kind") == "task" and (task_is_current(entry, reference_date) or is_live(entry))
+            if entry.get("kind") == "task" and is_live(entry)
         ),
         key=lambda entry: task_sort_key(entry, reference_date),
     )

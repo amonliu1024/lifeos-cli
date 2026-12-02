@@ -10,6 +10,8 @@ LifeOS 以一个 Python distribution 和同版本的 `skills/lifeos/` 交付。�
 
 ## 发布与同步
 
+旧 Work 账本需执行一次新版 CLI 的 `work migrate-task-status --source <来源>`，再执行 `work validate`。迁移先在 Runtime 的 `backups/` 保留带校验值的原文件，再更新账本与派生视图。原排期月份可通过 `work show ID` 回查。已有数据迁移后如需切回旧 CLI，应先在副本上验证恢复，避免覆盖迁移后的新增记录。
+
 正式 `vX.Y.Z` Tag 只指向完成候选核验的 Commit；Push 和 Tag 分别授权。新增制品渠道前先确认消费者、上传入口和回滚方式，本 Repo 不假定 PyPI 或自动发布。
 
 分别运行 `scripts/sync-to-smartwork.sh` 和 `scripts/sync-to-ccswitch.sh`，将仓库中的完整 LifeOS Skill 同步到 SmartWork 和 cc-switch，并删除目标中的漂移文件。本机 CLI 用 `scripts/install-local.sh` 从当前工作树离线安装：它用系统 Python 自带的 setuptools 打 wheel，再交给 pipx，不访问任何包索引，因此与 pip 配置和所在网络无关。源码验证、CLI 安装和 Skill 同步不能互相证明。

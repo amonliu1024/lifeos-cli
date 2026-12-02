@@ -89,6 +89,24 @@ class WebProjectionTest(unittest.TestCase):
         self.assertNotIn("path", snapshot["reports"][0])
         self.assertEqual(before, data)
 
+    def test_unstarted_task_uses_snapshot_date_for_placement_and_deadline(self):
+        data = fixture_current_data()
+        task = self.entries(data)[0]
+        task.update(status="not_started", due="2026-09-15", owner="测试同事")
+        cases = [
+            (date(2026, 8, 31), 15, False),
+            (date(2026, 9, 1), 14, True),
+            (date(2026, 9, 15), 0, True),
+        ]
+        for day, days, current in cases:
+            with self.subTest(day=day):
+                snapshot = build_snapshot(data, self.reports_root, reference_date=day)
+                row = next(item for item in snapshot["entries"] if item["id"] == task["id"])
+                self.assertEqual(
+                    (True, current, "未开始", days, "2026-09-01"),
+                    (row["live"], row["current"], row["status_label"], row["days_until_due"], row["current_from"]),
+                )
+
     def test_progress_is_dated_and_earlier_versions_come_from_the_audit_log(self):
         data = list(copy.deepcopy(fixture_current_data()))
         tracked, older = copy.deepcopy(self.entries(data)[:2])

@@ -6,6 +6,7 @@
 
 ### 不兼容变更
 
+- 待办改用「未开始、进行中、完成、划掉」。进行中始终在办，未开始的事项在截止前 14 天进入在办。用 `entry-update --status` 修改这两个状态，旧的按月排期入口移除。已有账本通过 `work migrate-task-status` 备份并迁移，旧月份留在历史中。
 - 移除写入命令的 `--actor-kind` 与 `--actor-name`，`LIFEOS_ACTOR` 环境变量也不再读取：新写入的审计事件不再记录操作者，记录出处看 `--source`。已有事件里的操作者字段保持原样。
 - 移除 `lifeos work migrate-v2`：v1 Runtime 不再能用当前版本迁移，普通命令遇到 v1 Runtime 也不再提示迁移，只报告 Runtime 尚未初始化。
 - 移除 `lifeos reports migrate-activity-ids`：含旧长 Activity ID 的日报不再能用当前版本转换成短 ID。

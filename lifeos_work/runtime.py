@@ -86,6 +86,15 @@ def _pending_transaction_directories():
     )
 
 
+def _require_no_pending_transaction():
+    pending = _pending_transaction_directories()
+    if pending:
+        fail(
+            "发现未完成的 Work 事务，需要先确认恢复结果："
+            + "、".join(str(path) for path in pending)
+        )
+
+
 def read_json(path):
     try:
         with path.open("r", encoding="utf-8") as handle:
@@ -211,6 +220,7 @@ def read_current_data_unvalidated():
 
 
 def read_current_data():
+    _require_no_pending_transaction()
     data = read_current_data_unvalidated()
     errors = current_data_errors(*data, read_events())
     errors.extend(project_registry_errors(data[0]))
@@ -394,7 +404,7 @@ class WorkTransaction:
     def idempotent_result(self):
         return ensure_not_duplicate(self.events, self.args)
 
-    def commit(self, target, event):
+    def commit(self, target, event, *, backup=False):
         targets = (target,) if isinstance(target, str) else tuple(target)
         unknown = [value for value in targets if value not in CURRENT_TARGETS]
         if unknown:
@@ -419,7 +429,7 @@ class WorkTransaction:
         if errors:
             fail("写入结果校验失败：" + "；".join(errors))
         backup_dir = None
-        if len(expected_targets) > 1:
+        if backup or len(expected_targets) > 1:
             backup_name = "transaction-" + now().strftime("%Y%m%dT%H%M%S%f")
             backup_dir = DATA_DIR / "backups" / backup_name
             _ensure_private_directory(backup_dir.parent)
@@ -435,7 +445,7 @@ class WorkTransaction:
                 backup_dir / "manifest.json",
                 {
                     "schema_version": 1,
-                    "operation": "lifeos-multi-target-transaction",
+                    "operation": event["kind"] if backup else "lifeos-multi-target-transaction",
                     "created_at": iso_now(),
                     "source_runtime": str(DATA_DIR),
                     "targets": expected_targets,
@@ -485,19 +495,14 @@ class WorkTransaction:
 
 
 @contextmanager
-def transaction(args):
-    """Hold the Work lock for a validated single-target mutation."""
+def transaction(args, *, legacy_task_status=False):
+    """Hold the Work lock for a validated mutation."""
 
     with exclusive_lock():
-        pending = _pending_transaction_directories()
-        if pending:
-            fail(
-                "发现未完成的 Work 事务，已拒绝继续写入："
-                + "、".join(str(path) for path in pending)
-            )
+        _require_no_pending_transaction()
         stored = list(read_current_data_unvalidated())
         events = read_events()
-        errors = current_data_errors(*stored, events)
+        errors = current_data_errors(*stored, events, legacy_task_status=legacy_task_status)
         if errors:
             fail("当前 Runtime 不符合当前 Schema：\n- " + "\n- ".join(errors))
         registry_errors = project_registry_errors(stored[0])
@@ -506,6 +511,34 @@ def transaction(args):
         current = list(stored)
         current[0] = hydrate_projects_data(stored[0])
         yield WorkTransaction(args, current, events)
+
+
+def command_migrate_task_status(args):
+    with transaction(args, legacy_task_status=True) as tx:
+        if tx.idempotent_result():
+            return
+        entries_data = tx.data("entries")
+        legacy_tasks = [
+            entry for entry in entries_data["entries"]
+            if entry["kind"] == "task" and "month" in entry
+        ]
+        if not legacy_tasks:
+            print("待办已使用当前状态和字段，无需迁移。")
+            return
+        original_months = {}
+        for entry in legacy_tasks:
+            month = entry.pop("month")
+            if entry["status"] == "scheduled":
+                original_months[entry["id"]] = month
+                entry["status"] = "not_started"
+        entries_data["updated_at"] = iso_now()
+        event = make_event(
+            tx.events, args, "task_status_migrated",
+            f"迁移 {len(legacy_tasks)} 条待办，{len(original_months)} 条旧排期转为未开始",
+            sources=args.source,
+        )
+        event["legacy_task_months"] = original_months
+        tx.commit("entries", event, backup=True)
 
 
 def current_validation_errors(check_views=True):

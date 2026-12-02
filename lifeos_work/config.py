@@ -36,15 +36,16 @@ ENTRY_KIND_LABELS = {
 ENTRY_ID_PREFIXES = {"task": "TASK", "note": "NOTE", "question": "ASK", "insight": "INS"}
 
 # 底层只有一套状态值，每种记法用其中几个，界面上各用自己的叫法。
-ENTRY_STATUS_VALUES = ("open", "scheduled", "done", "converted", "dropped")
+TASK_LIVE_STATUSES = ("open", "not_started")
+ENTRY_STATUS_VALUES = (*TASK_LIVE_STATUSES, "done", "converted", "dropped")
 ENTRY_STATUSES = {
-    "task": {"open", "scheduled", "done", "dropped"},
+    "task": {*TASK_LIVE_STATUSES, "done", "dropped"},
     "note": {"open", "converted", "dropped"},
     "question": {"open", "done", "converted", "dropped"},
     "insight": {"open", "dropped"},
 }
 ENTRY_STATUS_LABELS = {
-    "task": {"open": "待做", "scheduled": "排到以后", "done": "完成", "dropped": "划掉"},
+    "task": {"open": "进行中", "not_started": "未开始", "done": "完成", "dropped": "划掉", "scheduled": "排到以后"},
     "note": {"open": "记着", "converted": "转成别的", "dropped": "划掉"},
     "question": {"open": "没想通", "done": "想通了", "converted": "转成别的", "dropped": "划掉"},
     "insight": {"open": "有效", "dropped": "退役"},
@@ -58,7 +59,7 @@ NOTE_REQUIRED = {
 }
 # note 就是进展：还在账上时写现在怎样，了结后按状态换叫法。
 NOTE_LABELS = {
-    "task": {"open": "进展", "scheduled": "为什么以后再做", "done": "完成了什么", "dropped": "为什么划掉"},
+    "task": {"scheduled": "为什么以后再做", "done": "完成了什么", "dropped": "为什么划掉"},
     "note": {"open": "进展", "converted": "进展", "dropped": "为什么划掉"},
     "question": {"open": "进展", "done": "答案", "converted": "进展", "dropped": "为什么划掉"},
     "insight": {"open": "写进了哪里", "dropped": "为什么退役"},
@@ -83,7 +84,7 @@ STARRABLE_KINDS = {"task", "question"}
 ENTRY_COMMON_FIELD_ORDER = ("id", "kind", "text", "project", "status", "note", "ref")
 ENTRY_TRAILING_FIELD_ORDER = ("context", "created_at", "updated_at")
 ENTRY_KIND_FIELD_ORDER = {
-    "task": ("starred", "owner", "due", "month"),
+    "task": ("starred", "owner", "due"),
     "note": (),
     "question": ("starred",),
     "insight": (),
@@ -143,6 +144,8 @@ SELF_ENTITY_ID = "ENT-SELF"
 
 # 紧急：已过截止或 7 天内到期；这个窗口同时决定简报里相对日期的写法。
 URGENT_WINDOW_DAYS = 7
+# 未开始的待办在截止前这个窗口进入在办。
+TASK_CURRENT_WINDOW_DAYS = 14
 # 月初盘点：进行中的一笔超过这么多天没有变化就要给去向。
 STALE_DAYS = 30
 __all__ = [name for name in globals() if name.isupper()] + [

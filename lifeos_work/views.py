@@ -30,12 +30,10 @@ from .model import (
     is_urgent,
     last_activity_date,
     logged_on,
-    month_label,
     now,
     owner_name,
     parsed_date,
     project_label,
-    scheduled_month_arrived,
     star_needs_review,
     task_is_current,
     task_quadrant,
@@ -86,8 +84,8 @@ def brief_task_line(task, projects_by_key, reference_date, *, star=False):
     for part in (_owner_part(task), _project_part(task, projects_by_key)):
         if part:
             parts.append(part)
-    if task.get("status") == "scheduled":
-        parts.append(f"`原排 {month_label(task['month'])}`")
+    if task.get("status") == "not_started":
+        parts.append("未开始")
     label = brief_date_label(task.get("due"), reference_date)
     if label:
         parts.append(f"`{label}`")
@@ -134,17 +132,12 @@ def _questions_in_order(entries):
 def render_current_brief(projects_data, entries, reference_date):
     """Four flat groups by importance × urgency, each line tagged with its project."""
     projects_by_key = _projects_by_key(projects_data)
-    current_tasks = sorted(
-        (
-            task for task in entries
-            if task_is_current(task, reference_date) and is_mine(task)
-        ),
+    current = sorted(
+        (task for task in entries if task_is_current(task, reference_date)),
         key=lambda task: task_sort_key(task, reference_date),
     )
-    waiting = sorted(
-        (task for task in _live(entries, "task", "open") if not is_mine(task)),
-        key=lambda task: task_sort_key(task, reference_date),
-    )
+    current_tasks = [task for task in current if is_mine(task)]
+    waiting = [task for task in current if not is_mine(task)]
     questions = _questions_in_order(entries)
     notes = _newest_first(_live(entries, "note", "open"))
     lines = [
@@ -198,16 +191,14 @@ def render_current_brief(projects_data, entries, reference_date):
 
 def render_reminder_brief(projects_data, entries, reference_date):
     projects_by_key = _projects_by_key(projects_data)
-    live_tasks = [
-        task for task in entries
-        if task_is_current(task, reference_date) and is_mine(task)
-    ]
-    overdue = [task for task in live_tasks if is_overdue(task, reference_date)]
+    current = [task for task in entries if task_is_current(task, reference_date)]
+    mine = [task for task in current if is_mine(task)]
+    overdue = [task for task in mine if is_overdue(task, reference_date)]
     soon = [
-        task for task in live_tasks
+        task for task in mine
         if is_urgent(task, reference_date) and not is_overdue(task, reference_date)
     ]
-    waiting = [task for task in _live(entries, "task", "open") if not is_mine(task)]
+    waiting = [task for task in current if not is_mine(task)]
     groups = [
         ("🔴 已逾期", overdue),
         (f"⏰ {URGENT_WINDOW_DAYS} 天内到期", soon),
@@ -235,7 +226,7 @@ def render_closeout_brief(projects_data, entries, reference_date):
     overdue = [
         task for task in entries
         if task.get("kind") == "task"
-        and task.get("status") in {"open", "scheduled"}
+        and task_is_current(task, reference_date)
         and is_overdue(task, reference_date)
     ]
     overdue.sort(key=lambda task: task["due"])
@@ -281,39 +272,38 @@ def monthly_entry_line(entry, projects_by_key, *, extra=None):
 def render_monthly_brief(projects_data, entries, reference_date):
     """月初盘点 (BuJo migration): every listed entry needs an explicit decision."""
     projects_by_key = _projects_by_key(projects_data)
-    arrived = sorted(
+    undated = [task for task in _live(entries, "task", "not_started") if not task.get("due")]
+    undated_ids = {task["id"] for task in undated}
+    review_month = reference_date.strftime("%Y-%m")
+    unstarted_review = sorted(
         (
-            task for task in entries
-            if task.get("kind") == "task"
-            and task.get("status") == "scheduled"
-            and scheduled_month_arrived(task, reference_date)
+            task for task in undated
+            if (last_activity_date(task) or date.min).strftime("%Y-%m") != review_month
         ),
-        key=lambda task: (task["month"], task["id"]),
+        key=lambda task: task["id"],
     )
     stale = sorted(
-        (entry for entry in entries if is_stale(entry, reference_date)),
+        (entry for entry in entries if entry["id"] not in undated_ids and is_stale(entry, reference_date)),
         key=lambda entry: (last_activity_date(entry), entry["id"]),
     )
     stars = sorted(
         (entry for entry in entries if star_needs_review(entry, reference_date)),
         key=lambda entry: entry["id"],
     )
-    if not (arrived or stale or stars):
+    if not (unstarted_review or stale or stars):
         return "本月盘点没有要处理的。\n"
     lines = [
         f"🗂 月初盘点｜{brief_calendar_label(reference_date)}",
         "",
-        f"月份已到 **{len(arrived)}** · 久未变化 **{len(stale)}** · 星标复核 **{len(stars)}**",
+        f"未开始且无截止 **{len(unstarted_review)}** · 久未变化 **{len(stale)}** · 星标复核 **{len(stars)}**",
         "",
     ]
-    if arrived:
+    if unstarted_review:
         append_horizontal_rule(lines)
-        lines += ["**< 排到的月份已到**", ""]
+        lines += ["**未开始且无截止**", ""]
         lines += [
-            monthly_entry_line(
-                task, projects_by_key, extra=f"原排 {month_label(task['month'])}"
-            )
-            for task in arrived
+            monthly_entry_line(task, projects_by_key, extra=_owner_part(task))
+            for task in unstarted_review
         ]
         lines.append("")
     if stale:
@@ -335,7 +325,7 @@ def render_monthly_brief(projects_data, entries, reference_date):
         lines.append("")
     append_horizontal_rule(lines)
     lines += [
-        "每一笔给个去向：继续（entry-keep）、排到以后（task-schedule）、"
+        "每一笔给个去向：继续（entry-keep）、更新待办状态（entry-update --status）、"
         "划掉（entry-drop），或转成别的一笔；星标不再成立就 entry-update --unstar。",
     ]
     return "\n".join(lines).rstrip() + "\n"
@@ -403,20 +393,17 @@ def render_now(projects_data, entries_data):
 
     open_tasks = _live(entries, "task", "open")
     groups = [
-        ("待做", sorted((task for task in open_tasks if is_mine(task)), key=task_order)),
+        ("进行中", sorted((task for task in open_tasks if is_mine(task)), key=task_order)),
         ("等别人", sorted((task for task in open_tasks if not is_mine(task)), key=task_order)),
         (
-            "排到以后",
-            sorted(
-                _live(entries, "task", "scheduled"),
-                key=lambda task: (task.get("month") or "", task.get("id", "")),
-            ),
+            "未开始",
+            sorted(_live(entries, "task", "not_started"), key=task_order),
         ),
         ("没想通", _questions_in_order(entries)),
         ("随记", _newest_first(_live(entries, "note", "open"))),
     ]
     lines = [
-        "# 当前工作",
+        "# 工作账本",
         "",
         f"> 更新：{display_iso_time(entries_data.get('updated_at'))}",
         "> 相对日期、重要紧急分组和月初盘点清单见 `lifeos work brief`。",

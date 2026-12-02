@@ -30,7 +30,7 @@ RETIRED_COMMANDS = (
     "task-update", "task-close", "task-reflect", "task-start", "ideas",
     "idea-add", "idea-update", "achievements", "achievement-add",
     "achievement-update", "achievement-archive", "achievement-supersede",
-    "migrate-project-catalog",
+    "migrate-project-catalog", "task-schedule",
 )
 
 
@@ -320,7 +320,7 @@ class PublicInterfaceTest(unittest.TestCase):
         work_help = self.run_root_cli("work", "--help").stdout
         for command in (
             "task-add", "note-add", "question-add", "insight-add", "entry-update",
-            "task-done", "task-schedule", "entry-drop", "entry-keep",
+            "task-done", "migrate-task-status", "entry-drop", "entry-keep",
         ):
             self.assertIn(command, work_help)
         for phrase in (
@@ -437,16 +437,30 @@ class BriefViewTest(unittest.TestCase):
         self.assertEqual(1, output.count("进展："))
         self.assertNotIn("已划掉", output)
 
-    def test_scheduled_tasks_stay_hidden_until_their_month(self):
-        task = synthetic_entry(
-            "task", "TASK-20260901-001", text="排到十一月", status="scheduled", month="2026-11",
+    def test_unstarted_tasks_enter_current_at_14_days_without_changing_status(self):
+        delegated = synthetic_entry(
+            "task", "TASK-20260901-001", text="等别人交付", status="not_started",
+            owner="林晓", due="2026-10-10",
         )
-        self.assertNotIn("排到十一月", self.brief([task], reference=date(2026, 10, 15)))
-        self.assertNotIn("排到十一月", self.brief([task], "monthly", reference=date(2026, 10, 15)))
-        self.assertIn("排到十一月", self.brief([task], reference=date(2026, 11, 2)))
-        monthly = self.brief([task], "monthly", reference=date(2026, 11, 2))
-        self.assertIn("排到的月份已到", monthly)
-        self.assertIn("`TASK-20260901-001` • 排到十一月", monthly)
+        undated = synthetic_entry(
+            "task", "TASK-20260901-002", text="还没定截止", status="not_started", owner="林晓",
+        )
+        started = synthetic_entry("task", "TASK-20260901-003", text="已经开工", due="2026-11-01")
+        entries = [delegated, undated, started]
+        self.assertNotIn("等别人交付", self.brief(entries, reference=date(2026, 9, 25)))
+        current = self.brief(entries)
+        self.assertIn("已经开工", current)
+        self.assertIn("等别人交付 · 👤 林晓 · 未开始", current[current.index("⏳ 等别人"):])
+        self.assertNotIn("还没定截止", current)
+        self.assertIn("等别人交付", self.brief(entries, "reminder"))
+        self.assertIn("等别人交付", self.brief(entries, "closeout", reference=date(2026, 10, 11)))
+        self.assertEqual("not_started", delegated["status"])
+
+        monthly = self.brief(entries, "monthly", reference=date(2026, 10, 1))
+        self.assertIn("未开始且无截止", monthly)
+        self.assertIn("还没定截止 · 👤 林晓", monthly)
+        undated["updated_at"] = "2026-10-01T10:00:00+08:00"
+        self.assertNotIn("还没定截止", self.brief(entries, "monthly", reference=date(2026, 10, 1)))
 
     def test_monthly_check_lists_stale_entries_and_stars_not_touched_this_month(self):
         entries = [
@@ -495,6 +509,35 @@ class EntryWorkflowTest(CLITestCase):
     def add(self, command, *arguments):
         return self.created_id(self.run_cli(command, *arguments))
 
+    def test_migration_preserves_legacy_month_in_audit_and_backs_up_original(self):
+        data = self.load_json("entries.json")
+        ongoing, scheduled = data["entries"]
+        ongoing["month"] = None
+        scheduled.update(status="scheduled", month="2026-12", owner="林晓", note="等试运行")
+        entries_path = self.data_dir / "entries.json"
+        entries_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        original = self.snapshot_state()
+
+        invalid = self.run_cli("validate", check=False)
+        self.assertIn("migrate-task-status", invalid.stderr)
+        self.assertEqual(original, self.snapshot_state())
+        self.run_cli("migrate-task-status", "--source", "迁移测试")
+        self.validate_runtime()
+        self.assertEqual("open", self.entry(ongoing["id"])["status"])
+        migrated = self.entry(scheduled["id"])
+        self.assertNotIn("month", migrated)
+        self.assertEqual(
+            {**{key: value for key, value in scheduled.items() if key != "month"}, "status": "not_started"},
+            migrated,
+        )
+        self.assertIn("原排期：2026-12", self.run_cli("show", scheduled["id"]).stdout)
+        self.assertTrue((self.data_dir / "events.jsonl").read_bytes().startswith(original["events.jsonl"]))
+        backup, = (self.data_dir / "backups").glob("transaction-*")
+        self.assertEqual(original["entries.json"], (backup / "entries.json").read_bytes())
+        migrated_state = self.snapshot_state()
+        self.assertIn("无需迁移", self.run_cli("migrate-task-status", "--source", "迁移测试").stdout)
+        self.assertEqual(migrated_state, self.snapshot_state())
+
     def test_a_note_is_not_a_task_until_it_is_converted(self):
         note_id = self.add("note-add", "--text", "想给国际行政做支宣传片")
         self.assertTrue(note_id.startswith("NOTE-"))
@@ -526,7 +569,7 @@ class EntryWorkflowTest(CLITestCase):
         common = ["id", "kind", "text", "project", "status", "note", "ref"]
         trailing = ["context", "created_at", "updated_at"]
         expected = {
-            "task": [*common, "starred", "owner", "due", "month", *trailing],
+            "task": [*common, "starred", "owner", "due", *trailing],
             "note": [*common, *trailing],
             "question": [*common, "starred", *trailing],
             "insight": [*common, *trailing],
@@ -546,8 +589,8 @@ class EntryWorkflowTest(CLITestCase):
                 result = self.run_cli(*arguments, check=False)
                 self.assertEqual(2, result.returncode)
                 self.assertIn("required", result.stderr)
-        refused = self.run_cli("task-schedule", task_id, "--month", "2020-01", "--source", "x", check=False)
-        self.assertIn("以后的月份", refused.stderr)
+        refused = self.run_cli("entry-update", task_id, "--status", "not_started", check=False)
+        self.assertIn("改变待办状态必须提供 --source", refused.stderr)
         self.assertEqual(before, self.snapshot_state())
 
         entries = json.loads((self.data_dir / "entries.json").read_text(encoding="utf-8"))
@@ -558,13 +601,16 @@ class EntryWorkflowTest(CLITestCase):
         self.assertIn("当前状态必须写 note", invalid.stderr)
 
     def test_status_changes_keep_earlier_notes_in_the_history(self):
-        task_id = self.add("task-add", "--text", "先排后做", "--source", "x")
-        next_month = (datetime.now(TIMEZONE).date().replace(day=1) + timedelta(days=40)).strftime("%Y-%m")
-        self.run_cli("task-schedule", task_id, "--month", next_month, "--note", "先等试运行", "--source", "x")
+        due = (datetime.now(TIMEZONE).date() + timedelta(days=40)).isoformat()
+        task_id = self.add(
+            "task-add", "--text", "先排后做", "--status", "not_started", "--due", due,
+            "--note", "先等试运行", "--source", "x",
+        )
         self.assertNotIn("先排后做", self.run_cli("brief", "--mode", "current").stdout)
-        self.run_cli("entry-update", task_id, "--reopen", "--source", "x")
+        self.run_cli("entry-update", task_id, "--status", "open", "--source", "x")
         task = self.entry(task_id)
-        self.assertEqual(("open", None), (task["status"], task["month"]))
+        self.assertEqual(("open", due, "先等试运行"), (task["status"], task["due"], task["note"]))
+        self.assertIn("先排后做", self.run_cli("brief", "--mode", "current").stdout)
         self.run_cli("task-done", task_id, "--note", "已交付", "--source", "验收邮件")
         task = self.entry(task_id)
         self.assertEqual(("done", "已交付"), (task["status"], task["note"]))
@@ -576,16 +622,15 @@ class EntryWorkflowTest(CLITestCase):
         ]
         self.assertEqual(
             [
-                (None, "open", None),
-                ("open", "scheduled", "先等试运行"),
-                ("scheduled", "open", None),
+                (None, "not_started", "先等试运行"),
+                ("not_started", "open", None),
                 ("open", "done", "已交付"),
             ],
             transitions,
         )
         shown = self.run_cli("show", task_id).stdout
         self.assertIn("历史：", shown)
-        self.assertIn("open → scheduled", shown)
+        self.assertIn("not_started → open", shown)
         refused = self.run_cli("entry-update", task_id, "--text", "改一下", check=False)
         self.assertIn("不能再修改", refused.stderr)
 

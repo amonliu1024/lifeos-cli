@@ -41,7 +41,7 @@ def _text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def current_data_errors(projects_data, entries_data, glossary_data, events):
+def current_data_errors(projects_data, entries_data, glossary_data, events, *, legacy_task_status=False):
     errors = []
     collections = [
         ("projects.json", projects_data, "projects"),
@@ -127,6 +127,11 @@ def current_data_errors(projects_data, entries_data, glossary_data, events):
 
     known_projects = set(project_keys)
     entries_by_id = {item.get("id"): item for item in entries}
+    if not legacy_task_status and any(
+        entry.get("kind") == "task" and "month" in entry for entry in entries
+    ):
+        errors.append("待办还有旧的月份字段，请先运行 lifeos work migrate-task-status --source <来源>")
+        return errors
     self_term = next(
         (item for item in terms if item.get("id") == SELF_ENTITY_ID), None
     )
@@ -145,6 +150,9 @@ def current_data_errors(projects_data, entries_data, glossary_data, events):
             errors.append(f"{item_id} 类型非法：{kind}")
             continue
         expected_fields = set(entry_field_order(kind))
+        legacy_task = legacy_task_status and kind == "task" and "month" in entry
+        if legacy_task:
+            expected_fields.add("month")
         if set(entry) != expected_fields:
             missing = sorted(expected_fields - set(entry))
             unknown = sorted(set(entry) - expected_fields)
@@ -162,7 +170,7 @@ def current_data_errors(projects_data, entries_data, glossary_data, events):
         if not item_id or not re.fullmatch(rf"{prefix}-\d{{8}}-\d{{3}}", item_id):
             errors.append(f"ID 格式非法：{item_id}")
         status = entry.get("status")
-        if status not in ENTRY_STATUSES[kind]:
+        if status not in ENTRY_STATUSES[kind] and not (legacy_task and status == "scheduled"):
             errors.append(f"{item_id} 状态非法：{status}")
             continue
         if not _text(entry.get("text")):
@@ -200,13 +208,13 @@ def current_data_errors(projects_data, entries_data, glossary_data, events):
             if owner is not None and not _text(owner):
                 errors.append(f"{item_id} owner 只能为空（本人）或负责人名字")
             valid_date_field(item_id, "due", entry.get("due"), errors)
-            month = entry.get("month")
-            if status == "scheduled":
+            if legacy_task and status == "scheduled":
+                month = entry["month"]
                 if not isinstance(month, str) or not re.fullmatch(
                     r"\d{4}-(0[1-9]|1[0-2])", month
                 ):
                     errors.append(f"{item_id} 排到以后必须写 month（YYYY-MM）")
-            elif month is not None:
+            elif legacy_task and entry["month"] is not None:
                 errors.append(f"{item_id} 非 scheduled 状态不得保存 month")
 
     for term in terms:
