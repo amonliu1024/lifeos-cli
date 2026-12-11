@@ -130,7 +130,7 @@ def current_data_errors(projects_data, entries_data, glossary_data, events, *, l
     if not legacy_task_status and any(
         entry.get("kind") == "task" and "month" in entry for entry in entries
     ):
-        errors.append("待办还有旧的月份字段，请先运行 lifeos work migrate-task-status --source <来源>")
+        errors.append("待办还有旧的月份字段，请先运行 lab lifeos work migrate-task-status --source <来源>")
         return errors
     self_term = next(
         (item for item in terms if item.get("id") == SELF_ENTITY_ID), None

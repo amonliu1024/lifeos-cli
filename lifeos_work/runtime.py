@@ -210,7 +210,7 @@ def current_runtime_active():
 
 def read_current_data_unvalidated():
     if not current_runtime_active():
-        fail("当前 Runtime 尚未初始化；请先运行 lifeos work init")
+        fail("当前 Runtime 尚未初始化；请先运行 lab lifeos work init")
     data = (
         read_json(PROJECTS_PATH),
         read_json(ENTRIES_PATH),
@@ -578,7 +578,7 @@ def current_validation_errors(check_views=True):
                 continue
             if not path.exists() or path.read_text(encoding="utf-8") != expected:
                 errors.append(
-                    f"{path.name} 与事实源不一致，请运行 lifeos work refresh"
+                    f"{path.name} 与事实源不一致，请运行 lab lifeos work refresh"
                 )
     return errors
 

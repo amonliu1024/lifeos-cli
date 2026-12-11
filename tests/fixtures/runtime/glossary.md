@@ -1,5 +1,5 @@
 <!-- 本文件由 lifeos.py 从 glossary.json 生成，不要直接编辑。
-     改事实源后运行 lifeos work refresh 重新生成。 -->
+     改事实源后运行 lab lifeos work refresh 重新生成。 -->
 # 实体名词表
 
 > 更新：2026-08-27 16:05
@@ -18,4 +18,4 @@
 
 - 只记录已确认的身份、当前关系和来源；不猜测职位、组织归属或敏感履历。
 - 内部使用 kind=self，面向用户显示为“我”。
-- 用 `lifeos work glossary <名称或别名>` 查询；用 `term-add`、`term-update` 维护。
+- 用 `lab lifeos work glossary <名称或别名>` 查询；用 `term-add`、`term-update` 维护。

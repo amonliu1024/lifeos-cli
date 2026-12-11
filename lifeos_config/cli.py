@@ -122,7 +122,7 @@ def register_config_parser(domains: argparse._SubParsersAction) -> None:
     command = commands.add_parser("validate", help="校验私人配置")
     command.add_argument("--json", action="store_true")
     command.set_defaults(handler=command_config_validate)
-    command = commands.add_parser("mirror", help="设置 lifeos push 的镜像目标")
+    command = commands.add_parser("mirror", help="设置 lab lifeos push 的镜像目标")
     command.add_argument("--target", required=True, help="SSH 目标 host:path，例如 lab:lifeos-mirror")
     command.add_argument("--json", action="store_true")
     command.set_defaults(handler=command_config_mirror)

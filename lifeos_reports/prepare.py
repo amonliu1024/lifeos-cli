@@ -1,4 +1,4 @@
-"""Read-only daily context aggregator for ``lifeos reports prepare``."""
+"""Read-only daily context aggregator for ``lab lifeos reports prepare``."""
 
 from __future__ import annotations
 

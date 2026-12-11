@@ -4,9 +4,9 @@ DChat 是 Daily 的可选 supporting evidence，补足私聊与项目核心群�
 
 ## 采集门
 
-1. 先运行 `lifeos dchat validate --json`。`config` 显示尚未配置时停止本分支并继续其他日报来源，不自行猜 wrapper；其他校验失败表示已有私有归档不可信，若会改变日报核心结论则保留 Pending。
+1. 先运行 `lab lifeos dchat validate --json`。`config` 显示尚未配置时停止本分支并继续其他日报来源，不自行猜 wrapper；其他校验失败表示已有私有归档不可信，若会改变日报核心结论则保留 Pending。
    若 DWS 返回 `client_ipc_forbidden`，或 debug 中出现 `workspace-server` socket 的 `Permission denied / Operation not permitted`，保持原命令和采集范围不变，仅申请允许访问本机 IPC 的沙箱外执行后重试。这个错误不能证明 D-Chat 未启动；不得因此启动、切换、读取或操作桌面客户端。
-2. 查询精确自然日窗口的 `lifeos dchat scans --from <window.from> --to <window.to> --json`。最新同窗口 scan 为 `complete` 且重新 `validate` 通过时复用；没有可复用 scan 时执行一次 `lifeos dchat scan`。`partial` 或失败不等于没有消息，先读取 warning，不能证明的范围保留为缺口。
+2. 查询精确自然日窗口的 `lab lifeos dchat scans --from <window.from> --to <window.to> --json`。最新同窗口 scan 为 `complete` 且重新 `validate` 通过时复用；没有可复用 scan 时执行一次 `lab lifeos dchat scan`。`partial` 或失败不等于没有消息，先读取 warning，不能证明的范围保留为缺口。
 3. 读取无会话过滤的完整 `dchat index`。index 固定为 `evidence_level=supporting`，并给出纳入会话、消息数、由项目清单派生的项目关联、source scan 与完整性；`source_status=unknown` 时不得把查询结果当作完整窗口。
 
 完成标准：选中精确窗口 scan 且通过校验；每个会改变日报结论的 `partial / range_truncated / source gap / permission` 已解释或保留 Pending。
@@ -16,7 +16,7 @@ DChat 是 Daily 的可选 supporting evidence，补足私聊与项目核心群�
 先用 index 选择可能改变当天工作主线或承接事项状态的会话，再对这些会话运行：
 
 ```bash
-lifeos dchat pack \
+lab lifeos dchat pack \
   --from <window.from> \
   --to <window.to> \
   --conversation <conversation-id> \

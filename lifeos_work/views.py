@@ -52,7 +52,7 @@ def generated_view(source_name, content):
     """
     return (
         f"<!-- 本文件由 lifeos.py 从 {source_name} 生成，不要直接编辑。\n"
-        f"     改事实源后运行 lifeos work refresh 重新生成。 -->\n"
+        f"     改事实源后运行 lab lifeos work refresh 重新生成。 -->\n"
         f"{content}"
     )
 
@@ -406,7 +406,7 @@ def render_now(projects_data, entries_data):
         "# 工作账本",
         "",
         f"> 更新：{display_iso_time(entries_data.get('updated_at'))}",
-        "> 相对日期、重要紧急分组和月初盘点清单见 `lifeos work brief`。",
+        "> 相对日期、重要紧急分组和月初盘点清单见 `lab lifeos work brief`。",
         "",
     ]
     for title, members in groups:
@@ -511,7 +511,7 @@ def render_glossary(glossary_data):
         "",
         "- 只记录已确认的身份、当前关系和来源；不猜测职位、组织归属或敏感履历。",
         "- 内部使用 kind=self，面向用户显示为“我”。",
-        "- 用 `lifeos work glossary <名称或别名>` 查询；用 `term-add`、`term-update` 维护。",
+        "- 用 `lab lifeos work glossary <名称或别名>` 查询；用 `term-add`、`term-update` 维护。",
         "",
     ]
     return "\n".join(lines)

@@ -9,11 +9,11 @@ description: 读取或更新 LifeOS 私有工作账本，记录、补记或修�
 
 ## 固定入口与边界
 
-先运行 `command -v lifeos` 和 `lifeos capabilities --json`。参数和子命令以对应 `--help` 为准；能力报告为 `disabled` 或 `unavailable` 的可选分支直接跳过并说明原因，不用猜测路径或创建替代入口。CLI 不可用时报告阻塞，不创建替代账本，也不直接编辑 Runtime。
+先运行 `command -v lifeos` 和 `lab lifeos capabilities --json`。参数和子命令以对应 `--help` 为准；能力报告为 `disabled` 或 `unavailable` 的可选分支直接跳过并说明原因，不用猜测路径或创建替代入口。CLI 不可用时报告阻塞，不创建替代账本，也不直接编辑 Runtime。
 
 Runtime authority 默认位于 `~/.local/share/amon-lab/data/lifeos/`，私人配置位于 `~/.local/share/amon-lab/config/lifeos/config.json`。若 `~/.local/share/amon-lab/config/lifeos/agent-profile.md` 存在，可把它作为用户称呼、输出偏好、日报关注视角和本地工作习惯的个人补充；它不属于本 Skill、不得进入仓库，也不能扩大写入或外部操作授权。
 
-项目静态身份与核心协作入口由各项目根 `lifeos-project.json` 持有；项目当前位置由 Git 外私人配置声明的发现根动态形成 Project Catalog，Work Runtime 只按 `project_key` 保存个人跟踪状态。Work 事实只通过 `lifeos work` 读写；Sessions、DChat 与 Git 的项目归属由 Catalog 即时派生，不另设维护入口；日报与周期报只通过 `lifeos reports` 准备、写入和确认。账本授权不等于修改项目正式状态、代码、部署、发送消息或产生其他外部副作用。
+项目静态身份与核心协作入口由各项目根 `lifeos-project.json` 持有；项目当前位置由 Git 外私人配置声明的发现根动态形成 Project Catalog，Work Runtime 只按 `project_key` 保存个人跟踪状态。Work 事实只通过 `lab lifeos work` 读写；Sessions、DChat 与 Git 的项目归属由 Catalog 即时派生，不另设维护入口；日报与周期报只通过 `lab lifeos reports` 准备、写入和确认。账本授权不等于修改项目正式状态、代码、部署、发送消息或产生其他外部副作用。
 
 核验 Sessions 或 Reports 现状时，用 `sessions usage`、`sessions list --source <来源>`、`reports list/path/validate` 等只读入口直接观察；`sessions scans` 空结果只表示没有匹配的 manifest，不表示没有会话或采集未执行。先按来源实际发生时间选窗口，不把扫描窗口不存在等同于采集缺席。
 
@@ -24,7 +24,7 @@ Runtime authority 默认位于 `~/.local/share/amon-lab/data/lifeos/`，私人�
 | 为一个项目创建、补充或校验 LifeOS 数字化清单 | 读取 [`references/project.md`](references/project.md)，进入 Project 分支 |
 | 查询工作账本、提醒、月初盘点、历史、洞见或实体关系 | 读取 [`references/work.md`](references/work.md)，进入 Work 读取分支 |
 | 明确记下或变更待办、随记、疑问、洞见及其他 Work 记录 | 读取 [`references/work.md`](references/work.md) 和 [`references/work-model.md`](references/work-model.md)，进入 Work 写入分支 |
-| 新增、补记或修改上下班时间 | 用 `lifeos company-time set YYYY-MM-DD`，日期填上班那天，按需加 `--start`、`--end`。跨天的下班时间填实际日期和时间。需要同步到网页时用 `lifeos push`。 |
+| 新增、补记或修改上下班时间 | 用 `lab lifeos company-time set YYYY-MM-DD`，日期填上班那天，按需加 `--start`、`--end`。跨天的下班时间填实际日期和时间。需要同步到网页时用 `lab lifeos push`。 |
 | 盘点工作区关注标记或处理 CURRENT 联动候选 | 读取 [`references/work.md`](references/work.md) 的「项目关注联动候选」一节，候选经本人确认后按 Work 写入分支执行 |
 | 生成、补写、重做或确认日报 | 读取 [`references/daily.md`](references/daily.md) 和 [`references/daily-writing-guide.md`](references/daily-writing-guide.md)；深读会话或核对异常时再读取 [`references/session-evidence.md`](references/session-evidence.md) |
 | 只读回答某个自然日做了什么 | 读取 [`references/daily-readonly.md`](references/daily-readonly.md)，不触发草稿写入或确认 |

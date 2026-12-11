@@ -1,4 +1,4 @@
-"""``lifeos push`` public command composition."""
+"""``lab lifeos push`` public command composition."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def command_push(args: Any) -> None:
     except ConfigError as exc:
         _fail(str(exc))
     if target is None:
-        _fail("尚未配置镜像目标，先运行 lifeos config mirror --target host:path")
+        _fail("尚未配置镜像目标，先运行 lab lifeos config mirror --target host:path")
     try:
         payload = push(target, args.reports_root, dry_run=args.n)
     except MirrorError as exc:
@@ -48,7 +48,7 @@ def register_push_parser(domains: argparse._SubParsersAction, data_dir: Path) ->
             "site/ 是在本机渲染好的只读工作台静态文件，由以 SSH 账户运行的静态服务作为站点根目录托管；"
             "推送后的文件只有该账户可读。"
             "目标下这两个目录与本机保持一致，本机已删除的日报也会在目标端删除。"
-            "镜像目标用 lifeos config mirror --target host:path 设置。"
+            "镜像目标用 lab lifeos config mirror --target host:path 设置。"
         ),
         epilog="派生视图、Sessions、Git、DChat 证据、备份与私有配置从不离开本机。",
     )

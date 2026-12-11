@@ -1,6 +1,6 @@
 # Work 工作流
 
-通过 `lifeos work` 读写 LifeOS 私有工作账本。项目正文和正式状态仍归对应 Project Workspace；项目名称、别名、scope、当前目录和核心 DChat/Cooper 入口来自动态 Project Catalog 中的 `lifeos-project.json`。Work 只保存按天记下的每一笔（待办、随记、疑问、洞见）、稳定 `project_key` 和个人项目跟踪状态，不复制项目静态内容、阶段或绝对路径。
+通过 `lab lifeos work` 读写 LifeOS 私有工作账本。项目正文和正式状态仍归对应 Project Workspace；项目名称、别名、scope、当前目录和核心 DChat/Cooper 入口来自动态 Project Catalog 中的 `lifeos-project.json`。Work 只保存按天记下的每一笔（待办、随记、疑问、洞见）、稳定 `project_key` 和个人项目跟踪状态，不复制项目静态内容、阶段或绝对路径。
 
 ## 授权门槛与分支
 
@@ -18,7 +18,7 @@
 
 项目 CURRENT「当前推进」标题后缀 `（lifeos关注）` 表示本人要强关注该推进项。标记只圈定候选范围，两侧不存对方 ID；记法与状态按 `work-model.md`，现场判断与现有账本的关系。
 
-**检出与匹配**：`rg -l "lifeos关注" --glob "CURRENT.md" <发现根>` 后只读命中项全文与必要直接来源；交接已提供原项与变化时使用该范围。通过 `lifeos work entries --project <project_key>` 检索相关待办与疑问，包括判断接续所需的已完成记录；按项目、目标、本人责任与完成条件匹配，正文仅辅助检索。当前简报不包含的记录需按需查询，不能从简报无记录推导账本无对应记录。
+**检出与匹配**：`rg -l "lifeos关注" --glob "CURRENT.md" <发现根>` 后只读命中项全文与必要直接来源；交接已提供原项与变化时使用该范围。通过 `lab lifeos work entries --project <project_key>` 检索相关待办与疑问，包括判断接续所需的已完成记录；按项目、目标、本人责任与完成条件匹配，正文仅辅助检索。当前简报不包含的记录需按需查询，不能从简报无记录推导账本无对应记录。
 
 **触点**：日报确认时顺带盘点、本人按需要求、项目状态更新后的交接。已有 Work 巡检按其授权范围检查账本；此联动入口不新增调度器或后台扫描。
 
@@ -32,12 +32,12 @@
 
 ## 读取分支
 
-当前工作/待办查询采用 `lifeos work brief --mode current` 的用户易读结构：按重要紧急四组平铺自己的待办，再列等别人、没想通的和随记。
-14:00 前瞻提醒直接使用 `lifeos work brief --mode current`；18:00 晚间收口使用
-`lifeos work brief --mode closeout`；每月初的月初盘点使用 `lifeos work brief --mode monthly`，并按 `work-model.md` 的「月初盘点」逐笔问去向。它们都是确定性只读视图，Agent 直接转发 CLI
+当前工作/待办查询采用 `lab lifeos work brief --mode current` 的用户易读结构：按重要紧急四组平铺自己的待办，再列等别人、没想通的和随记。
+14:00 前瞻提醒直接使用 `lab lifeos work brief --mode current`；18:00 晚间收口使用
+`lab lifeos work brief --mode closeout`；每月初的月初盘点使用 `lab lifeos work brief --mode monthly`，并按 `work-model.md` 的「月初盘点」逐笔问去向。它们都是确定性只读视图，Agent 直接转发 CLI
 原生 Markdown，不再自行读取 JSON、重算日期、去重或重排。只有本人明确要求改变展示方式时，才转换格式。
 
-查某个项目想明白过什么，用 `lifeos work entries --kind insight --project <项目> --live`；开始一个项目的工作前需要参考既往判断时也走这条。
+查某个项目想明白过什么，用 `lab lifeos work entries --kind insight --project <项目> --live`；开始一个项目的工作前需要参考既往判断时也走这条。
 
 1. 只读取请求需要的对象、时间窗、项目或状态；没有过滤时标明全量。
 2. 分开报告来源事实、已确认变化和推导；说明空结果、无匹配和未覆盖范围。
@@ -51,7 +51,7 @@
 2. 读取 `work-model.md` 中与该记法或状态相关的规则，按字段定义及「字段写法与信息去向」归位内容；缺少会改变结果的字段时询问，不补造。
 3. 按 `work-model.md`「稳定幂等」生成或复用幂等键；相同请求重试复用同一键。
 4. 执行一次对应 create 或明确授权的变更，回读对象和事件 ID；核对正文能判断做没做完、背景只有读正文还缺的那一句和详情入口、进展写了现状与下一步且只有一句。
-5. 一批写入后运行一次 `lifeos work validate`，报告新增、变化、幂等处理、验证结果和待本人判断项。
+5. 一批写入后运行一次 `lab lifeos work validate`，报告新增、变化、幂等处理、验证结果和待本人判断项。
 
 完成标准：每个写入都有明确授权、稳定来源和稳定幂等键；验证通过；返回 ID 与实际变化可回读；候选和推导没有被写成账本记录。变更分支还要说明变更前后状态、本人给出的原因和对应历史事件。
 

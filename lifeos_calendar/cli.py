@@ -1,4 +1,4 @@
-"""``lifeos calendar`` public command composition."""
+"""``lab lifeos calendar`` public command composition."""
 
 from __future__ import annotations
 
@@ -40,9 +40,9 @@ def _window(args: Any) -> TimeWindow:
 def _enabled_config():
     config = load_config(allow_missing=False)
     if not config.calendar.enabled:
-        raise ConfigError("日历未启用；先运行 lifeos calendar configure")
+        raise ConfigError("日历未启用；先运行 lab lifeos calendar configure")
     if not config.dchat.dws_wrapper:
-        raise ConfigError("日历复用 DChat 的 dws wrapper；先运行 lifeos dchat configure")
+        raise ConfigError("日历复用 DChat 的 dws wrapper；先运行 lab lifeos dchat configure")
     return config
 
 

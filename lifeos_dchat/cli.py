@@ -1,4 +1,4 @@
-"""``lifeos dchat`` public command composition."""
+"""``lab lifeos dchat`` public command composition."""
 
 from __future__ import annotations
 
@@ -78,7 +78,7 @@ def command_scan(args: Any) -> None:
         store = _store(args)
         config = load_config(allow_missing=False)
         if not config.dchat.enabled:
-            raise ConfigError("DChat 未启用；先运行 lifeos dchat configure")
+            raise ConfigError("DChat 未启用；先运行 lab lifeos dchat configure")
         project_rows = _project_rows(args)
         service = DChatService(
             DwsDChatAdapter(str(config.dchat.dws_wrapper)),

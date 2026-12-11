@@ -15,8 +15,8 @@
 “本周、上周、本月、上季度、今年”等相对表达以当前 Asia/Shanghai 日期为基准。表达不能唯一确定周期时，只问会改变窗口的一个问题，不自行选择。
 
 ```bash
-lifeos reports periodic path --period <PERIOD> --json
-lifeos reports periodic sources --period <PERIOD> --json
+lab lifeos reports periodic path --period <PERIOD> --json
+lab lifeos reports periodic sources --period <PERIOD> --json
 ```
 
 先用 `path` 读取既有状态，再用 `sources` 取得 CLI 计算的唯一窗口。`sources` 默认每页返回 7 份 confirmed 日报正文；第一页的 `coverage` 给出完整来源、缺失日期和 draft 日期，存在 `next_offset` 时继续以 `--offset <next_offset>` 读取，直到它为 `null`。逐页保留已经收敛的主线与日期，不因前一页已形成初步结论而省略后续页。已确认周期报保持不变；只有本人明确要求重做时才使用 `begin --redo`。没有 confirmed 日报时停止，不用空白、draft 日报或重新采集的证据代替。
@@ -53,8 +53,8 @@ lifeos reports periodic sources --period <PERIOD> --json
 ## 四、写入与确认
 
 ```bash
-lifeos reports periodic begin --period <PERIOD> --json
-lifeos reports periodic write --period <PERIOD> --body-file <PATH|-> --json
+lab lifeos reports periodic begin --period <PERIOD> --json
+lab lifeos reports periodic write --period <PERIOD> --body-file <PATH|-> --json
 ```
 
 `begin` 会确认当时至少存在一份 confirmed 日报，建立只含周期、窗口和状态的紧凑草稿，并在命令输出中返回当次来源覆盖；正文通过 `write` 写入既有 draft，不直接编辑 Runtime 文件，也不在正文中提供 frontmatter。若 `begin` 返回的来源清单与写作时读取的 `sources` 不一致，重新读取来源后再写，不使用旧正文覆盖新来源。
@@ -62,17 +62,17 @@ lifeos reports periodic write --period <PERIOD> --body-file <PATH|-> --json
 向本人交付草稿时，说明周期、confirmed 日报覆盖数、缺失日和 draft 日；这些属于确认依据，不自动进入报告正文。本人明确确认后才运行：
 
 ```bash
-lifeos reports periodic confirm --period <PERIOD> --json
-lifeos reports validate
+lab lifeos reports periodic confirm --period <PERIOD> --json
+lab lifeos reports validate
 ```
 
 确认只表示本人接受当前周期报草稿，不重新读取或比对日报。完成标准：周期报保持 draft，直到本人明确确认后才成为 confirmed，随后 Reports 全量校验通过。
 
 ## 五、洞见候选
 
-交付周期报草稿时，在对话里（不写进报告正文）另列最多三条洞见候选，供本人决定是否留进 LifeOS Work。候选只从两类里挑：同一个判断在不同日子的日报里反复出现；或者日报里保留了本人当时的原话。每条写一句判断、一段来由（让他想明白的那件具体的事），并注明依据——出现在哪几天，或原话出自哪天。已经写进 CLAUDE.md、Skill 规则或已有有效洞见的不再提；先用 `lifeos work entries --kind insight --live --query <关键词>` 查重。
+交付周期报草稿时，在对话里（不写进报告正文）另列最多三条洞见候选，供本人决定是否留进 LifeOS Work。候选只从两类里挑：同一个判断在不同日子的日报里反复出现；或者日报里保留了本人当时的原话。每条写一句判断、一段来由（让他想明白的那件具体的事），并注明依据——出现在哪几天，或原话出自哪天。已经写进 CLAUDE.md、Skill 规则或已有有效洞见的不再提；先用 `lab lifeos work entries --kind insight --live --query <关键词>` 查重。
 
-本人逐条确认后，按 Work 写入分支用 `lifeos work insight-add` 写入，未确认的候选留在对话里，不写进 Work，也不因周期报被确认而自动写入。某条已有洞见在本周期反复被印证、值得写成规则时，只提议去处，由本人写进规则后再用 `lifeos work entry-update <ID> --note "写进了哪里"` 记下。
+本人逐条确认后，按 Work 写入分支用 `lab lifeos work insight-add` 写入，未确认的候选留在对话里，不写进 Work，也不因周期报被确认而自动写入。某条已有洞见在本周期反复被印证、值得写成规则时，只提议去处，由本人写进规则后再用 `lab lifeos work entry-update <ID> --note "写进了哪里"` 记下。
 
 ## 边界
 

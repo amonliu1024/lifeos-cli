@@ -1267,7 +1267,7 @@ class SessionsStore:
                     # before retention existed is out of date, not damaged.
                     errors.append(
                         "missing SQLite table: pruned_days"
-                        "（存量库尚未升级到当前 schema；执行 lifeos sessions compact 或下一次 scan 会创建）"
+                        "（存量库尚未升级到当前 schema；执行 lab lifeos sessions compact 或下一次 scan 会创建）"
                     )
                     continue
                 errors.append(f"missing SQLite table: {table}")

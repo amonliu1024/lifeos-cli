@@ -1,4 +1,4 @@
-"""Public ``lifeos project`` manifest validation command."""
+"""Public ``lab lifeos project`` manifest validation command."""
 
 from __future__ import annotations
 

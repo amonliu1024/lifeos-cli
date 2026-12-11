@@ -21,7 +21,7 @@ LifeOS 是一套完全跑在自己电脑上的个人工作系统。按天记下�
 
 一个人同时推进好几件事时，难的往往不是做，而是过几天说不清：做到哪了、卡在谁那儿、当时为什么这么定、踩过的坑到底学到了什么。计划在脑子里，进展在聊天里，结果散在提交和文档里，回头只能靠记忆重建。还有两种常见的误认：把「随口提过」当成「定了要做」，把「提交过代码」当成「这件事已经交付」。
 
-LifeOS 把三样东西分开，并且不让它们互相推导。**工作记录**是你点过头的内容，只能通过 `lifeos work` 写入，每次写入都要求来源，状态变化要求原因，并留下一条不可改写的审计事件。**辅助证据**是本机的 Agent 会话、Git 提交、聊天记录和日历日程，只用来还原发生过什么，不会自己变成待办，也不会自己把事情标成做完。**报告**先把证据整理成由你确认的日报，再从已确认日报中形成周、月、季度、半年或年度总结。
+LifeOS 把三样东西分开，并且不让它们互相推导。**工作记录**是你点过头的内容，只能通过 `lab lifeos work` 写入，每次写入都要求来源，状态变化要求原因，并留下一条不可改写的审计事件。**辅助证据**是本机的 Agent 会话、Git 提交、聊天记录和日历日程，只用来还原发生过什么，不会自己变成待办，也不会自己把事情标成做完。**报告**先把证据整理成由你确认的日报，再从已确认日报中形成周、月、季度、半年或年度总结。
 
 所以证据被刻意做得比结论弱：本地提交只能证明提交存在，聊天消息只能证明有人说过这句话，两者都不能证明已经推送、部署或通过验证。LifeOS 宁可让你多确认一次，也不替你把推断记成事实。
 
@@ -34,55 +34,54 @@ LifeOS 把三样东西分开，并且不让它们互相推导。**工作记录**
 - `?` **疑问**：要查、要问或要拍板的问题；想通了写下答案。
 - `!` **洞见**：一句判断，加上让你想明白的那件事。只留你自己认过有用的；反复出现时写成规则，记下写进了哪里。
 
-重要的事标星，截止已过或剩 7 天以内算紧急。`lifeos work brief --mode current` 按「重要 × 紧急」展示你负责的在办待办，再列出等别人的、还没想通的和随记。月初盘点会列出未开始且无截止、久未变化或需要复核星标的记录。
+重要的事标星，截止已过或剩 7 天以内算紧急。`lab lifeos work brief --mode current` 按「重要 × 紧急」展示你负责的在办待办，再列出等别人的、还没想通的和随记。月初盘点会列出未开始且无截止、久未变化或需要复核星标的记录。
 
 每一笔可以挂在项目上，也可以不挂。项目不用手工登记，配一个发现根，LifeOS 自己扫出各项目根的 `lifeos-project.json`；项目的阶段和里程碑由项目自己的文档管理，LifeOS 只借它的名字来归组。仓库自带一个通用 `lifeos` Skill，平时跟 Agent 说一句「记一下……」「这个做完了」「这条留下」即可；Agent 只记你点过头的内容，账本的授权也不会顺带变成改代码、发消息或部署的授权。
 
 ## 快速开始
 
-需要 Python 3.9+。检出仓库后安装并初始化：
+需要 Python 3.9+。LifeOS 随 amon-lab-cli 安装为 `lab lifeos`，安装后初始化：
 
 ```bash
-pipx install .
-lifeos config init
-lifeos work init --self-name "你的名字" --source "本人确认"
+lab lifeos config init
+lab lifeos work init --self-name "你的名字" --source "本人确认"
 ```
 
-然后就可以记待办、写日报、看当前进展。日常操作大多通过 Agent 完成：把 [skills/lifeos/](skills/lifeos/) 装进你的 Agent 后，直接说「写今天的日报」或「把这条记成待办」即可。完整命令与参数以 `lifeos --help` 和各子命令 `--help` 为准。
+然后就可以记待办、写日报、看当前进展。日常操作大多通过 Agent 完成：把 [skills/lifeos/](skills/lifeos/) 装进你的 Agent 后，直接说「写今天的日报」或「把这条记成待办」即可。完整命令与参数以 `lab lifeos --help` 和各子命令 `--help` 为准。
 
 ## 命令地图
 
-- `lifeos work`：个人工作记录，待办、随记、疑问、洞见以及项目引用和术语的查询与写入
-- `lifeos company-time set`：新增、补记或修改当天的上下班时间
-- `lifeos reports`：日报与周期报的落点、权限、frontmatter、草稿写入与确认状态
-- `lifeos project`：校验项目工作区的 `lifeos-project.json`，从配置的发现根动态发现项目
-- `lifeos sessions`：只读采集本机支持的 Agent 会话来源
-- `lifeos git`：只读本地提交作为证据，全程不访问远端
-- `lifeos dchat`：按需启用的 DChat 证据，通过显式配置的本机 wrapper 工作
-- `lifeos calendar`：按需启用的 D-Chat 日历证据，复用同一个 wrapper，只读当天排了哪些会
-- `lifeos config`：Git 外私人配置的初始化与校验，以及项目发现根和镜像目标的设置
-- `lifeos capabilities`：无副作用地查看本机哪些能力已就绪、已禁用或不可用
-- `lifeos web`：在本机回环地址启动只读工作台
-- `lifeos push`：把 Work 数据、上班簿、报告与只读工作台单向镜像到自己的 SSH 服务器
+- `lab lifeos work`：个人工作记录，待办、随记、疑问、洞见以及项目引用和术语的查询与写入
+- `lab lifeos company-time set`：新增、补记或修改当天的上下班时间
+- `lab lifeos reports`：日报与周期报的落点、权限、frontmatter、草稿写入与确认状态
+- `lab lifeos project`：校验项目工作区的 `lifeos-project.json`，从配置的发现根动态发现项目
+- `lab lifeos sessions`：只读采集本机支持的 Agent 会话来源
+- `lab lifeos git`：只读本地提交作为证据，全程不访问远端
+- `lab lifeos dchat`：按需启用的 DChat 证据，通过显式配置的本机 wrapper 工作
+- `lab lifeos calendar`：按需启用的 D-Chat 日历证据，复用同一个 wrapper，只读当天排了哪些会
+- `lab lifeos config`：Git 外私人配置的初始化与校验，以及项目发现根和镜像目标的设置
+- `lab lifeos capabilities`：无副作用地查看本机哪些能力已就绪、已禁用或不可用
+- `lab lifeos web`：在本机回环地址启动只读工作台
+- `lab lifeos push`：把 Work 数据、上班簿、报告与只读工作台单向镜像到自己的 SSH 服务器
 
 ## 上班簿
 
-以北京时间的上班日期为归属，每天一条。新增、补记和修改都用 `lifeos company-time set`。命令只更新本次填入的字段。跨天请给出下班的实际日期和时间。
+以北京时间的上班日期为归属，每天一条。新增、补记和修改都用 `lab lifeos company-time set`。命令只更新本次填入的字段。跨天请给出下班的实际日期和时间。
 
 ```sh
-lifeos company-time set 2026-11-20 --start 10:04
-lifeos company-time set 2026-11-20 --end "2026-11-21 00:40"
+lab lifeos company-time set 2026-11-20 --start 10:04
+lab lifeos company-time set 2026-11-20 --end "2026-11-21 00:40"
 ```
 
-工作台右上角的时钟图标打开只读月历。手动运行 `lifeos push` 后，镜像工作台显示同步的记录。
+工作台右上角的时钟图标打开只读月历。手动运行 `lab lifeos push` 后，镜像工作台显示同步的记录。
 
 ## 只读 Web 工作台
 
-`lifeos web` 在本机回环地址启动一个只读工作台，分待办、随记、洞见和日报四栏浏览。它不写入任何数据，也不能通过它改变状态。
+`lab lifeos web` 在本机回环地址启动一个只读工作台，分待办、随记、洞见和日报四栏浏览。它不写入任何数据，也不能通过它改变状态。
 
 ## 服务器镜像
 
-`lifeos config mirror --target lab:lifeos-mirror` 在私有配置里记下一个 SSH 目标，之后每次手动运行 `lifeos push`，就用 rsync 把两部分单向推过去：`data/` 是 Work 事实、审计事件、上班簿与报告原文，`site/` 是在本机渲染好的只读工作台。目标机不需要安装 LifeOS，用静态文件服务托管 `site/` 即可浏览，挂在根目录或子路径下都行，项目名称已在本机解析，例如用 Tailscale 挂到私有地址的 `/lifeos/` 下：`tailscale serve --bg --set-path /lifeos ~/lifeos-mirror/site`。推送后的文件只有 SSH 账户本人可读，静态服务需以该账户或 root（如 tailscale serve）运行，其他普通用户读不到镜像内容。`lifeos push -n` 只列出将要变化的文件。派生视图、Sessions、Git、DChat 证据、备份与私有配置不在推送范围内。
+`lab lifeos config mirror --target lab:lifeos-mirror` 在私有配置里记下一个 SSH 目标，之后每次手动运行 `lab lifeos push`，就用 rsync 把两部分单向推过去：`data/` 是 Work 事实、审计事件、上班簿与报告原文，`site/` 是在本机渲染好的只读工作台。目标机不需要安装 LifeOS，用静态文件服务托管 `site/` 即可浏览，挂在根目录或子路径下都行，项目名称已在本机解析，例如用 Tailscale 挂到私有地址的 `/lifeos/` 下：`tailscale serve --bg --set-path /lifeos ~/lifeos-mirror/site`。推送后的文件只有 SSH 账户本人可读，静态服务需以该账户或 root（如 tailscale serve）运行，其他普通用户读不到镜像内容。`lab lifeos push -n` 只列出将要变化的文件。派生视图、Sessions、Git、DChat 证据、备份与私有配置不在推送范围内。
 
 ## 工作模型
 
@@ -92,25 +91,25 @@ Work 的当前事实只有三类：按天记下的每一笔（`entries.json`）�
 - 待办另有 `starred`、`owner`（空表示本人）和 `due`（结果的硬截止）。疑问另有 `starred`。
 - 待办状态为未开始、进行中、完成、划掉。随记状态为记着、转成别的、划掉。疑问状态为没想通、想通了、转成别的、划掉。洞见状态为有效、退役。完成、划掉、想通和退役都要写一句进展。
 
-`events.jsonl` 是追加式审计历史：每次写入记下时间、操作者、动作、涉及的一笔、来源（`--source`）、状态的前后值和当时的进展，正文、背景、进展、项目、负责人与星标改动的前后值（`field_changes`），以及截止时间改动的前后日期与原因码。记录只保留当前那一句进展，之前怎么变过来的都在历史里，`lifeos work show ID` 按时间列出，Web 工作台的详情里也能看到每一版进展。
+`events.jsonl` 是追加式审计历史：每次写入记下时间、操作者、动作、涉及的一笔、来源（`--source`）、状态的前后值和当时的进展，正文、背景、进展、项目、负责人与星标改动的前后值（`field_changes`），以及截止时间改动的前后日期与原因码。记录只保留当前那一句进展，之前怎么变过来的都在历史里，`lab lifeos work show ID` 按时间列出，Web 工作台的详情里也能看到每一版进展。
 
 精确字段、状态和写入参数以相应命令的 `--help`、代码及测试为准，写入安全机制见 [ARCHITECTURE.md](ARCHITECTURE.md#安全属性)。
 
 ## 项目关系
 
-项目位置不逐个写进 Runtime；项目身份只在项目根的 `lifeos-project.json` 中保存一次，再用 `lifeos config project-root add` 维护发现根让 LifeOS 自己找到它们。发现不跟随符号链接，同一 `project_key` 存在于多个路径时全部隔离，等待人工裁决。项目搬家后只要键不变，下一次发现直接使用新位置。
+项目位置不逐个写进 Runtime；项目身份只在项目根的 `lifeos-project.json` 中保存一次，再用 `lab lifeos config project-root add` 维护发现根让 LifeOS 自己找到它们。发现不跟随符号链接，同一 `project_key` 存在于多个路径时全部隔离，等待人工裁决。项目搬家后只要键不变，下一次发现直接使用新位置。
 
 ## 辅助证据
 
-Sessions、Git、DChat 和 Calendar 四类证据全部只读来源、只写私有快照，既不改动来源，也不写入 Work。Sessions 适配器只读来源文件；Git 证据只读取显式注册的本地检出，不联系远端；DChat 群聊只在当前有效 `lifeos-project.json` 的 `sources.dchat.groups` 中声明时读取正文。Calendar 只读日程并保存私有快照，参会情况由本人确认。各来源的采集窗口、索引和 JSON 输出以 `lifeos sessions/git/dchat/calendar --help` 为准。
+Sessions、Git、DChat 和 Calendar 四类证据全部只读来源、只写私有快照，既不改动来源，也不写入 Work。Sessions 适配器只读来源文件；Git 证据只读取显式注册的本地检出，不联系远端；DChat 群聊只在当前有效 `lifeos-project.json` 的 `sources.dchat.groups` 中声明时读取正文。Calendar 只读日程并保存私有快照，参会情况由本人确认。各来源的采集窗口、索引和 JSON 输出以 `lab lifeos sessions/git/dchat/calendar --help` 为准。
 
-会话摘要会区分工具的成功、失败、中断和待返回状态。需要核对完整工具输出时，先用 `lifeos sessions show <slice-id> --json` 取得 `source_meta.evidence_records`，再用 `lifeos sessions show <slice-id> --evidence-ref <ref> --json` 精确回读；长记录按返回的 `next_offset` 配合 `--offset` 继续读取。来源文件已修改或旧 Slice 没有引用时，需要重新扫描对应窗口。
+会话摘要会区分工具的成功、失败、中断和待返回状态。需要核对完整工具输出时，先用 `lab lifeos sessions show <slice-id> --json` 取得 `source_meta.evidence_records`，再用 `lab lifeos sessions show <slice-id> --evidence-ref <ref> --json` 精确回读；长记录按返回的 `next_offset` 配合 `--offset` 继续读取。来源文件已修改或旧 Slice 没有引用时，需要重新扫描对应窗口。
 
-`lifeos dchat scan` 最多同时读取三个会话；扫描进度输出到 stderr，包含完成数、失败与部分缺失数、总耗时和正在读取的会话耗时。`--json` 的 stdout 仍只返回最终扫描结果。
+`lab lifeos dchat scan` 最多同时读取三个会话；扫描进度输出到 stderr，包含完成数、失败与部分缺失数、总耗时和正在读取的会话耗时。`--json` 的 stdout 仍只返回最终扫描结果。
 
 ## 日报与周期报
 
-日报正文由 Skill 的 Daily 分支生成，CLI 只拥有它的落点、权限、frontmatter、确认状态，以及重做时的旧稿留存。启用日历后，日报多一节「会议」，记当天你确认参加的会、每场服务哪个项目和总时长；日历只提供当天排了什么，去没去每次都由你确认，循环会议可以用 `lifeos calendar series set` 记下默认去或不去，作为下次提议的起点。周期报不重新扫描会话、提交或聊天，只读取目标周期内已确认的日报。`lifeos reports path` 与 `lifeos reports prepare` 是只读状态与上下文准备入口；`lifeos reports lint` 检查新旧日报正文卫生，写作时自动拦截泄漏的内部 ID、完整 SHA、本机路径与超限条目。重做留下的旧稿快照用 `lifeos reports prune` 查看，加 `--apply` 才删除，当前报告不在范围内。
+日报正文由 Skill 的 Daily 分支生成，CLI 只拥有它的落点、权限、frontmatter、确认状态，以及重做时的旧稿留存。启用日历后，日报多一节「会议」，记当天你确认参加的会、每场服务哪个项目和总时长；日历只提供当天排了什么，去没去每次都由你确认，循环会议可以用 `lab lifeos calendar series set` 记下默认去或不去，作为下次提议的起点。周期报不重新扫描会话、提交或聊天，只读取目标周期内已确认的日报。`lab lifeos reports path` 与 `lab lifeos reports prepare` 是只读状态与上下文准备入口；`lab lifeos reports lint` 检查新旧日报正文卫生，写作时自动拦截泄漏的内部 ID、完整 SHA、本机路径与超限条目。重做留下的旧稿快照用 `lab lifeos reports prune` 查看，加 `--apply` 才删除，当前报告不在范围内。
 
 ## Agent Skill
 
@@ -124,7 +123,7 @@ Sessions、Git、DChat 和 Calendar 四类证据全部只读来源、只写私�
 
 ## 配置与数据边界
 
-私有配置位于 Git 外 `~/.local/share/amon-lab/config/lifeos/config.json`（可用 `LIFEOS_CONFIG` 指向其他位置），个人工作事实与派生证据位于 `$LIFEOS_HOME`（默认 `~/.local/share/amon-lab/data/lifeos/`），两者均以 0700/0600 权限创建，不进入任何 Git 工作树。模块和来源适配器来自经过代码审查的静态注册表，配置只能启停内置能力，不接受凭据字段；当前能力及其就绪条件由 `lifeos capabilities` 直接返回。启用 DChat 用 `lifeos dchat configure` 写入 Git 外私有配置，不需要手工编辑 JSON。
+私有配置位于 Git 外 `~/.local/share/amon-lab/config/lifeos/config.json`（可用 `LIFEOS_CONFIG` 指向其他位置），个人工作事实与派生证据位于 `$LIFEOS_HOME`（默认 `~/.local/share/amon-lab/data/lifeos/`），两者均以 0700/0600 权限创建，不进入任何 Git 工作树。模块和来源适配器来自经过代码审查的静态注册表，配置只能启停内置能力，不接受凭据字段；当前能力及其就绪条件由 `lab lifeos capabilities` 直接返回。启用 DChat 用 `lab lifeos dchat configure` 写入 Git 外私有配置，不需要手工编辑 JSON。
 
 ## 开发
 

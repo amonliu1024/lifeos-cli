@@ -40,20 +40,20 @@ HOME_LOGO_LINES = (
 HOME_TEMPLATE = """{brand}
 
 常用命令
-  lifeos work brief --mode current   查看当前工作简报
-  lifeos work brief --mode monthly   月初盘点
-  lifeos work entries --live         查看仍在进行中的
-  lifeos work show ID                查看一条记录的原始内容
-  lifeos web serve --open            在浏览器打开本地工作台
-  lifeos push                        把工作台同步到自己的服务器
-  lifeos work task-add --help        记一条待办
-  lifeos work note-add --help        记一条随记
-  lifeos work insight-add --help     留下一条洞见
+  lab lifeos work brief --mode current   查看当前工作简报
+  lab lifeos work brief --mode monthly   月初盘点
+  lab lifeos work entries --live         查看仍在进行中的
+  lab lifeos work show ID                查看一条记录的原始内容
+  lab lifeos web serve --open            在浏览器打开本地工作台
+  lab lifeos push                        把工作台同步到自己的服务器
+  lab lifeos work task-add --help        记一条待办
+  lab lifeos work note-add --help        记一条随记
+  lab lifeos work insight-add --help     留下一条洞见
 
 开始使用
-  lifeos capabilities                检查本机可用能力
-  lifeos project discover            发现项目工作区
-  lifeos --help                      查看所有领域
+  lab lifeos capabilities                检查本机可用能力
+  lab lifeos project discover            发现项目工作区
+  lab lifeos --help                      查看所有领域
   lifeos <领域> --help               查看领域内的命令
 """
 
@@ -179,7 +179,7 @@ def build_parser(version: str) -> argparse.ArgumentParser:
     """Build the root parser with every registered command domain attached."""
 
     parser = argparse.ArgumentParser(
-        prog="lifeos",
+        prog="lab lifeos",
         description=ROOT_DESCRIPTION,
         epilog=ROOT_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,

@@ -1,4 +1,4 @@
-"""``lifeos reports`` -- structure and state for daily and periodic reports.
+"""``lab lifeos reports`` -- structure and state for daily and periodic reports.
 
 The split with the ``lifeos`` skill's Daily branch is deliberate: the skill authors the
 prose, while this domain decides where a report lives, what it is called, who

@@ -3,12 +3,12 @@
 本文件拥有日报生成、补写、重做与确认的**执行顺序与交付检查**；正文怎么写和正反例样张见 [`daily-writing-guide.md`](daily-writing-guide.md)，只读问答走 [`daily-readonly.md`](daily-readonly.md)。
 
 - 若 `~/.local/share/amon-lab/config/lifeos/agent-profile.md` 存在，读取其中的日期时区约定（如 `TZ=Asia/Shanghai date +%F`）与各项目关注视角。
-- 日报不再保留「待办与依赖」「需要关注」两节，也不再从上期日报滚雪球对账；持续跟进交由 `lifeos work` 承担，当天新冒出的线索在交付时列为候选。
+- 日报不再保留「待办与依赖」「需要关注」两节，也不再从上期日报滚雪球对账；持续跟进交由 `lab lifeos work` 承担，当天新冒出的线索在交付时列为候选。
 
 ## 一、准备上下文
 
 ```bash
-lifeos reports prepare --day <YYYY-MM-DD> --json
+lab lifeos reports prepare --day <YYYY-MM-DD> --json
 ```
 
 `prepare` 只读返回目标自然日 `[from, to)` 窗口、当前日报状态、最近一份已确认前序日报、项目清单摘要、四路来源 `ready` 状态，以及当日 `work.window_events` 与 `work.same_day_entries`。
@@ -39,8 +39,8 @@ lifeos reports prepare --day <YYYY-MM-DD> --json
 ## 四、写入草稿
 
 ```bash
-lifeos reports begin --day <YYYY-MM-DD> --json          # 重做已确认日报时加 --redo
-lifeos reports write --day <YYYY-MM-DD> --body-file - \
+lab lifeos reports begin --day <YYYY-MM-DD> --json          # 重做已确认日报时加 --redo
+lab lifeos reports write --day <YYYY-MM-DD> --body-file - \
   --sessions-scan-id <SESS_SCAN_ID> \
   [--git-scan-id <GIT_SCAN_ID> --git-commit-id <REPO@SHA> ...] \
   [--calendar-scan-id <CAL_SCAN_ID>] \
@@ -57,9 +57,9 @@ lifeos reports write --day <YYYY-MM-DD> --body-file - \
 每次交付（首次出稿、收到补录、确认日报）随回复一并给出以下检查结果（无内容时省略对应区）：
 
 1. **主线定调核对**（仅当本人事前未给定调时）：用 1–2 句简问「今天最看重的是否就是这两条、关键取舍原因是否准确」，方便本人一句话纠偏。
-2. **会议确认清单**（日历启用且未定稿时）：列出「准备记入」与「剔除」两张表，说明项目/性质和依据；本人若说某个循环系列以后默认去/不去，顺手调用 `lifeos calendar series set`。
+2. **会议确认清单**（日历启用且未定稿时）：列出「准备记入」与「剔除」两张表，说明项目/性质和依据；本人若说某个循环系列以后默认去/不去，顺手调用 `lab lifeos calendar series set`。
 3. **待你判断（当日新线索）**：当天新冒出、事实成立且与本人有关、但拿不准要不要长期跟踪的事项，写清「事实来源 + 与本人关系 + 建议去向（记成 Work 待办 / 随记或疑问 / 不跟踪）」。未经本人确认，绝不自动写入 Work。
-4. **关联更新检查**：用 `lifeos work entries --live` 与相关项目 `CURRENT.md`（沿已有引用只查一跳，含 `（lifeos关注）` 标记）核对当天变化：
+4. **关联更新检查**：用 `lab lifeos work entries --live` 与相关项目 `CURRENT.md`（沿已有引用只查一跳，含 `（lifeos关注）` 标记）核对当天变化：
    - 已有 Work 或项目表述过时/需了结：列出「目标 ID 或文档位置 + 现状 + 建议改成 + 依据」；
    - 本人已认领且需持续跟踪的新结果：列新增 Work 候选；
    - 全部一致或无对应记录：明确写「本次关联检查无需更新」。
@@ -68,8 +68,8 @@ lifeos reports write --day <YYYY-MM-DD> --body-file - \
 本人明确确认后执行：
 
 ```bash
-lifeos reports confirm --day <YYYY-MM-DD> --json
-lifeos reports validate
+lab lifeos reports confirm --day <YYYY-MM-DD> --json
+lab lifeos reports validate
 ```
 
 若本人同时明确授权了某条 Work 写入或更新候选，转顶层 Work 分支按授权执行并分别回读验证。

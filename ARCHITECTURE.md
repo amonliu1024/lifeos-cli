@@ -14,7 +14,7 @@ lifeos-cli 仓库
 $LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
   Work 权威事实、审计事件、上班簿、证据存储、日报与周期报
                     |
-                    | lifeos push（手动、单向）
+                    | lab lifeos push（手动、单向）
                     v
 镜像目标 <target>/（可选）
   data/  Work 事实、审计事件、上班簿、日报与周期报原文
@@ -33,7 +33,7 @@ $LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
 - DChat 扫描从 Project Catalog 派生群 VID 并集；同一份清单关系同时决定群正文采集与项目索引，不用 Runtime 映射维护第二套 scope。
 - `lifeos_config` 负责本机私有模块设置和无副作用的能力检查。
 - `lifeos_web` 把现有 Work、上班簿与 Reports 读取入口投影为仅回环可达的只读页面；投影不落盘、不缓存，也不拥有任何个人事实。
-- `lifeos_mirror`（命令 `lifeos push`）在 Work 与 Reports 锁内暂存 `data/`（Work 事实、审计事件、`reports/`），一次读取上班簿，供数据镜像和 `lifeos_web.publish` 渲染 `site/` 共用，再用 rsync 单向推到私有配置 `modules.mirror.target`；`site/` 以与回环服务相同的 `/api/*` 路径保存 JSON，前端不区分宿主，镜像端只读、不回写本机。
+- `lifeos_mirror`（命令 `lab lifeos push`）在 Work 与 Reports 锁内暂存 `data/`（Work 事实、审计事件、`reports/`），一次读取上班簿，供数据镜像和 `lifeos_web.publish` 渲染 `site/` 共用，再用 rsync 单向推到私有配置 `modules.mirror.target`；`site/` 以与回环服务相同的 `/api/*` 路径保存 JSON，前端不区分宿主，镜像端只读、不回写本机。
 
 是否在某台机器上启用内置模块，始终是本机私有配置的选择。
 
@@ -42,23 +42,23 @@ $LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
 | 数据 | 唯一 Owner | 写入路径 |
 | --- | --- | --- |
 | 当前发布行为与 Schema | 仓库代码和文档 | 经审查的 Git 变更 |
-| 项目身份与来源链接 | 项目根 `lifeos-project.json` | 项目维护者写入，再执行 `lifeos project validate` |
-| 项目发现范围 | 私有配置 `modules.projects` | `lifeos config project-root` |
+| 项目身份与来源链接 | 项目根 `lifeos-project.json` | 项目维护者写入，再执行 `lab lifeos project validate` |
+| 项目发现范围 | 私有配置 `modules.projects` | `lab lifeos config project-root` |
 | 当前项目目录 | 动态 Project Catalog | 只读完整扫描；不持久化为第二事实源 |
-| 已启用模块和本机路径 | 私有配置 | `lifeos config` 或模块配置命令 |
-| 个人工作事实 | Work Runtime | 仅通过 `lifeos work` |
-| 上下班时间 | 私有 Runtime 中的 `company-time.json` | 仅通过 `lifeos company-time set`，按归属日期锁内更新并原子替换 |
-| Agent 会话派生数据 | Sessions Runtime | `lifeos sessions scan/rebuild/prune` |
-| 本地提交证据 | Git Evidence Runtime | `lifeos git` |
-| DChat 原始 revision 与索引 | DChat Runtime | `lifeos dchat scan` |
-| 日历日程快照与循环会议出席名单 | Calendar Runtime | `lifeos calendar scan`、`lifeos calendar series set` |
-| 日报与周期报 | Reports Runtime | `lifeos reports` 与 Agent Skill |
-| 镜像目标地址 | 私有配置 `modules.mirror` | `lifeos config mirror` |
-| 镜像目标内容 | 本机 Runtime（镜像端只读） | 仅 `lifeos push` 整体替换 `data/` 与 `site/` |
+| 已启用模块和本机路径 | 私有配置 | `lab lifeos config` 或模块配置命令 |
+| 个人工作事实 | Work Runtime | 仅通过 `lab lifeos work` |
+| 上下班时间 | 私有 Runtime 中的 `company-time.json` | 仅通过 `lab lifeos company-time set`，按归属日期锁内更新并原子替换 |
+| Agent 会话派生数据 | Sessions Runtime | `lab lifeos sessions scan/rebuild/prune` |
+| 本地提交证据 | Git Evidence Runtime | `lab lifeos git` |
+| DChat 原始 revision 与索引 | DChat Runtime | `lab lifeos dchat scan` |
+| 日历日程快照与循环会议出席名单 | Calendar Runtime | `lab lifeos calendar scan`、`lab lifeos calendar series set` |
+| 日报与周期报 | Reports Runtime | `lab lifeos reports` 与 Agent Skill |
+| 镜像目标地址 | 私有配置 `modules.mirror` | `lab lifeos config mirror` |
+| 镜像目标内容 | 本机 Runtime（镜像端只读） | 仅 `lab lifeos push` 整体替换 `data/` 与 `site/` |
 
 Reports Runtime 以 `daily/` 保存由本机辅助证据生成的自然日日报，以 `periodic/` 保存只消费 confirmed 日报的周、月、季度、半年和年度报告。两类报告复用同一互斥锁、私有权限、原子替换与 draft/confirmed 状态；CLI 拥有周期窗口与状态，Agent Skill 拥有正文。逐日来源覆盖只在生成时由 CLI 计算和返回，不写入周期报。
 
-`lifeos web serve` 是本地读取 adapter，不是新的数据 Owner。它只接受回环地址，浏览器通过同源接口取得一次性投影；打开日报原文时，服务端根据日期从 Reports Runtime 根目录重新推导规范路径，不接受浏览器传入文件路径。静态资源来自仓内固定 package，不提供通用文件服务。周期报暂不投影到 Web。
+`lab lifeos web serve` 是本地读取 adapter，不是新的数据 Owner。它只接受回环地址，浏览器通过同源接口取得一次性投影；打开日报原文时，服务端根据日期从 Reports Runtime 根目录重新推导规范路径，不接受浏览器传入文件路径。静态资源来自仓内固定 package，不提供通用文件服务。周期报暂不投影到 Web。
 
 派生 Markdown 和 SQLite 索引都不是替代事实源。Work 写入必须在同一个事务边界内完成互斥锁、校验、原子替换、审计事件和派生视图刷新。
 
@@ -120,4 +120,4 @@ AntiGravity Adapter 只读读取 `~/.gemini/antigravity-cli` 与 `~/.t3/userdata
 - Runtime 与配置默认位于仓库之外，并使用仅属主可访问的权限。
 - 只读能力检查不会创建配置目录或 Runtime 目录。
 - DChat 与日历在显式配置前保持禁用；日历只读，不创建、修改或回复任何日程。
-- 数据只在显式运行 `lifeos push` 时离开本机，范围由 `lifeos_mirror.core` 的白名单唯一决定；Sessions、Git、DChat、日历证据、备份与配置不在其中。
+- 数据只在显式运行 `lab lifeos push` 时离开本机，范围由 `lifeos_mirror.core` 的白名单唯一决定；Sessions、Git、DChat、日历证据、备份与配置不在其中。

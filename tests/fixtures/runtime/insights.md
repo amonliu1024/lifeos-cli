@@ -1,5 +1,5 @@
 <!-- 本文件由 lifeos.py 从 entries.json 生成，不要直接编辑。
-     改事实源后运行 lifeos work refresh 重新生成。 -->
+     改事实源后运行 lab lifeos work refresh 重新生成。 -->
 # 洞见
 
 > 更新：2026-08-27 16:05

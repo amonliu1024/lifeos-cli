@@ -4,9 +4,9 @@
 
 ## 采集门
 
-1. 先运行 `lifeos calendar validate --json`。`config` 显示未启用时停止本分支并继续其他来源；其他校验失败表示已有私有归档不可信，若会改变日报结论则保留 Pending。日历复用 DChat 的 dws wrapper，遇到 `client_ipc_forbidden` 与 DChat 同样处理：保持命令不变，在允许访问本机 IPC 的环境重跑，不操作桌面客户端。
-2. 查询精确自然日窗口的 `lifeos calendar scans --from <window.from> --to <window.to> --json`。最新同窗口 scan 为 `complete` 时复用；没有时执行一次 `lifeos calendar scan`。`partial` 表示部分日程没拿到详情（参会人为空），日程本身仍在。
-3. 读取 `lifeos calendar index --from <window.from> --to <window.to> --json`。`source_status=unknown` 时没有这一窗口的归档，不得把空结果当作当天没有会。
+1. 先运行 `lab lifeos calendar validate --json`。`config` 显示未启用时停止本分支并继续其他来源；其他校验失败表示已有私有归档不可信，若会改变日报结论则保留 Pending。日历复用 DChat 的 dws wrapper，遇到 `client_ipc_forbidden` 与 DChat 同样处理：保持命令不变，在允许访问本机 IPC 的环境重跑，不操作桌面客户端。
+2. 查询精确自然日窗口的 `lab lifeos calendar scans --from <window.from> --to <window.to> --json`。最新同窗口 scan 为 `complete` 时复用；没有时执行一次 `lab lifeos calendar scan`。`partial` 表示部分日程没拿到详情（参会人为空），日程本身仍在。
+3. 读取 `lab lifeos calendar index --from <window.from> --to <window.to> --json`。`source_status=unknown` 时没有这一窗口的归档，不得把空结果当作当天没有会。
 
 每条日程只有：`instance_id`（写进 frontmatter 的 ID）、`event_id`、`series_key`（循环系列身份）、`summary`、`dtstart`、`dtend`、`type`（Single、RecurringMaster、Exception）、`attendees`（姓名）、`series_rule`（名单值：attend、skip 或空）、`overlaps`（起止完全相同的其他日程，多半是会议室占位）。没有回复状态、组织者、描述和链接。
 
@@ -22,7 +22,7 @@
 
 ## 列出并确认
 
-草稿生成后，在对话里给出两张清单，每场一行：起止时间、名称、准备对到的项目或需求（或性质）、依据。本人改完、明确确认后，才把记入的会写进草稿的「会议」一节，未经确认的不进日报，名单命中的也一样。本人在确认时说「这个系列以后默认去 / 不去」时，用 `lifeos calendar series set --series <series_key> --rule attend|skip --title <标题>` 写入名单；说「不要默认了」用 `--clear`。名单只是提议的默认值，不替代确认。
+草稿生成后，在对话里给出两张清单，每场一行：起止时间、名称、准备对到的项目或需求（或性质）、依据。本人改完、明确确认后，才把记入的会写进草稿的「会议」一节，未经确认的不进日报，名单命中的也一样。本人在确认时说「这个系列以后默认去 / 不去」时，用 `lab lifeos calendar series set --series <series_key> --rule attend|skip --title <标题>` 写入名单；说「不要默认了」用 `--clear`。名单只是提议的默认值，不替代确认。
 
 ## 写入
 

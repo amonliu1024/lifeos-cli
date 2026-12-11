@@ -1,4 +1,4 @@
-"""``lifeos git`` -- local Git commit evidence for Daily."""
+"""``lab lifeos git`` -- local Git commit evidence for Daily."""
 
 from __future__ import annotations
 
