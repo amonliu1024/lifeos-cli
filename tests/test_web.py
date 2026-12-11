@@ -278,10 +278,12 @@ class WebServerTest(unittest.TestCase):
             revision = hashlib.sha256(css).hexdigest()[:16]
             self.assertEqual(f"assets/app.css?v={revision}", css_url)
             self.assertEqual("private, max-age=31536000, immutable", response.headers["Cache-Control"])
+        self.assertNotIn('as="font"', html)
         for weight in ("Regular", "Medium"):
             path = f"fonts/LXGWWenKai-{weight}.woff2"
             font_url = path + css.decode("utf-8").split(path, 1)[1].split('"', 1)[0]
-            self.assertIn(f'rel="preload" href="assets/{font_url}" as="font" type="font/woff2" crossorigin', html)
+            full_name = "LXGW WenKai" if weight == "Regular" else "LXGW WenKai Medium"
+            self.assertIn(f'local("LXGWWenKai-{weight}"), local("{full_name}"), url("{font_url}")', css.decode())
             with urlopen(self.base_url + "/assets/" + font_url, timeout=2) as response:
                 self.assertEqual("font/woff2", response.headers["Content-Type"])
                 self.assertEqual("private, max-age=31536000, immutable", response.headers["Cache-Control"])
