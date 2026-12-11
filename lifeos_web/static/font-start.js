@@ -11,13 +11,10 @@
       resolve();
     };
     const deadline = setTimeout(() => choose("fallback"), 700);
-    document.addEventListener("DOMContentLoaded", () => {
-      if (root.dataset.fonts !== "loading") return;
-      const requested = weights.split(" ").map(weight => document.fonts.load(`${weight} 16px "${family}"`));
-      Promise.all(requested).then(
-        faces => choose(faces.every(group => group.length > 0) ? "ready" : "fallback"),
-        () => choose("fallback"),
-      );
-    }, { once: true });
+    const requested = weights.split(" ").map(weight => document.fonts.load(`${weight} 16px "${family}"`));
+    Promise.all(requested).then(
+      faces => choose(faces.every(group => group.length > 0) ? "ready" : "fallback"),
+      () => choose("fallback"),
+    );
   });
 })();
