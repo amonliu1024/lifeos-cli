@@ -1,7 +1,7 @@
 @font-face {
   font-family: "LXGW WenKai";
   src: url("fonts/LXGWWenKai-Regular.woff2?v=__WENKAI_REGULAR_REVISION__") format("woff2");
-  font-display: swap;
+  font-display: optional;
   font-style: normal;
   font-weight: 400;
 }
@@ -9,7 +9,7 @@
 @font-face {
   font-family: "LXGW WenKai";
   src: url("fonts/LXGWWenKai-Medium.woff2?v=__WENKAI_MEDIUM_REVISION__") format("woff2");
-  font-display: swap;
+  font-display: optional;
   font-style: normal;
   font-weight: 500 600;
 }
@@ -35,7 +35,8 @@
   --amber: #b7791f;
   --urgent: #bc5d45;
   --overdue: #b83f45;
-  --font-ui: "LXGW WenKai", "PingFang SC", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-system: "PingFang SC", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-ui: var(--font-system);
   --weight-body: 400;
   --weight-control: 500;
   --weight-title: 500;
@@ -77,6 +78,9 @@
 
 * { box-sizing: border-box; }
 
+html[data-fonts="ready"] { --font-ui: "LXGW WenKai", var(--font-system); }
+html[data-fonts="loading"] body { visibility: hidden; }
+html[data-fonts="loading"] .skeleton-screen { visibility: visible; }
 html { background: var(--paper); scrollbar-width: none; }
 html::-webkit-scrollbar, .drawer-body::-webkit-scrollbar { display: none; width: 0; height: 0; }
 

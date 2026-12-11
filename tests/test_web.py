@@ -277,15 +277,20 @@ class WebServerTest(unittest.TestCase):
             css = response.read()
             revision = hashlib.sha256(css).hexdigest()[:16]
             self.assertEqual(f"assets/app.css?v={revision}", css_url)
+            self.assertEqual("private, max-age=31536000, immutable", response.headers["Cache-Control"])
         for weight in ("Regular", "Medium"):
             path = f"fonts/LXGWWenKai-{weight}.woff2"
             font_url = path + css.decode("utf-8").split(path, 1)[1].split('"', 1)[0]
+            self.assertIn(f'rel="preload" href="assets/{font_url}" as="font" type="font/woff2" crossorigin', html)
             with urlopen(self.base_url + "/assets/" + font_url, timeout=2) as response:
                 self.assertEqual("font/woff2", response.headers["Content-Type"])
+                self.assertEqual("private, max-age=31536000, immutable", response.headers["Cache-Control"])
                 font = response.read()
                 self.assertGreater(len(font), 1000)
                 revision = hashlib.sha256(font).hexdigest()[:16]
                 self.assertEqual(f"{path}?v={revision}", font_url)
+        with urlopen(self.base_url + f"/assets/{path}?v=0000000000000000", timeout=2) as response:
+            self.assertEqual("no-store", response.headers["Cache-Control"])
 
         status, headers, payload = self.request_json("/api/snapshot")
         self.assertEqual(200, status)

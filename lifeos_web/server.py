@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import ipaddress
 import json
@@ -12,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from lifeos_company_time.store import read_records
 from lifeos_reports.store import ReportError
@@ -21,8 +22,10 @@ from lifeos_work.runtime import read_current_data, read_events
 from .projection import build_snapshot, report_detail, resolve_openable_report
 
 
+FONT_START = resources.files("lifeos_web").joinpath("static", "font-start.js").read_bytes()
+FONT_START_HASH = base64.b64encode(hashlib.sha256(FONT_START).digest()).decode("ascii")
 CSP = (
-    "default-src 'self'; script-src 'self'; style-src 'self'; "
+    f"default-src 'self'; script-src 'self' 'sha256-{FONT_START_HASH}'; style-src 'self'; "
     "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
     "base-uri 'none'; form-action 'none'"
 )
@@ -39,19 +42,23 @@ STATIC_FILES = {
 
 def _static_bytes(name: str) -> bytes:
     body = resources.files("lifeos_web").joinpath("static", *Path(name).parts).read_bytes()
-    if name == "index.html":
-        return body.replace(b"__APP_JS_REVISION__", _static_revision("app.js")).replace(
-            b"__APP_CSS_REVISION__", _static_revision("app.css")
-        )
-    if name == "app.css":
+    if name in ("index.html", "app.css"):
         for weight in ("Regular", "Medium"):
             marker = f"__WENKAI_{weight.upper()}_REVISION__".encode("ascii")
             body = body.replace(marker, _static_revision(f"fonts/LXGWWenKai-{weight}.woff2"))
+    if name == "index.html":
+        return (body.replace(b"__FONT_START__", FONT_START)
+                .replace(b"__APP_JS_REVISION__", _static_revision("app.js"))
+                .replace(b"__APP_CSS_REVISION__", _static_revision("app.css")))
     return body
 
 
 def _static_revision(name: str) -> bytes:
-    return hashlib.sha256(_static_bytes(name)).hexdigest()[:16].encode("ascii")
+    return _content_revision(_static_bytes(name)).encode("ascii")
+
+
+def _content_revision(body: bytes) -> str:
+    return hashlib.sha256(body).hexdigest()[:16]
 
 
 class LifeOSWebServer(ThreadingHTTPServer):
@@ -88,11 +95,13 @@ class LifeOSRequestHandler(BaseHTTPRequestHandler):
         status: HTTPStatus,
         body: bytes,
         content_type: str,
+        *,
+        cache_control: str = "no-store",
     ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("Content-Security-Policy", CSP)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -119,10 +128,15 @@ class LifeOSRequestHandler(BaseHTTPRequestHandler):
         if not self._valid_host():
             self._error(HTTPStatus.BAD_REQUEST, "只接受本机 Host")
             return
-        path = urlparse(self.path).path
+        url = urlparse(self.path)
+        path = url.path
         if path in STATIC_FILES:
             name, content_type = STATIC_FILES[path]
-            self._send(HTTPStatus.OK, _static_bytes(name), content_type)
+            body = _static_bytes(name)
+            cache_control = "no-store"
+            if path.startswith("/assets/") and parse_qs(url.query).get("v") == [_content_revision(body)]:
+                cache_control = "private, max-age=31536000, immutable"
+            self._send(HTTPStatus.OK, body, content_type, cache_control=cache_control)
             return
         if path == "/api/snapshot":
             try:
