@@ -272,9 +272,20 @@ class WebServerTest(unittest.TestCase):
             self.assertEqual("image/svg+xml", response.headers["Content-Type"])
             self.assertIn(b"LifeOS", response.read())
 
-        with urlopen(self.base_url + "/assets/fonts/LXGWWenKai-Regular.woff2", timeout=2) as response:
-            self.assertEqual("font/woff2", response.headers["Content-Type"])
-            self.assertGreater(len(response.read()), 1000)
+        css_url = html.split('<link rel="stylesheet" href="', 1)[1].split('"', 1)[0]
+        with urlopen(self.base_url + "/" + css_url, timeout=2) as response:
+            css = response.read()
+            revision = hashlib.sha256(css).hexdigest()[:16]
+            self.assertEqual(f"assets/app.css?v={revision}", css_url)
+        for weight in ("Regular", "Medium"):
+            path = f"fonts/LXGWWenKai-{weight}.woff2"
+            font_url = path + css.decode("utf-8").split(path, 1)[1].split('"', 1)[0]
+            with urlopen(self.base_url + "/assets/" + font_url, timeout=2) as response:
+                self.assertEqual("font/woff2", response.headers["Content-Type"])
+                font = response.read()
+                self.assertGreater(len(font), 1000)
+                revision = hashlib.sha256(font).hexdigest()[:16]
+                self.assertEqual(f"{path}?v={revision}", font_url)
 
         status, headers, payload = self.request_json("/api/snapshot")
         self.assertEqual(200, status)

@@ -40,9 +40,18 @@ STATIC_FILES = {
 def _static_bytes(name: str) -> bytes:
     body = resources.files("lifeos_web").joinpath("static", *Path(name).parts).read_bytes()
     if name == "index.html":
-        revision = hashlib.sha256(_static_bytes("app.js")).hexdigest()[:16]
-        return body.replace(b"__APP_JS_REVISION__", revision.encode("ascii"))
+        return body.replace(b"__APP_JS_REVISION__", _static_revision("app.js")).replace(
+            b"__APP_CSS_REVISION__", _static_revision("app.css")
+        )
+    if name == "app.css":
+        for weight in ("Regular", "Medium"):
+            marker = f"__WENKAI_{weight.upper()}_REVISION__".encode("ascii")
+            body = body.replace(marker, _static_revision(f"fonts/LXGWWenKai-{weight}.woff2"))
     return body
+
+
+def _static_revision(name: str) -> bytes:
+    return hashlib.sha256(_static_bytes(name)).hexdigest()[:16].encode("ascii")
 
 
 class LifeOSWebServer(ThreadingHTTPServer):
