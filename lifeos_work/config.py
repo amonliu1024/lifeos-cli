@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 TIMEZONE = ZoneInfo("Asia/Shanghai")
 DATA_DIR = Path(
-    os.environ.get("LIFEOS_HOME", Path.home() / ".local" / "share" / "lifeos")
+    os.environ.get("LIFEOS_HOME", Path.home() / ".local/share/amon-lab/data/lifeos")
 ).expanduser()
 PROJECTS_PATH = DATA_DIR / "projects.json"
 ENTRIES_PATH = DATA_DIR / "entries.json"

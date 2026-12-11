@@ -2,7 +2,7 @@
 
 本文件拥有日报生成、补写、重做与确认的**执行顺序与交付检查**；正文怎么写和正反例样张见 [`daily-writing-guide.md`](daily-writing-guide.md)，只读问答走 [`daily-readonly.md`](daily-readonly.md)。
 
-- 若 `~/.config/lifeos/agent-profile.md` 存在，读取其中的日期时区约定（如 `TZ=Asia/Shanghai date +%F`）与各项目关注视角。
+- 若 `~/.local/share/amon-lab/config/lifeos/agent-profile.md` 存在，读取其中的日期时区约定（如 `TZ=Asia/Shanghai date +%F`）与各项目关注视角。
 - 日报不再保留「待办与依赖」「需要关注」两节，也不再从上期日报滚雪球对账；持续跟进交由 `lifeos work` 承担，当天新冒出的线索在交付时列为候选。
 
 ## 一、准备上下文

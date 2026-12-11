@@ -7,11 +7,11 @@ lifeos-cli 仓库
   命令模块、适配器、校验、测试、通用 Agent Skill
                     |
                     v
-~/.config/lifeos/config.json
+~/.local/share/amon-lab/config/lifeos/config.json
   已启用的内置模块和本机来源配置
                     |
                     v
-$LIFEOS_HOME（默认 ~/.local/share/lifeos）
+$LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
   Work 权威事实、审计事件、上班簿、证据存储、日报与周期报
                     |
                     | lifeos push（手动、单向）

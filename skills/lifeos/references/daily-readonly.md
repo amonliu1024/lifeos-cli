@@ -4,7 +4,7 @@
 
 ## 执行顺序
 
-1. **先查日报现状**：运行 `lifeos reports path --day <YYYY-MM-DD> --json`（确定「今天/昨天」前如存在 `~/.config/lifeos/agent-profile.md` 需按其中 `Asia/Shanghai` 口径换算）。
+1. **先查日报现状**：运行 `lifeos reports path --day <YYYY-MM-DD> --json`（确定「今天/昨天」前如存在 `~/.local/share/amon-lab/config/lifeos/agent-profile.md` 需按其中 `Asia/Shanghai` 口径换算）。
    - 若目标日已是 `confirmed`：直接读取并提炼该日报正文回答问题，明确说明「依据 <YYYY-MM-DD> 已确认日报」，通常到此即可停止。
    - 若目标是 `draft`：先说明这是尚未确认的草稿，再按需补充来源核对。
 2. **无已确认日报时的只读补充**：

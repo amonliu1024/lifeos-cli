@@ -58,7 +58,7 @@ def resolve_config_path(value: Optional[str | os.PathLike[str]] = None) -> Path:
     override = os.environ.get("LIFEOS_CONFIG")
     if override:
         return Path(override).expanduser().absolute()
-    return (Path.home() / ".config" / "lifeos" / "config.json").absolute()
+    return (Path.home() / ".local/share/amon-lab/config/lifeos/config.json").absolute()
 
 
 def default_payload() -> dict[str, Any]:
