@@ -45,14 +45,12 @@
   --text-reading: 16px;
   --text-title: var(--text-reading);
   --text-section: 20px;
-  --text-display: 24px;
   --text-hero: 28px;
   --line-meta: 16px;
   --line-body: 20px;
   --line-reading: 24px;
   --line-title: var(--line-reading);
   --line-section: 28px;
-  --line-display: 32px;
   --line-hero: 36px;
   --space-1: 4px;
   --space-2: 8px;
@@ -550,9 +548,12 @@ h1, h2, h3, p { margin-top: 0; }
 
 .report-body { max-width: 720px; color: var(--ink); font-size: var(--text-reading); line-height: var(--line-reading); }
 .report-body h1 { margin: var(--space-8) 0 var(--space-4); font-size: var(--text-hero); line-height: var(--line-hero); }
-.report-body h2 { margin: var(--space-6) 0 var(--space-3); font-size: var(--text-display); line-height: var(--line-display); }
-.report-body h3 { margin: var(--space-5) 0 var(--space-2); font-size: var(--text-section); line-height: var(--line-section); }
+.report-body h2 { margin: var(--space-6) 0 var(--space-3); font-size: var(--text-section); line-height: var(--line-section); }
+.report-body h3 { margin: var(--space-5) 0 var(--space-2); font-size: var(--text-reading); line-height: var(--line-reading); }
 .report-body p { margin-bottom: var(--space-3); }
+.report-body > p:has(+ p),
+.report-body > :is(h1, h2, h3):has(+ p) { margin-bottom: var(--space-4); }
+.report-body > p + :is(h1, h2, h3) { margin-top: var(--space-12); }
 .report-body ul, .report-body ol { padding-left: var(--space-6); }
 .report-body code { padding: 2px var(--space-1); background: var(--fill); border-radius: 4px; font: var(--text-meta)/var(--line-meta) var(--font-ui); }
 
