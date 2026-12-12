@@ -521,6 +521,11 @@ h1, h2, h3, p { margin-top: 0; }
   box-shadow: 0 12px 32px rgba(28, 32, 39, .04);
 }
 
+.report-header, .report-body {
+  max-width: 720px;
+  margin-inline: auto;
+}
+
 .report-header {
   display: flex;
   align-items: flex-start;
@@ -547,7 +552,7 @@ h1, h2, h3, p { margin-top: 0; }
 }
 .open-source:hover { background: var(--blue-soft); }
 
-.report-body { max-width: 720px; color: var(--ink); font-size: var(--text-reading); line-height: var(--line-reading); }
+.report-body { color: var(--ink); font-size: var(--text-reading); line-height: var(--line-reading); }
 .report-body h1 { margin: var(--space-8) 0 var(--space-4); font-size: var(--text-hero); line-height: var(--line-hero); }
 .report-body h2 { margin: var(--space-6) 0 var(--space-3); font-size: var(--text-section); line-height: var(--line-section); }
 .report-body h3 { margin: var(--space-5) 0 var(--space-2); font-size: var(--text-reading); line-height: var(--line-reading); }
