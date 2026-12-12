@@ -63,9 +63,11 @@
   --space-12: 48px;
   --space-16: 64px;
   --space-18: 72px;
+  --topbar-height: 56px;
+  --topbar-gutter: var(--space-6);
   --workspace-width: 1180px;
   --workspace-gutter: max(var(--space-6), calc((100vw - var(--workspace-width)) / 2));
-  --company-time-top: var(--space-16);
+  --company-time-top: calc(var(--topbar-height) + var(--space-2));
   --tag-height: 24px;
   --icon-inline: 16px;
   --hand-wave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='4' viewBox='0 0 24 4'%3E%3Cpath d='M0 2 Q3 1 6 2 T12 2 T18 2 T24 2' fill='none' stroke='black' stroke-width='1.25' stroke-linecap='round'/%3E%3C/svg%3E");
@@ -109,8 +111,8 @@ button { color: inherit; }
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  height: var(--space-18);
-  padding: 0 var(--workspace-gutter);
+  height: var(--topbar-height);
+  padding-inline: var(--topbar-gutter);
   column-gap: var(--space-2);
   background: var(--paper);
 }
@@ -123,7 +125,6 @@ button { color: inherit; }
   color: var(--ink);
   text-decoration: none;
 }
-.topbar .brand { margin-inline-start: calc(var(--space-8) - var(--workspace-gutter)); }
 
 .brand-logo { display: block; height: 24px; width: auto; }
 
@@ -170,7 +171,7 @@ button { color: inherit; }
 
 .workspace {
   width: calc(100% - 2 * var(--workspace-gutter));
-  min-height: calc(100vh - var(--space-18));
+  min-height: calc(100vh - var(--topbar-height));
   margin: 0 auto;
   padding: var(--space-2) 0 var(--space-12);
 }
@@ -458,7 +459,7 @@ h1, h2, h3, p { margin-top: 0; }
 
 .calendar-panel {
   position: sticky;
-  top: calc(var(--space-18) + var(--space-4));
+  top: calc(var(--topbar-height) + var(--space-4));
   flex: 0 0 260px;
   padding: var(--space-4);
   background: var(--surface);
@@ -798,9 +799,9 @@ h1, h2, h3, p { margin-top: 0; }
 
 .company-time-drawer {
   position: fixed;
-  inset: var(--company-time-top) var(--workspace-gutter) auto auto;
+  inset: var(--company-time-top) var(--topbar-gutter) auto auto;
   margin: 0;
-  width: min(512px, calc(100% - 2 * var(--workspace-gutter)));
+  width: min(512px, calc(100% - var(--workspace-gutter) - var(--topbar-gutter)));
   max-width: none;
   max-height: min(416px, calc(100dvh - var(--company-time-top) - var(--space-3)));
   padding: 0;
@@ -903,12 +904,13 @@ h1, h2, h3, p { margin-top: 0; }
 .company-time-track .is-end { fill: var(--faint); }
 
 @media (max-width: 760px) {
-  :root { --workspace-gutter: var(--space-3); --company-time-top: calc(var(--space-12) + var(--space-2)); }
-  .topbar { min-height: var(--space-16); height: auto; padding: var(--space-2) var(--workspace-gutter); }
-  .topbar .brand { margin-inline-start: 0; }
+  :root { --workspace-gutter: var(--space-3); }
+  .topbar {
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+  }
   .brand-logo { height: 20px; width: auto; }
-  .tabs { justify-self: end; overflow-x: auto; }
-  .tab { padding: var(--space-2) var(--space-3); }
+  .tabs { justify-self: center; max-width: 100%; overflow-x: auto; }
+  .tab { padding: var(--space-2) var(--space-3); white-space: nowrap; }
   .tab.is-active::after { right: var(--space-3); left: var(--space-3); }
   .workspace { padding-top: var(--space-6); }
   .view-heading { flex-wrap: wrap; gap: var(--space-2); }
@@ -940,6 +942,8 @@ h1, h2, h3, p { margin-top: 0; }
 }
 
 @media (max-width: 360px) {
+  .tab { padding-inline: var(--space-1); }
+  .tab.is-active::after { right: var(--space-1); left: var(--space-1); }
   .drawer-head, .drawer-body { padding-inline: var(--space-3); }
 }
 
