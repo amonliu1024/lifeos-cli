@@ -142,13 +142,14 @@ function starMark(entry) {
   return entry.starred && entry.live ? `<span class="star-mark" title="重要">${svg(ICONS.star)}</span>` : "";
 }
 
-function monthDay(value) {
+function monthDay(value, { chinese = false } = {}) {
   const [, month, day] = String(value).slice(0, 10).split("-").map(Number);
-  return month && day ? `${month}/${day}` : esc(value);
+  if (!month || !day) return esc(value);
+  return chinese ? `${month}月${day}日` : `${month}/${day}`;
 }
 
 // 截止只在有的时候写：普通的灰色日期，快到期的橙色写剩几天，过期的红色写逾期几天；前面的小圆点跟着变色。
-function dueMark({ due: value, days_until_due: snapshotDays }, referenceDate) {
+function dueMark({ due: value, days_until_due: snapshotDays }, referenceDate, dateFormat) {
   if (!value) return "";
   const elapsed = (Date.parse(referenceDate) - Date.parse(state.snapshot.reference_date)) / 86400000;
   const days = snapshotDays - elapsed;
@@ -156,7 +157,7 @@ function dueMark({ due: value, days_until_due: snapshotDays }, referenceDate) {
   if (days < 0) return `<span class="due-mark is-overdue" title="${title}">逾期 ${-days} 天</span>`;
   if (days === 0) return `<span class="due-mark is-urgent" title="${title}">今天到期</span>`;
   if (days <= state.snapshot.urgent_window_days) return `<span class="due-mark is-urgent" title="${title}">${days} 天后</span>`;
-  return `<span class="due-mark" title="${title}">${monthDay(value)}</span>`;
+  return `<span class="due-mark" title="${title}">${monthDay(value, dateFormat)}</span>`;
 }
 
 function ownerMark(owner) {
@@ -571,7 +572,13 @@ function openDetail(id) {
   const statusLabel = showStatus ? item.status_label || item.status : kindLabels[item.kind];
   const status = `<span class="detail-status${item.status === "dropped" ? " is-dropped" : ""}">${bullet(item)}<span>${esc(statusLabel)}</span></span>`;
   const project = item.project?.name ? `<span class="detail-project" title="${esc(item.project.name)}">${esc(item.project.name)}</span>` : "";
-  const due = item.kind === "task" && item.due ? (item.live ? dueMark(item, workDate()) : `<span class="due-mark" title="截止 ${esc(item.due)}">截止 ${monthDay(item.due)}</span>`) : "";
+  const dateFormat = { chinese: true };
+  let due = "";
+  if (item.kind === "task" && item.due) {
+    due = item.live
+      ? dueMark(item, workDate(), dateFormat)
+      : `<span class="due-mark" title="截止 ${esc(item.due)}">${monthDay(item.due, dateFormat)}</span>`;
+  }
   const refTitle = { converted: "转成了", done: "答案来自", dropped: "被它取代" }[item.status] || "指向";
   const body = `
     ${progressSection(item)}

@@ -938,6 +938,10 @@ h1, h2, h3, p { margin-top: 0; }
   .tab.is-active::after { right: var(--space-2); left: var(--space-2); }
 }
 
+@media (max-width: 360px) {
+  .drawer-head, .drawer-body { padding-inline: var(--space-3); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
