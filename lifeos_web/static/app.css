@@ -592,6 +592,8 @@ h1, h2, h3, p { margin-top: 0; }
   right: 0;
   width: min(600px, 94vw);
   height: 100vh;
+  display: flex;
+  flex-direction: column;
   padding: 0;
   overflow: hidden;
   background: var(--surface);
@@ -599,7 +601,6 @@ h1, h2, h3, p { margin-top: 0; }
   transform: translateX(105%);
   transition: transform 220ms ease, box-shadow 220ms ease;
 }
-#drawer-content { display: flex; height: 100%; flex-direction: column; }
 .drawer-head {
   flex: 0 0 auto;
   padding: var(--space-6) var(--space-10);
@@ -625,39 +626,31 @@ h1, h2, h3, p { margin-top: 0; }
   transition: opacity 220ms ease, visibility 220ms;
 }
 .drawer-scrim.is-open { visibility: visible; opacity: 1; }
-.drawer-close {
-  position: absolute;
-  z-index: 2;
-  top: var(--space-6);
-  right: var(--space-6);
-}
 .drawer-close:hover { color: var(--ink); }
-/* 头部：记号与记法对齐关闭按钮的中线；正文下方的项目与截止沿用列表右侧的写法。 */
-.detail-kind {
-  display: flex;
-  flex-wrap: wrap;
-  min-height: var(--space-8);
+.drawer-title-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-2);
-  margin: 0 var(--space-8) 0 0;
-  color: var(--muted);
-  font: var(--text-meta)/var(--line-meta) var(--font-ui);
-  letter-spacing: .02em;
 }
-.detail-kind .bullet { width: var(--icon-inline); height: auto; }
-.detail-kind.is-dropped .bullet { color: var(--faint); }
-.drawer h2 { margin: var(--space-3) 0 0; font: var(--weight-title) var(--text-section)/var(--line-section) var(--font-ui); overflow-wrap: anywhere; }
+.drawer-title-row .drawer-close { align-self: start; }
+.drawer h2 { margin: 0; font: var(--weight-title) var(--text-section)/var(--line-section) var(--font-ui); overflow-wrap: anywhere; }
 .drawer h2 .star-mark { margin-left: var(--space-2); }
 .detail-meta {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  margin-top: var(--space-3);
+  margin-top: var(--space-2);
   color: var(--faint);
   font: var(--text-meta)/var(--line-meta) var(--font-ui);
+  white-space: nowrap;
 }
-.detail-meta .aside-project { max-width: 100%; color: var(--muted); }
+.detail-status { display: inline-flex; align-items: center; gap: var(--space-1); }
+.detail-status .bullet { height: auto; }
+.detail-status.is-dropped .bullet { color: var(--faint); }
+.detail-meta .due-mark::before { display: none; }
+.detail-project { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; }
+.detail-separator { color: var(--muted); }
 .detail-section { position: relative; margin-top: 0; padding: var(--space-6) 0; }
 .detail-section, .detail-section h3, .detail-section .related-link { text-align: left; }
 .detail-section + .detail-section::before {
@@ -931,6 +924,7 @@ h1, h2, h3, p { margin-top: 0; }
   .report-header { align-items: center; }
   .drawer-head { padding: var(--space-6); }
   .drawer-body { padding: 0 var(--space-6) var(--space-8); }
+  .detail-meta { gap: var(--space-1); }
   .company-time-head, .company-time-month { padding-inline: var(--space-3) var(--space-2); }
   .company-time-pane { padding-inline: var(--space-3); }
   .company-time-week-col { width: var(--space-6); }

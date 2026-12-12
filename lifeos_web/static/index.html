@@ -72,10 +72,16 @@
       </div>
     </dialog>
     <aside id="detail-drawer" class="drawer" role="dialog" aria-modal="true" aria-hidden="true" aria-label="详情" inert>
-      <button type="button" class="drawer-close" data-action="close-drawer" aria-label="关闭详情">
-        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m4 4 8 8m0-8-8 8"/></svg>
-      </button>
-      <div id="drawer-content"></div>
+      <header class="drawer-head">
+        <div class="drawer-title-row">
+          <h2 id="drawer-title"></h2>
+          <button type="button" class="drawer-close" data-action="close-drawer" aria-label="关闭详情">
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m4 4 8 8m0-8-8 8"/></svg>
+          </button>
+        </div>
+        <div class="detail-meta"></div>
+      </header>
+      <div class="drawer-body"></div>
     </aside>
     <div id="drawer-scrim" class="drawer-scrim" data-action="close-drawer"></div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>

@@ -2,7 +2,9 @@
 
 const app = document.querySelector("#app");
 const drawer = document.querySelector("#detail-drawer");
-const drawerContent = document.querySelector("#drawer-content");
+const drawerTitle = drawer.querySelector("#drawer-title");
+const drawerMeta = drawer.querySelector(".detail-meta");
+const drawerBody = drawer.querySelector(".drawer-body");
 const drawerScrim = document.querySelector("#drawer-scrim");
 const toast = document.querySelector("#toast");
 const companyTimeDrawer = document.querySelector("#company-time-drawer");
@@ -566,11 +568,10 @@ function openDetail(id) {
   const item = findRecord(id);
   if (!item) return;
   const showStatus = item.kind === "task" || item.status !== "open";
-  const kind = `${bullet(item)}<span>${esc(kindLabels[item.kind] || "")}</span>${showStatus ? `<span aria-hidden="true">·</span><span>${esc(item.status_label || item.status)}</span>` : ""}<span class="aside-divider"></span><span class="id-label">${esc(item.id)}</span>`;
-  const project = item.project?.name ? `<span class="aside-project">${svg(ICONS.folder)}<span>${esc(item.project.name)}</span></span>` : "";
+  const statusLabel = showStatus ? item.status_label || item.status : kindLabels[item.kind];
+  const status = `<span class="detail-status${item.status === "dropped" ? " is-dropped" : ""}">${bullet(item)}<span>${esc(statusLabel)}</span></span>`;
+  const project = item.project?.name ? `<span class="detail-project" title="${esc(item.project.name)}">${esc(item.project.name)}</span>` : "";
   const due = item.kind === "task" && item.due ? (item.live ? dueMark(item, workDate()) : `<span class="due-mark" title="截止 ${esc(item.due)}">截止 ${monthDay(item.due)}</span>`) : "";
-  const header = `<p class="detail-kind${item.status === "dropped" ? " is-dropped" : ""}">${kind}</p><h2>${text(item.text)}${starMark(item)}</h2>
-    ${project || due ? `<div class="detail-meta">${project}${project && due ? '<span class="aside-divider"></span>' : ""}${due}</div>` : ""}`;
   const refTitle = { converted: "转成了", done: "答案来自", dropped: "被它取代" }[item.status] || "指向";
   const body = `
     ${progressSection(item)}
@@ -579,7 +580,11 @@ function openDetail(id) {
     ${detailSection(item.kind === "insight" ? "来由" : "背景", item.context ? `<p>${multiline(item.context)}</p>` : "")}
     ${detailSection("正文", item.text ? `<p>${multiline(item.text)}</p>` : "")}
     ${detailSection("记于", `<p>${esc(item.logged_on || "")}</p>`)}`;
-  drawerContent.innerHTML = `<header class="drawer-head">${header}</header><div class="drawer-body">${body}</div>`;
+  drawerTitle.innerHTML = `${text(item.text)}${starMark(item)}`;
+  drawerMeta.innerHTML = [status, due, project, `<span class="id-label">${esc(item.id)}</span>`]
+    .filter(Boolean).join('<span class="detail-separator" aria-hidden="true">/</span>');
+  drawerBody.innerHTML = body;
+  drawerBody.scrollTop = 0;
   focusBeforeDrawer = document.activeElement;
   document.querySelector(".topbar").setAttribute("inert", "");
   app.setAttribute("inert", "");
