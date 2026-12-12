@@ -682,7 +682,7 @@ h1, h2, h3, p { margin-top: 0; }
 .progress-timeline time { padding-top: calc((var(--line-body) - var(--line-meta)) / 2); color: var(--faint); font: var(--text-meta)/var(--line-meta) var(--font-ui); text-align: right; }
 .progress-timeline .is-current time { color: var(--ink); font-weight: var(--weight-control); }
 .progress-dot { position: relative; z-index: 1; justify-self: center; box-sizing: border-box; width: 10px; height: 10px; margin-top: calc(var(--line-body) / 2 - 5px); border: 1.5px solid var(--faint); border-radius: 50%; background: var(--surface); }
-.progress-timeline .is-current .progress-dot { border: 0; background: var(--ink); box-shadow: 0 0 0 3px var(--surface), 0 0 0 4.5px var(--edge); }
+.progress-timeline .is-current .progress-dot { border: 0; background: var(--ink); }
 .detail-section .progress-timeline p { margin: 0 0 var(--space-4); color: var(--muted); font-weight: var(--weight-body); overflow-wrap: anywhere; }
 .detail-section .progress-timeline .is-current p { color: var(--ink); font-weight: var(--weight-body); }
 .progress-more { position: relative; padding-left: calc(var(--space-10) + var(--space-4) + 2 * var(--space-3)); }
