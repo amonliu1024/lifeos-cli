@@ -824,14 +824,14 @@ h1, h2, h3, p { margin-top: 0; }
   from { opacity: 0; transform: translateY(-4px); }
   to { opacity: 1; transform: translateY(0); }
 }
-.company-time-head, .company-time-month {
+.company-time-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
 }
-.company-time-month { margin: var(--space-2) 0 var(--space-1); }
 .company-time-head h2 { margin: 0; font-size: var(--text-body); line-height: var(--line-body); font-weight: var(--weight-title); }
-.company-time-month h3 { margin: 0; font-size: var(--text-meta); line-height: var(--line-meta); font-weight: var(--weight-body); }
+.company-time-month { margin-inline-end: auto; font-size: var(--text-meta); line-height: var(--line-meta); white-space: nowrap; }
 .company-time-month-nav { display: flex; gap: var(--space-1); }
 .company-time-pane {
   min-height: 0;

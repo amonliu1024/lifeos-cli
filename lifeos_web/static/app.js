@@ -401,7 +401,6 @@ companyTimeTrigger.addEventListener("click", () => {
 });
 document.querySelector("#company-time-prev").addEventListener("click", () => changeCompanyTimeMonth(-1));
 companyTimeNext.addEventListener("click", () => changeCompanyTimeMonth(1));
-document.querySelector("#company-time-close").addEventListener("click", () => companyTimeDrawer.close());
 companyTimeDrawer.addEventListener("click", (event) => {
   if (event.target !== companyTimeDrawer) return;
   const { left, right, top, bottom } = companyTimeDrawer.getBoundingClientRect();
