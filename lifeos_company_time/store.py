@@ -23,19 +23,28 @@ class CompanyTimeError(ValueError):
     """An invalid date, time or stored record."""
 
 
-class Record(TypedDict):
+LEAVE_LABELS = {"full": "全天请假", "am": "上午请假", "pm": "下午请假"}
+
+
+class Times(TypedDict):
     started_at: str | None
     ended_at: str | None
+
+
+class Record(Times, total=False):
+    leave: str
 
 
 Records = dict[str, Record]
 
 
-def _day(value: str) -> date:
-    parsed = date.fromisoformat(value)
-    if parsed.isoformat() != value:
-        raise ValueError("日期须为 YYYY-MM-DD")
-    return parsed
+def parse_day(value: str) -> str:
+    try:
+        if date.fromisoformat(value).isoformat() == value:
+            return value
+    except ValueError:
+        pass
+    raise CompanyTimeError("日期请用有效的 YYYY-MM-DD")
 
 
 def _timestamp(value: str, day: str) -> str:
@@ -55,8 +64,14 @@ def _timestamp(value: str, day: str) -> str:
 def _validate_record(day: str, record: Record) -> None:
     start = record["started_at"]
     end = record["ended_at"]
-    if not (start or end):
-        raise CompanyTimeError("至少要有一项上班或下班时间")
+    if "leave" in record:
+        leave = record["leave"]
+        if not isinstance(leave, str) or leave not in LEAVE_LABELS:
+            raise CompanyTimeError("无效的请假时段")
+        if leave == "full" and (start or end):
+            raise CompanyTimeError("全天请假与上下班时间冲突，请核对日期或更正请假时段")
+    elif not (start or end):
+        raise CompanyTimeError("至少要有一项上下班时间或请假时段")
     if start and start[:10] != day:
         raise CompanyTimeError("上班日期须与记录日期一致")
     if end and (end[:10] < day or (start and end < start)):
@@ -74,10 +89,10 @@ def read_records(data_dir: Path) -> Records:
         if not isinstance(records, dict):
             raise ValueError("上班簿须按归属日期存储")
         for day, record in records.items():
-            _day(day)
-            if not isinstance(record, dict) or set(record) != {"started_at", "ended_at"}:
+            parse_day(day)
+            if not isinstance(record, dict) or record.keys() - {"leave"} != {"started_at", "ended_at"}:
                 raise ValueError(f"{day} 的记录字段不完整")
-            for value in record.values():
+            for value in (record["started_at"], record["ended_at"]):
                 if value is not None and (not isinstance(value, str) or _timestamp(value, day) != value):
                     raise ValueError(f"{day} 的时间格式无效")
             _validate_record(day, record)
@@ -86,13 +101,12 @@ def read_records(data_dir: Path) -> Records:
     return records
 
 
-def set_record(data_dir: Path, day: str, *, start: str | None, end: str | None) -> Record:
-    try:
-        _day(day)
-    except ValueError as exc:
-        raise CompanyTimeError("日期请用有效的 YYYY-MM-DD") from exc
-    if start is None and end is None:
-        raise CompanyTimeError("至少填写 --start 或 --end")
+def set_record(
+    data_dir: Path, day: str, *, start: str | None, end: str | None, leave: str | None = None,
+) -> Record | None:
+    parse_day(day)
+    if start is None and end is None and leave is None:
+        raise CompanyTimeError("至少填写 --start、--end 或 --leave")
 
     started_at = _timestamp(start, day) if start is not None else None
     ended_at = _timestamp(end, day) if end is not None else None
@@ -106,6 +120,14 @@ def set_record(data_dir: Path, day: str, *, start: str | None, end: str | None) 
             "started_at": started_at if start is not None else (previous or {}).get("started_at"),
             "ended_at": ended_at if end is not None else (previous or {}).get("ended_at"),
         }
+        period = leave if leave is not None else (previous or {}).get("leave")
+        if period == "none" and not (record["started_at"] or record["ended_at"]):
+            if previous:
+                del records[day]
+                atomic_write_json(data_dir / FILENAME, records)
+            return None
+        if period is not None and period != "none":
+            record["leave"] = period
         _validate_record(day, record)
         if record != previous:
             records[day] = record

@@ -140,6 +140,7 @@ class MirrorCLITest(unittest.TestCase):
 
     def test_push_stages_company_time_once_for_recovery_and_web(self):
         self.write_runtime()
+        self.run_cli("company-time", "set", "2026-10-30", "--leave", "full")
         self.run_cli("company-time", "set", "2026-10-31", "--start", "10:00", "--end", "2026-11-01 00:40")
         self.run_cli("config", "mirror", "--target", "lab:mirror")
         self.run_cli("push")
@@ -148,7 +149,10 @@ class MirrorCLITest(unittest.TestCase):
         snapshot = self.capture / "site" / "api" / "snapshot"
         records = json.loads(backup.read_text(encoding="utf-8"))
         self.assertEqual(
-            {"2026-10-31": {"started_at": "2026-10-31T10:00+08:00", "ended_at": "2026-11-01T00:40+08:00"}},
+            {
+                "2026-10-30": {"started_at": None, "ended_at": None, "leave": "full"},
+                "2026-10-31": {"started_at": "2026-10-31T10:00+08:00", "ended_at": "2026-11-01T00:40+08:00"},
+            },
             records,
         )
         self.assertEqual(records, json.loads(snapshot.read_text(encoding="utf-8"))["company_time"])

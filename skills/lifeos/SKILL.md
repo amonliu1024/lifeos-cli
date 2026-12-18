@@ -24,7 +24,7 @@ Runtime authority 默认位于 `~/.local/share/amon-lab/data/lifeos/`，私人�
 | 为一个项目创建、补充或校验 LifeOS 数字化清单 | 读取 [`references/project.md`](references/project.md)，进入 Project 分支 |
 | 查询工作账本、提醒、月初盘点、历史、洞见或实体关系 | 读取 [`references/work.md`](references/work.md)，进入 Work 读取分支 |
 | 明确记下或变更待办、随记、疑问、洞见及其他 Work 记录 | 读取 [`references/work.md`](references/work.md) 和 [`references/work-model.md`](references/work-model.md)，进入 Work 写入分支 |
-| 新增、补记或修改上下班时间 | 用 `lab lifeos company-time set YYYY-MM-DD`，日期填上班那天，按需加 `--start`、`--end`。跨天的下班时间填实际日期和时间。需要同步到网页时用 `lab lifeos push`。 |
+| 查询、补记或修改上下班时间和请假 | 用 `lab lifeos company-time show YYYY-MM-DD` 核对原记录和回读结果。写入用 `lab lifeos company-time set YYYY-MM-DD`，按需加 `--start`、`--end`，跨天下班填实际日期和时间。明确请假用 `--leave full`（全天）、`am`（上午）、`pm`（下午），撤销用 `--leave none`。不记原因，不从空白推断请假。经授权同步网页用 `lab lifeos push`。 |
 | 盘点工作区关注标记或处理 CURRENT 联动候选 | 读取 [`references/work.md`](references/work.md) 的「项目关注联动候选」一节，候选经本人确认后按 Work 写入分支执行 |
 | 生成、补写、重做或确认日报 | 读取 [`references/daily.md`](references/daily.md) 和 [`references/daily-writing-guide.md`](references/daily-writing-guide.md)；深读会话或核对异常时再读取 [`references/session-evidence.md`](references/session-evidence.md) |
 | 只读回答某个自然日做了什么 | 读取 [`references/daily-readonly.md`](references/daily-readonly.md)，不触发草稿写入或确认 |

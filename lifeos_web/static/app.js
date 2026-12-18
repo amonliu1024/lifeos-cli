@@ -337,6 +337,26 @@ function companyTimeTrack(start, end, day, position) {
   return `<div class="company-time-plot">${duration}<svg class="company-time-track" aria-hidden="true" focusable="false">${range}${from}${to}</svg></div>`;
 }
 
+// 国务院办公厅放假安排（国办发明电〔2024〕12号、〔2025〕7号、〔2026〕10号）。
+// 只列改变常规周一至周五作息的日期，按北京时间判断。
+const companyDaysOff = new Set([
+  "2025-01-01", "2025-01-28", "2025-01-29", "2025-01-30", "2025-01-31", "2025-02-03", "2025-02-04",
+  "2025-04-04", "2025-05-01", "2025-05-02", "2025-05-05", "2025-06-02",
+  "2025-10-01", "2025-10-02", "2025-10-03", "2025-10-06", "2025-10-07", "2025-10-08",
+  "2026-01-01", "2026-01-02", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-02-23",
+  "2026-04-06", "2026-05-01", "2026-05-04", "2026-05-05", "2026-06-19", "2026-09-25",
+  "2026-10-01", "2026-10-02", "2026-10-05", "2026-10-06", "2026-10-07",
+  "2027-01-01", "2027-02-05", "2027-02-08", "2027-02-09", "2027-02-10", "2027-02-11", "2027-02-12",
+  "2027-04-05", "2027-05-03", "2027-05-04", "2027-05-05", "2027-06-09", "2027-09-15",
+  "2027-10-01", "2027-10-04", "2027-10-05", "2027-10-06", "2027-10-07",
+]);
+const companyMakeupDays = new Set([
+  "2025-01-26", "2025-02-08", "2025-04-27", "2025-09-28", "2025-10-11",
+  "2026-01-04", "2026-02-14", "2026-02-28", "2026-05-09", "2026-09-20", "2026-10-10",
+  "2027-01-31", "2027-02-14", "2027-05-08", "2027-09-26", "2027-10-09",
+]);
+const companyLeaveLabels = { full: "请假", am: "上午假", pm: "下午假" };
+
 function renderCompanyTime(today = companyTimeToday()) {
   const month = state.companyTimeMonth;
   const [year, number] = month.split("-").map(Number);
@@ -364,13 +384,20 @@ function renderCompanyTime(today = companyTimeToday()) {
   const rows = document.querySelector("#company-time-rows");
   rows.innerHTML = dates.map((day, index) => {
     const weekday = new Date(day).getUTCDay();
-    const { started_at: start, ended_at: end } = records[day] ?? {};
-    const quiet = (weekday === 0 || weekday === 6) && !start && !end;
-    const classes = [quiet ? "is-quiet-weekend" : "", weekday === 0 && index > 0 ? "is-week-break" : ""].join(" ");
-    const times = quiet ? '<td class="company-time-start" colspan="3">无记录</td>'
-      : `<td class="company-time-start">${companyTimeLabel(start, day)}</td>
+    const { started_at: start, ended_at: end, leave } = records[day] ?? {};
+    const weekend = weekday === 0 || weekday === 6;
+    const rest = !start && !end && !leave && (companyDaysOff.has(day) || (weekend && !companyMakeupDays.has(day)));
+    const classes = [rest ? "is-rest" : "", weekday === 0 && index > 0 ? "is-week-break" : ""].join(" ");
+    const leaveLabel = leave ? `<span class="company-time-leave">${companyLeaveLabels[leave]}</span>` : "";
+    let times;
+    if (start || end) {
+      times = `<td class="company-time-start">${companyTimeLabel(start, day)}${leaveLabel}</td>
          <td class="company-time-chart">${companyTimeTrack(start, end, day, position)}</td>
          <td class="company-time-end">${companyTimeLabel(end, day)}</td>`;
+    } else {
+      const missing = day < today ? '<span class="company-time-missing">未记录</span>' : "";
+      times = `<td class="company-time-start" colspan="3">${leaveLabel || (rest ? "休息" : missing)}</td>`;
+    }
     return `<tr class="${classes}">
       <th scope="row"><time datetime="${day}">${day.slice(5).replace("-", "/")}</time></th>
       <td class="company-time-weekday" aria-label="周${companyTimeWeekdays[weekday]}">${companyTimeWeekdays[weekday]}</td>

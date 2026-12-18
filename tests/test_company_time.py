@@ -48,6 +48,42 @@ class CompanyTimeCLITest(unittest.TestCase):
         self.assertEqual(0o600, self.ledger.stat().st_mode & 0o777)
         self.assertFalse((self.ledger.parent / "entries.json").exists())
 
+    def test_full_leave_can_be_read_and_cancelled_without_inventing_times(self):
+        day = "2026-08-19"
+        self.set_time(day, "--leave", "full")
+        before = self.ledger.read_bytes()
+        self.set_time(day, "--leave", "full")
+        self.assertNotEqual(0, self.set_time(day, "--start", "09:00", check=False).returncode)
+        self.assertEqual(before, self.ledger.read_bytes())
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "company-time", "show", day],
+            env=self.environment, capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(f"{day}  全天请假", result.stdout.strip())
+        self.set_time(day, "--leave", "none")
+        self.assertEqual({}, self.read_ledger())
+
+    def test_half_leave_and_time_updates_preserve_each_other(self):
+        day = "2026-08-20"
+        self.set_time(day, "--start", "13:00")
+        self.set_time(day, "--leave", "am")
+        self.set_time(day, "--end", "18:00")
+        times = {"started_at": f"{day}T13:00+08:00", "ended_at": f"{day}T18:00+08:00"}
+        self.assertEqual({**times, "leave": "am"}, self.read_ledger()[day])
+        self.assertNotEqual(0, self.set_time(day, "--leave", "full", check=False).returncode)
+        self.set_time(day, "--leave", "none")
+        self.assertEqual(times, self.read_ledger()[day])
+
+    def test_unrecognized_leave_data_cannot_enter_the_ledger_on_update(self):
+        self.set_time("2026-08-21", "--leave", "pm")
+        records = self.read_ledger()
+        for invalid in ({"leave": "sick"}, {"reason": "private"}):
+            records["2026-08-21"] = {"started_at": None, "ended_at": None, "leave": "pm", **invalid}
+            self.ledger.write_text(json.dumps(records), encoding="utf-8")
+            result = self.set_time("2026-08-22", "--start", "10:00", check=False)
+            self.assertNotEqual(0, result.returncode)
+            self.assertEqual(records, self.read_ledger())
+
     def test_invalid_change_keeps_the_previous_record(self):
         self.set_time("2026-10-31", "--start", "10:00")
         before = self.ledger.read_bytes()
