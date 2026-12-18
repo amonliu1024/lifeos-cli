@@ -879,9 +879,15 @@ h1, h2, h3, p { margin-top: 0; }
 .company-time-table .is-week-break > * { box-shadow: inset 0 1px var(--hairline); }
 .company-time-table .company-time-weekday { text-align: center; }
 .company-time-table .is-rest > * { color: color-mix(in srgb, var(--muted) 78%, var(--surface)); }
-.company-time-leave { display: block; color: color-mix(in srgb, var(--blue) 60%, var(--muted)); }
+.company-time-leave { color: color-mix(in srgb, var(--blue) 60%, var(--muted)); }
 .company-time-missing { color: var(--amber); }
-.company-time-table .company-time-start:has(time + .company-time-leave) { padding-block: var(--space-1); }
+.company-time-start time .company-time-leave {
+  position: absolute;
+  top: -2px;
+  left: calc(100% + 2px);
+  font-size: 8px;
+  line-height: 10px;
+}
 .company-time-table .company-time-start { text-align: left; border-inline-start: 1px solid var(--hairline); padding-inline-start: var(--space-2); }
 .company-time-table .company-time-end { text-align: right; padding-inline-end: var(--space-4); }
 .company-time-table .company-time-chart { padding-inline: var(--space-4) var(--space-2); }

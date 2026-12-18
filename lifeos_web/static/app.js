@@ -314,9 +314,9 @@ function companyTimeOffset(days) {
   return days ? `<sup class="company-time-offset" aria-label="偏移 ${days} 天">+${days}</sup>` : "";
 }
 
-function companyTimeLabel(value, day) {
+function companyTimeLabel(value, day, inside = "") {
   if (!value) return "";
-  return `<time datetime="${esc(value)}">${esc(value.slice(11, 16))}${companyTimeOffset(companyTimeDayOffset(value, day))}</time>`;
+  return `<time datetime="${esc(value)}">${esc(value.slice(11, 16))}${companyTimeOffset(companyTimeDayOffset(value, day))}${inside}</time>`;
 }
 
 function companyTimeTrack(start, end, day, position) {
@@ -388,15 +388,17 @@ function renderCompanyTime(today = companyTimeToday()) {
     const weekend = weekday === 0 || weekday === 6;
     const rest = !start && !end && !leave && (companyDaysOff.has(day) || (weekend && !companyMakeupDays.has(day)));
     const classes = [rest ? "is-rest" : "", weekday === 0 && index > 0 ? "is-week-break" : ""].join(" ");
-    const leaveLabel = leave ? `<span class="company-time-leave">${companyLeaveLabels[leave]}</span>` : "";
+    const leaveText = leave ? companyLeaveLabels[leave] : "";
+    const leaveMark = leave && start ? `<sup class="company-time-leave" aria-label="${leaveText}">假</sup>` : "";
+    const leaveNote = leave && !start ? `<span class="company-time-leave">${leaveText}</span>` : "";
     let times;
     if (start || end) {
-      times = `<td class="company-time-start">${companyTimeLabel(start, day)}${leaveLabel}</td>
+      times = `<td class="company-time-start">${companyTimeLabel(start, day, leaveMark)}${leaveNote}</td>
          <td class="company-time-chart">${companyTimeTrack(start, end, day, position)}</td>
          <td class="company-time-end">${companyTimeLabel(end, day)}</td>`;
     } else {
       const missing = day < today ? '<span class="company-time-missing">未记录</span>' : "";
-      times = `<td class="company-time-start" colspan="3">${leaveLabel || (rest ? "休息" : missing)}</td>`;
+      times = `<td class="company-time-start" colspan="3">${leaveNote || (rest ? "休息" : missing)}</td>`;
     }
     return `<tr class="${classes}">
       <th scope="row"><time datetime="${day}">${day.slice(5).replace("-", "/")}</time></th>
