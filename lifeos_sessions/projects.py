@@ -184,28 +184,41 @@ class ProjectMap:
                 return Resolution(AD_HOC_KEY, "ad_hoc", matched_rule=f"ad_hoc_root:{root}", workspace=path)
 
         candidate = path
+        worktree_segments: List[str] = []
         rule_prefix = ""
         for root in self.worktree_roots:
             if _is_within(path, root):
-                # ``<worktrees>/<name>`` and ``<worktrees>/<id>/<name>`` both
-                # end at the project's own directory name.
-                leaf = posixpath.basename(path)
-                candidate = leaf
+                # ``<worktrees>/<name>``, ``<worktrees>/<id>/<name>`` and any
+                # subdirectory underneath it carry the project's directory name
+                # among the path segments after the worktree root.
+                norm_root = normalize_path(root)
+                suffix = path[len(norm_root):].lstrip("/")
+                worktree_segments = [part for part in suffix.split("/") if part]
                 rule_prefix = f"worktree_root:{root}|"
                 break
 
         best: Optional[Dict[str, Any]] = None
         best_root = ""
-        for entry in self.projects:
-            for root in entry["roots"]:
-                if rule_prefix:
-                    matched = _fold(posixpath.basename(root)) == _fold(candidate)
-                else:
-                    matched = _is_within(candidate, root)
-                if not matched:
-                    continue
-                if len(root) > len(best_root):
-                    best, best_root = entry, root
+        if rule_prefix:
+            # Check from deepest segment upward so a nested project matches
+            # before its parent directory.
+            for segment in reversed(worktree_segments):
+                folded_segment = _fold(segment)
+                for entry in self.projects:
+                    for root in entry["roots"]:
+                        if _fold(posixpath.basename(root)) != folded_segment:
+                            continue
+                        if len(root) > len(best_root):
+                            best, best_root = entry, root
+                if best is not None:
+                    break
+        else:
+            for entry in self.projects:
+                for root in entry["roots"]:
+                    if not _is_within(candidate, root):
+                        continue
+                    if len(root) > len(best_root):
+                        best, best_root = entry, root
         if best is not None:
             return Resolution(
                 best["key"],
@@ -215,14 +228,3 @@ class ProjectMap:
                 workspace=path,
             )
         return Resolution(path, UNMAPPED_KIND, matched_rule=None, workspace=path)
-
-def resolve_all(project_map: ProjectMap, workspaces: Sequence[Any]) -> Dict[str, Resolution]:
-    """Resolve many workspaces once, keyed by the normalized path."""
-
-    result: Dict[str, Resolution] = {}
-    for workspace in workspaces:
-        path = normalize_path(workspace)
-        if path in result:
-            continue
-        result[path] = project_map.resolve(path)
-    return result

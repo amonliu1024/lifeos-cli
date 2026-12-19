@@ -35,8 +35,65 @@ _INJECTED_PREFIXES = (
     "<command-name>",
     "<command-message>",
     "<local-command-stdout>",
+    "<local-command-caveat>",
+    "<task-notification>",
+    "<task-completed>",
+    "<deferred-tools>",
     "<user-prompt-submit-hook>",
+    "<t3_code_instructions>",
+    "<runtime_info>",
+    "<workspace_folders>",
+    "<ide_opened_file>",
+    "<ide_selection>",
+    "<permissions instructions>",
+    "<collaboration_mode>",
+    "<skills_instructions>",
+    "<apps_instructions>",
 )
+# Paired XML-like scaffolding tags that host applications prepend or append
+# inside a user turn.  Only complete opening+closing sections at the boundary
+# of a text block are stripped, leaving the user's real request intact.
+_INJECTED_PAIRED_TAGS = (
+    "recommended_plugins",
+    "environment_context",
+    "turn_aborted",
+    "file_context",
+    "skill",
+    "system-reminder",
+    "local-command-caveat",
+    "local-command-stdout",
+    "task-notification",
+    "task-completed",
+    "deferred-tools",
+    "user-prompt-submit-hook",
+    "codex_internal_context",
+    "subagent_notification",
+    "ide_opened_file",
+    "ide_selection",
+    "t3_code_instructions",
+    "runtime_info",
+    "workspace_folders",
+    "ADDITIONAL_METADATA",
+    "USER_SETTINGS_CHANGE",
+    "SYSTEM_MESSAGE",
+    "permissions instructions",
+    "collaboration_mode",
+    "skills_instructions",
+    "apps_instructions",
+)
+_LEADING_TAG_RE = re.compile(
+    r"\A\s*<(?P<tag>" + "|".join(re.escape(tag) for tag in _INJECTED_PAIRED_TAGS) + r")(?:\s[^>]*)?>.*?</(?P=tag)>\s*",
+    re.DOTALL,
+)
+_TRAILING_TAG_RE = re.compile(
+    r"\s*<(?P<tag>" + "|".join(re.escape(tag) for tag in _INJECTED_PAIRED_TAGS) + r")(?:\s[^>]*)?>.*?</(?P=tag)>\s*\Z",
+    re.DOTALL,
+)
+_LEADING_AGENTS_MD_RE = re.compile(
+    r"\A\s*# AGENTS\.md instructions(?: for [^\n]+)?\s*\n\s*<INSTRUCTIONS>.*?</INSTRUCTIONS>\s*",
+    re.DOTALL,
+)
+_UNWRAP_USER_REQUEST_RE = re.compile(r"\A\s*<user_request>\s*(.*?)\s*</user_request>\s*\Z", re.DOTALL)
 _INJECTED_PATTERNS = (
     re.compile(r"^\[Request interrupted by user"),
     re.compile(r"^\[Request cancelled"),
@@ -95,10 +152,40 @@ _VERIFYING_SCRIPT_WORDS = frozenset({
 # Multi-word runners, matched only in command position.  ``python -m pytest``
 # needs no entry here because ``pytest`` is itself a verifying command.
 _VERIFYING_PHRASES = (
-    "npm test", "npm run test", "yarn test", "pnpm test", "go test",
-    "cargo test", "make test", "make lint", "make check", "mvn test",
-    "dotnet test", "swift test",
+    "npm test", "npm run test", "npm run lint", "npm run typecheck",
+    "yarn test", "yarn lint", "yarn typecheck",
+    "pnpm test", "pnpm lint", "pnpm typecheck",
+    "go test", "go vet",
+    "cargo test", "cargo check", "cargo clippy",
+    "make test", "make lint", "make check",
+    "mvn test", "dotnet test", "swift test",
+    "xcodebuild test", "gradle test", "./gradlew test",
 )
+# Wrappers that delegate execution to the following command token.
+_COMMAND_WRAPPERS = frozenset({"env", "time", "nice", "nohup", "sudo", "timeout"})
+_RUNNER_PREFIXES = (
+    ("uv", "run"),
+    ("poetry", "run"),
+    ("pnpm", "exec"),
+    ("yarn", "exec"),
+    ("npm", "exec"),
+    ("bundle", "exec"),
+    ("npx",),
+    ("bunx",),
+)
+# Tools whose sole effect is inspection, lookup or orchestration bookkeeping.
+# Any tool outside this set (edits, patches, MCP writes, unknown tools) is
+# retained as substantive when an interrupted turn has an unknown/pending
+# outcome, because absence of proof is not proof of read-only behaviour.
+_READ_ONLY_TOOLS = frozenset({
+    "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+    "view_image", "glob", "grep", "grep_search", "find_by_name", "list_dir",
+    "ls", "search", "search_web", "web_search", "web_search_call", "websearch",
+    "webfetch", "fetch", "read_url_content", "tool_search", "list_resources",
+    "read_resource", "task_status", "orchestrator_capabilities",
+    "askuserquestion", "ask_question", "todoread", "notebookread",
+    "update_steps", "manage_task",
+})
 # Commands whose output is ordinarily inspection rather than a change or a
 # verification.  The vocabulary is intentionally narrow; a command outside
 # it is substantive because the classifier cannot prove its effect.
@@ -129,6 +216,11 @@ _INSTALLERS = frozenset({
 })
 _INSTALL_VERBS = frozenset({"install", "add", "ci", "get"})
 _BARE_FAILURE = re.compile(r"^[A-Za-z0-9_]+$")
+# Concrete short error identifiers (POSIX codes, signals, exception classes)
+# carry diagnostic value even though they are single tokens under 25 chars.
+_INFORMATIVE_SHORT_FAILURE = re.compile(
+    r"^(?:E[A-Z][A-Z0-9_]{1,}|SIG[A-Z0-9]+|OOMKilled|[A-Za-z0-9]+(?:Error|Exception))$"
+)
 # Adapter fallbacks use these short labels when the source did not expose a
 # useful error payload.  They are not information-bearing failures and must
 # not keep an explicitly aborted, otherwise empty turn alive.
@@ -160,8 +252,10 @@ CONTENT_LOSS_CODES = frozenset({
     "orphan_branch",
     "source_contains_malformed_record",
     "missing_event_timestamp",
+    "orphan_timestamp",
     "invalid_record",
     "source_unavailable",
+    "antigravity_compact_transcript_truncated",
 })
 _MAX_DRIFT_TYPES = 8
 
@@ -194,6 +288,80 @@ def warning_code(value: Any) -> str:
         return str(value.get("code") or "warning")
     text = str(value)
     return text.split(" ", 1)[0].split(":", 1)[0]
+
+
+def strip_injected_sections(value: Any) -> Tuple[str, List[str]]:
+    """Peel known host-injected wrapper sections from the edges of user text.
+
+    Returns ``(remaining_text, stripped_tags)``.  When a host application
+    prepends ``<recommended_plugins>...</recommended_plugins>`` or
+    ``<t3_code_instructions>...</t3_code_instructions>`` before the person's
+    real message, stripping only the paired wrapper sections preserves the
+    real request as ``origin: "user"`` instead of hiding the entire block.
+    """
+
+    text = str(value or "").strip()
+    if not text:
+        return "", []
+    stripped: List[str] = []
+    changed = True
+    while changed and text:
+        changed = False
+        agents_match = _LEADING_AGENTS_MD_RE.match(text)
+        if agents_match:
+            stripped.append("agents_md")
+            text = text[agents_match.end():].strip()
+            changed = True
+            continue
+        lead = _LEADING_TAG_RE.match(text)
+        if lead:
+            stripped.append(lead.group("tag").replace(" ", "_").lower())
+            text = text[lead.end():].strip()
+            changed = True
+            continue
+        trail = _TRAILING_TAG_RE.search(text)
+        if trail:
+            stripped.append(trail.group("tag").replace(" ", "_").lower())
+            text = text[:trail.start()].strip()
+            changed = True
+            continue
+        unwrapped = _UNWRAP_USER_REQUEST_RE.match(text)
+        if unwrapped:
+            text = unwrapped.group(1).strip()
+            changed = True
+    return text, stripped
+
+
+def is_read_only_tool(name: Any) -> bool:
+    """True only when a tool name is known to be pure inspection/bookkeeping."""
+
+    text = str(name or "").strip().lower()
+    if not text:
+        return False
+    # Strip MCP namespace prefixes like ``mcp_t3-code_task_status``.
+    short = text.rsplit("__", 1)[-1]
+    if short in _READ_ONLY_TOOLS:
+        return True
+    if text in _READ_ONLY_TOOLS:
+        return True
+    for suffix in ("_read_file", "_list_resources", "_read_resource", "_task_status", "_tool_search"):
+        if text.endswith(suffix):
+            return True
+    return False
+
+
+def evidence_priority(value: Any, *, command: bool = True) -> int:
+    """Order tool checks: verifications first, substantive actions second, reads last."""
+
+    if is_verifying_check(value):
+        return 0
+    if command and is_read_only_check(value):
+        return 2
+    if not command:
+        label = str(value).rpartition(":")[0].strip() if ":" in str(value) else str(value).strip()
+        if is_read_only_tool(label):
+            return 2
+    return 1
 
 
 def is_injected_text(value: Any) -> bool:
@@ -312,15 +480,6 @@ def _shell_command_segments(value: str) -> List[str]:
     return segments
 
 
-def _command_position_basenames(value: str) -> Iterable[str]:
-    for segment in _shell_command_segments(value):
-        words = segment.split()
-        while words and _ASSIGNMENT.match(words[0]):
-            words = words[1:]
-        if words:
-            yield _basename(words[0].strip("\"'"))
-
-
 def is_read_only_check(value: Any) -> bool:
     """True when every command segment is provably read-only.
 
@@ -402,6 +561,80 @@ def _is_verifying_script_position(tokens: Sequence[str]) -> bool:
     return any(word in _VERIFYING_SCRIPT_WORDS for word in re.split(r"[-_.]", stem))
 
 
+def _unwrap_shell_subcommand(tokens: Sequence[str]) -> Optional[str]:
+    """Extract the inner script of ``sh/bash/zsh -c/-lc <script>``."""
+
+    if len(tokens) < 3:
+        return None
+    if _basename(tokens[0]) not in {"sh", "bash", "zsh", "fish"}:
+        return None
+    for index in range(1, len(tokens) - 1):
+        flag = tokens[index]
+        if flag in {"-c", "-lc", "-cl"}:
+            return tokens[index + 1]
+    return None
+
+
+def _strip_command_wrappers(tokens: Sequence[str]) -> List[str]:
+    items = list(tokens)
+    while items:
+        while items and _ASSIGNMENT.match(items[0]):
+            items = items[1:]
+        if not items:
+            break
+        base = _basename(items[0])
+        if base in _COMMAND_WRAPPERS:
+            items = items[1:]
+            # Skip flags/duration arguments belonging to wrappers like ``timeout 30`` or ``env -u FOO``.
+            while items and (items[0].startswith("-") or _ASSIGNMENT.match(items[0]) or (base == "timeout" and items[0].isdigit())):
+                items = items[1:]
+            continue
+        matched_runner = False
+        for prefix in _RUNNER_PREFIXES:
+            plen = len(prefix)
+            if len(items) > plen and _basename(items[0]) == prefix[0] and tuple(items[1:plen]) == prefix[1:]:
+                items = items[plen:]
+                matched_runner = True
+                break
+        if matched_runner:
+            continue
+        break
+    return items
+
+
+def _segment_is_verifying(segment: str) -> bool:
+    try:
+        raw_tokens = shlex.split(segment, posix=True)
+    except ValueError:
+        raw_tokens = [word.strip("\"'") for word in segment.split() if word.strip("\"'")]
+    tokens = _strip_command_wrappers(raw_tokens)
+    if not tokens:
+        return False
+    inner = _unwrap_shell_subcommand(tokens)
+    if inner is not None:
+        return any(_segment_is_verifying(part) for part in _shell_command_segments(inner))
+    base = _basename(tokens[0])
+    # ``pip3 install mypy ruff`` names two checkers and runs neither.
+    if base in _INSTALLERS and tokens[1:2] and tokens[1] in _INSTALL_VERBS:
+        return False
+    head = " ".join([base] + tokens[1:3])
+    if any(head.startswith(phrase) for phrase in _VERIFYING_PHRASES):
+        return True
+    if _is_verifying_script_position(tokens):
+        return True
+    if base in _VERIFYING_COMMANDS:
+        return True
+    # ``python3 -m pytest`` / ``python3 -m unittest`` / ``python3 -m compileall``.
+    if base in _VERIFYING_INTERPRETERS:
+        for index in range(1, len(tokens) - 1):
+            if tokens[index] == "-m":
+                module = tokens[index + 1].split(".", 1)[0]
+                if module in _VERIFYING_COMMANDS:
+                    return True
+                break
+    return False
+
+
 def is_verifying_check(value: Any) -> bool:
     """True when a check names a real test, lint or build rather than a call.
 
@@ -423,37 +656,7 @@ def is_verifying_check(value: Any) -> bool:
         if label in _VERIFYING_TOOLS:
             return True
         return re.split(r"[/\\]", label, maxsplit=1)[0] in _VERIFYING_TOOLS
-    for segment in re.split(r";|&&|\|\||\||\(|\)", label):
-        words = segment.split()
-        # ``FOO=1 swift test`` runs a test suite; the assignment is not the
-        # command.
-        while words and _ASSIGNMENT.match(words[0]):
-            words = words[1:]
-        # A word wrapped in its own quotes is data the command was given, not
-        # a command: ``rg -n 'test.sh|ci_swift_test'`` searched for a test
-        # script rather than running one.
-        tokens = [
-            word.strip("\"'") for word in words
-            if not (len(word) > 1 and word[0] in "\"'" and word[-1] == word[0])
-        ]
-        tokens = [word for word in tokens if word]
-        if not tokens:
-            continue
-        # ``pip3 install mypy ruff`` names two checkers and runs neither.  An
-        # installer segment is judged on its own and never lends its argument
-        # names to the command as a whole.
-        if _basename(tokens[0]) in _INSTALLERS and tokens[1:2] and tokens[1] in _INSTALL_VERBS:
-            continue
-        # A phrase only counts in command position.  ``echo "make test"``
-        # printed the words; it did not run the target.
-        head = " ".join([_basename(tokens[0])] + tokens[1:3])
-        if any(head.startswith(phrase) for phrase in _VERIFYING_PHRASES):
-            return True
-        if _is_verifying_script_position(tokens):
-            return True
-        if any(_basename(token) in _VERIFYING_COMMANDS for token in tokens):
-            return True
-    return False
+    return any(_segment_is_verifying(segment) for segment in _shell_command_segments(label))
 
 
 def normalize_title(value: Any) -> Optional[str]:
@@ -474,10 +677,13 @@ def is_user_interrupt(value: Any) -> bool:
 
 
 def _is_bare_failure(text: str) -> bool:
-    normalized = " ".join(text.strip().casefold().split())
+    stripped = text.strip()
+    normalized = " ".join(stripped.casefold().split())
     if normalized in _NON_INFORMATIVE_FAILURES:
         return True
-    return len(text) < 25 and bool(_BARE_FAILURE.fullmatch(text))
+    if _INFORMATIVE_SHORT_FAILURE.fullmatch(stripped):
+        return False
+    return len(stripped) < 25 and bool(_BARE_FAILURE.fullmatch(stripped))
 
 
 def build_execution_evidence(
@@ -530,15 +736,17 @@ def has_substantive_result(
     *,
     successful_commands: Iterable[Any] = (),
     unverified_commands: Iterable[Any] = (),
+    unverified_tools: Iterable[Any] = (),
     completed_delegations: Iterable[Mapping[str, Any]] = (),
 ) -> bool:
     """Return whether a turn contains observable work worth retaining.
 
     User prose, abort markers and pure reads do not qualify.  Unknown command
     syntax is retained as substantive evidence because absence of proof is not
-    proof of a read-only operation.  The same holds for a command whose outcome
-    is unknown, such as one nested in a wrapper that reported success: it may
-    have run, so only a provably read-only one is dropped.
+    proof of a read-only operation.  The same holds for a command or non-read
+    tool whose outcome is unknown or pending (such as a wrapper or interrupted
+    write/MCP call): it may have mutated state, so only provably read-only
+    actions are dropped.
     """
 
     if any(str(value).strip() for value in evidence.get("changed_targets") or []):
@@ -551,6 +759,10 @@ def has_substantive_result(
     for value in [*successful_commands, *unverified_commands]:
         text = str(value).strip()
         if text and not is_read_only_check(text):
+            return True
+    for value in unverified_tools:
+        text = str(value).strip()
+        if text and not is_read_only_tool(text):
             return True
     for delegation in completed_delegations:
         if not isinstance(delegation, Mapping):
@@ -634,6 +846,26 @@ def is_approval_verdict(value: Any) -> bool:
     return set(parsed.keys()).issubset(_VERDICT_KEYS)
 
 
+def is_allow_approval_verdict(value: Any) -> bool:
+    """True when an approval verdict purely reports an ``allow`` decision."""
+
+    text = str(value or "").strip()
+    fenced = _FENCED_JSON.match(text)
+    if fenced:
+        text = fenced.group("body").strip()
+    if not _is_json_line(text):
+        return False
+    try:
+        parsed = json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(parsed, dict) or "outcome" not in parsed:
+        return False
+    if not set(parsed.keys()).issubset(_VERDICT_KEYS):
+        return False
+    return str(parsed.get("outcome") or "").strip().lower() == "allow"
+
+
 def readable_blocks(slice_value: Mapping[str, Any]) -> List[Mapping[str, Any]]:
     """Return body blocks a report may quote."""
 
@@ -702,18 +934,50 @@ def _is_prose_line(line: str) -> bool:
     text = line.strip()
     if not text:
         return False
-    if _ASCII_RUN.search(text):
-        return False
-    if len(_SYMBOL_DENSE.findall(text)) / len(text) > 0.12:
-        return False
     if _is_json_line(text):
         return False
-    if _CJK.search(text):
+    has_cjk = bool(_CJK.search(text))
+    symbol_ratio = len(_SYMBOL_DENSE.findall(text)) / len(text)
+    if has_cjk:
+        # CJK prose often embeds a long path, URL, Markdown heading or inline
+        # code span; reject only heavily symbol-dense dumps.
+        if symbol_ratio > 0.25:
+            return False
         return True
+    if _ASCII_RUN.search(text):
+        return False
+    if symbol_ratio > 0.12:
+        return False
     if _CODE_LINE.match(text):
         return False
     words = text.split()
-    return len(words) >= 4 and sum(len(word) for word in words) / len(words) < 12
+    if len(words) >= 4 and sum(len(word) for word in words) / len(words) < 12:
+        return True
+    # Short human English instructions/confirmations like "Fix it." or "Run tests".
+    alpha_words = [word.strip(".,!?;:\"'") for word in words]
+    if 2 <= len(words) <= 3 and all(w and w.isalpha() for w in alpha_words):
+        return True
+    return False
+
+
+def _fenced_line_mask(lines: Sequence[str]) -> List[bool]:
+    """Mark lines inside *properly closed* markdown fences only.
+
+    An unclosed fence inside a pasted snippet must not swallow the rest of a
+    person's message.
+    """
+
+    mask = [False] * len(lines)
+    open_index: Optional[int] = None
+    for index, line in enumerate(lines):
+        if _FENCE.match(line):
+            if open_index is None:
+                open_index = index
+            else:
+                for pos in range(open_index, index + 1):
+                    mask[pos] = True
+                open_index = None
+    return mask
 
 
 def text_shape(value: Any) -> str:
@@ -728,14 +992,12 @@ def text_shape(value: Any) -> str:
     lines = [line for line in str(value or "").splitlines() if line.strip()]
     if not lines:
         return PROSE
-    prose = 0
-    fenced = False
-    for line in lines:
-        if _FENCE.match(line):
-            fenced = not fenced
-            continue
-        if not fenced and _is_prose_line(line):
-            prose += 1
+    fenced = _fenced_line_mask(lines)
+    prose = sum(
+        1
+        for index, line in enumerate(lines)
+        if not fenced[index] and not _FENCE.match(line) and _is_prose_line(line)
+    )
     share = prose / len(lines)
     if share >= _PROSE_SHARE:
         return PROSE
@@ -747,14 +1009,14 @@ def text_shape(value: Any) -> str:
 def prose_lines(value: Any) -> List[str]:
     """Return the block's spoken lines, stripped, in order."""
 
+    raw_lines = str(value or "").splitlines()
+    fenced = _fenced_line_mask(raw_lines)
     kept: List[str] = []
-    fenced = False
-    for line in str(value or "").splitlines():
-        if _FENCE.match(line):
-            fenced = not fenced
+    for index, line in enumerate(raw_lines):
+        if fenced[index] or _FENCE.match(line):
             continue
         stripped = line.strip()
-        if stripped and not fenced and _is_prose_line(stripped):
+        if stripped and _is_prose_line(stripped):
             kept.append(stripped)
     return kept
 
@@ -771,20 +1033,20 @@ def prose_excerpt(value: Any, drop: Any = frozenset()) -> Tuple[str, int]:
     the block says nothing of its own; the caller decides what to show instead.
     """
 
+    raw_lines = str(value or "").splitlines()
+    fenced = _fenced_line_mask(raw_lines)
     kept: List[str] = []
     dropped = 0
-    fenced = False
     elided = False
-    for line in str(value or "").splitlines():
-        if _FENCE.match(line):
-            fenced = not fenced
+    for index, line in enumerate(raw_lines):
+        if fenced[index] or _FENCE.match(line):
             dropped += 1
             elided = True
             continue
         stripped = line.strip()
         if not stripped:
             continue
-        if fenced or not _is_prose_line(stripped) or stripped in drop:
+        if not _is_prose_line(stripped) or stripped in drop:
             dropped += 1
             elided = True
             continue

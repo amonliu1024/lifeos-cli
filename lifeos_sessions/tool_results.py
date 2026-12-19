@@ -25,49 +25,98 @@ def is_text_block(value: Mapping[str, Any]) -> bool:
     return isinstance(kind, str) and kind in {"text", "output_text"}
 
 
+_TRANSPORT_KEYS = frozenset({
+    "status", "state", "outcome", "exit_code", "exitCode", "returncode",
+    "interrupted", "cancelled", "is_error", "isError", "success", "session_id",
+})
+_EXIT_LINE_RE = re.compile(r"(?m)^(?:Process exited with code |Exit code:?\s*)(-?\d+)\s*$")
+_CODEX_OUTPUT_MARKER_RE = re.compile(r"(?m)^Output:\s*\n")
+_BANNER_HEAD_RE = re.compile(
+    r"^(?:=+\s*test session starts\s*=+|Chunk ID:|Wall time:|Process exited with code |Original token count:)",
+    re.IGNORECASE,
+)
+
+
 def result_status(payload: Mapping[str, Any], *, returned: bool = False) -> str:
     """A call alone is pending; output alone is not proof a shell exited."""
-    values = []
-    texts = []
-    pending = [payload]
+    values: list[Mapping[str, Any]] = []
+    texts: list[str] = []
+    # Track JSON decode depth so transport envelopes (e.g. a JSON string in
+    # ``output`` or a text block) are unpacked once, while arbitrary JSON
+    # printed to stdout inside an already-decoded envelope is never treated as
+    # transport status.
+    pending: list[tuple[Any, int]] = [(payload, 0)]
     while pending:
-        value = pending.pop()
+        value, json_depth = pending.pop()
         if isinstance(value, str):
-            texts.append(value)
-            try:
-                decoded = json.loads(value)
-            except (ValueError, TypeError):
-                continue
-            if isinstance(decoded, (Mapping, list)):
-                pending.append(decoded)
+            if json_depth == 0:
+                texts.append(value)
+                stripped = value.strip()
+                if stripped.startswith("{") and stripped.endswith("}"):
+                    try:
+                        decoded = json.loads(stripped)
+                    except (ValueError, TypeError):
+                        continue
+                    if isinstance(decoded, Mapping) and (set(decoded) & _TRANSPORT_KEYS):
+                        pending.append((decoded, 1))
         elif isinstance(value, list):
-            pending.extend(block for block in value if isinstance(block, Mapping)
-                           and is_text_block(block))
+            pending.extend(
+                (block, json_depth)
+                for block in value
+                if isinstance(block, Mapping) and is_text_block(block)
+            )
         elif isinstance(value, Mapping):
             values.append(value)
-            pending.extend(value[key] for key in ("output", "content", "result", "details")
-                           if key in value)
+            for key in ("output", "content", "result", "details"):
+                if key in value:
+                    child = value[key]
+                    # Once inside a decoded JSON envelope, do not JSON-decode
+                    # inner output strings (which hold command stdout/data).
+                    if json_depth > 0 and isinstance(child, str):
+                        continue
+                    pending.append((child, json_depth))
             if is_text_block(value):
-                pending.append(value.get("text"))
-    statuses = {str(v.get(k) or "").lower() for v in values
-                for k in ("status", "state", "outcome")}
+                pending.append((value.get("text"), json_depth))
+
+    statuses = {
+        str(v.get(k) or "").lower()
+        for v in values
+        for k in ("status", "state", "outcome")
+    }
     if payload.get("type") == "error":
         statuses.add("error")
-    codes = [v[k] for v in values for k in ("exit_code", "exitCode", "returncode")
-             if v.get(k) is not None]
-    # These are native shell envelope lines, not arbitrary mentions of an exit.
-    for text in texts:
-        codes.extend(int(match.group(1)) for match in re.finditer(
-            r"(?m)^(?:Process exited with code |Exit code:?\s*)(-?\d+)\s*$", text))
-    if any(v.get("interrupted") is True or v.get("cancelled") is True for v in values) or statuses & {"interrupted", "cancelled", "aborted"}:
+    structured_codes = [
+        v[k]
+        for v in values
+        for k in ("exit_code", "exitCode", "returncode")
+        if v.get(k) is not None and not isinstance(v.get(k), bool)
+    ]
+    codes = list(structured_codes)
+    # Only scan native shell envelope lines when no structured exit code was
+    # already reported by the transport envelope, so stdout text cannot spoof
+    # an exit code.
+    if not structured_codes:
+        for text in texts:
+            codes.extend(int(match.group(1)) for match in _EXIT_LINE_RE.finditer(text))
+
+    if (
+        any(v.get("interrupted") is True or v.get("cancelled") is True for v in values)
+        or statuses & {"interrupted", "cancelled", "aborted"}
+    ):
         return "interrupted"
-    if (any(v.get("is_error") is True or v.get("isError") is True or v.get("success") is False for v in values)
-            or any(str(code) != "0" for code in codes)
-            or statuses & {"failed", "failure", "error", "errored", "rejected", "timeout", "timed_out"}):
+    if (
+        any(v.get("is_error") is True or v.get("isError") is True or v.get("success") is False for v in values)
+        or any(str(code) != "0" for code in codes)
+        or statuses & {"failed", "failure", "error", "errored", "rejected", "timeout", "timed_out"}
+    ):
         return "failed"
+    # An explicit zero exit code or explicit success proves the command exited,
+    # even if the payload also carries a session_id field.
+    if codes or any(v.get("success") is True for v in values):
+        return "passed"
     if statuses & {"running", "pending", "in_progress"} or any(v.get("session_id") is not None for v in values):
         return "pending"
-    if codes or statuses & {"success", "succeeded", "complete", "completed", "ok"} or any(v.get("success") is True for v in values):
+    if statuses & {"success", "succeeded", "complete", "completed", "ok"}:
         return "passed"
     # Claude/Pi result envelopes explicitly carry this native boolean.
     if returned and any(v.get("is_error") is False or v.get("isError") is False for v in values):
@@ -86,10 +135,46 @@ def paired_status(payload: Mapping[str, Any], results: Sequence[Mapping[str, Any
     return "unknown"
 
 
+def _extract_failure_excerpt(raw: str, limit: int = 160) -> str:
+    text = raw.strip()
+    marker = _CODEX_OUTPUT_MARKER_RE.search(text)
+    if marker:
+        body = text[marker.end():].strip()
+        if body:
+            text = body
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    flat = " ".join(lines)
+    if len(flat) <= limit:
+        return flat
+    # For long compiler/test outputs whose head is a banner or preamble,
+    # prefer the tail where the actual error summary sits.
+    if _BANNER_HEAD_RE.match(lines[0]):
+        tail = " ".join(lines[-3:])
+        if len(tail) > limit:
+            return "…" + tail[-(limit - 1):]
+        return tail
+    return flat[:limit]
+
+
 def failure_text(payload: Mapping[str, Any]) -> str:
     for key in ("error", "failure", "reason", "message", "output", "content"):
         value = payload.get(key)
-        if value:
-            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-            return " ".join(text.split())[:160]
+        if not value or isinstance(value, bool):
+            continue
+        if isinstance(value, list):
+            parts = [
+                str(block.get("text") or "").strip()
+                for block in value
+                if isinstance(block, Mapping) and is_text_block(block) and block.get("text")
+            ]
+            text = "\n".join(parts) if parts else json.dumps(value, ensure_ascii=False)
+        elif isinstance(value, str):
+            text = value
+        else:
+            text = json.dumps(value, ensure_ascii=False)
+        excerpt = _extract_failure_excerpt(text)
+        if excerpt:
+            return excerpt
     return "tool returned failure"

@@ -86,10 +86,6 @@ def build_adapters(names: Iterable[str]) -> list[Any]:
     return [_BY_NAME[name].factory() for name in names]
 
 
-def source_root(name: str) -> Path:
-    return _BY_NAME[name].root()
-
-
 def source_roots(name: str) -> Tuple[Path, ...]:
     source = _BY_NAME[name]
     if source.roots is not None:
@@ -118,6 +114,5 @@ __all__ = [
     "SessionSource",
     "build_adapters",
     "resolve_selected_sources",
-    "source_root",
     "source_roots",
 ]

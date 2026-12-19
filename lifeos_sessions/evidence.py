@@ -121,12 +121,16 @@ def read_evidence(
     candidates = [Path(root)] if isinstance(root, (str, os.PathLike)) else [Path(candidate) for candidate in root]
     if not candidates:
         raise SessionError("evidence source unavailable: no candidate root")
-    # Codex compresses a finished rollout in place.  Its locator always names
-    # the uncompressed file, and the decompressed bytes, so the saved offset
-    # and hash, are unchanged.
+    # Codex compresses a finished rollout in place and may later archive it
+    # from ``sessions/...`` into ``archived_sessions/<name>[.zst]``.  The
+    # decompressed bytes, so the saved offset and hash, stay unchanged.
     alternates = [relative]
     if item.get("source") == "codex" and relative.name.endswith(".jsonl"):
         alternates.append(relative.with_name(relative.name + ".zst"))
+        if relative.parts[0] == "sessions":
+            archived = Path("archived_sessions") / relative.name
+            alternates.append(archived)
+            alternates.append(archived.with_name(archived.name + ".zst"))
     last_unavailable: Exception | None = None
     saw_changed = False
     missing = 0
