@@ -12,7 +12,6 @@ from lifeos_sessions.claude import ClaudeAdapter
 from lifeos_sessions.codex import CodexAdapter
 from lifeos_sessions.deepseek import DeepseekAdapter
 from lifeos_sessions.pi import PiAdapter
-from lifeos_sessions.smartwork import SmartworkAdapter
 from lifeos_sessions.core import SessionError, SourceScanRequest, TimeWindow
 from lifeos_sessions.evidence import read_evidence
 from lifeos_sessions.tool_results import is_text_block, paired_status, result_status
@@ -217,21 +216,6 @@ class ToolResultEvidenceTest(unittest.TestCase):
         page = cli("show", item["slice_id"], "--evidence-ref", ref, "--json")
         self.assertTrue(page["source_verified"])
         self.assertIn("exact evidence", page["text"])
-
-    def test_smartwork_refs_resolve_relative_to_sessions_directory(self):
-        source_root = self.root / "sessions"
-        source_root.mkdir()
-        path = source_root / "rollout-test.jsonl"
-        path.write_text("".join(json.dumps(r) + "\n" for r in codex_records([
-            {"type": "function_call", "call_id": "a", "name": "exec_command", "arguments": '{"cmd":"pytest"}'},
-            {"type": "function_call_output", "call_id": "a", "output": '{"exit_code":0}'},
-        ])))
-        result = SmartworkAdapter(self.root).scan(SourceScanRequest(window=WINDOW))
-        item = result.slices[0]
-        item = item.to_dict() if hasattr(item, "to_dict") else item
-        self.assertEqual(["pytest: passed"], item["execution_evidence"]["verifications"])
-        for entry in item["source_meta"]["evidence_records"]:
-            self.assertTrue(read_evidence(item, entry["ref"], source_root)["source_verified"])
 
     def test_pi_projected_tool_records_read_original_messages(self):
         path = self.root / "s.jsonl"

@@ -1,7 +1,6 @@
 import json
 import os
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -9,261 +8,12 @@ import unittest
 from pathlib import Path
 
 from lifeos_config.core import default_payload
-from lifeos_sessions.core import SourceScanRequest, TimeWindow
-from lifeos_sessions.smartwork import SmartworkAdapter
+from tests.test_sessions_smartwork_engine import write_engine_session
 
 
-FIXTURES = Path(__file__).parent / "fixtures" / "sessions" / "smartwork"
 REPO_DIR = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_DIR / "lifeos.py"
 
-
-def slice_dict(value):
-    return value.to_dict() if hasattr(value, "to_dict") else value
-
-
-def install_smartwork_fixture(root: Path) -> None:
-    shutil.copytree(FIXTURES / "sessions", root / "sessions")
-    connection = sqlite3.connect(root / "session-index.sqlite")
-    try:
-        connection.executescript((FIXTURES / "session-index.sql").read_text(encoding="utf-8"))
-        connection.commit()
-    finally:
-        connection.close()
-
-
-class SmartworkAdapterTest(unittest.TestCase):
-    def setUp(self):
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.temp_dir = Path(self.temporary_directory.name)
-        self.root = self.temp_dir / ".SmartWork"
-        self.root.mkdir()
-        install_smartwork_fixture(self.root)
-
-    def tearDown(self):
-        self.temporary_directory.cleanup()
-
-    def request(
-        self,
-        from_value="2026-08-08T00:00:00Z",
-        to_value="2026-08-09T00:00:00Z",
-        *,
-        includes=(),
-        checkpoint=None,
-    ):
-        return SourceScanRequest(
-            window=TimeWindow.from_values(from_value, to_value),
-            includes=tuple(includes),
-            checkpoint=checkpoint,
-            temp_dir=self.temp_dir,
-        )
-
-    def scan(self, request=None):
-        return SmartworkAdapter(root=self.root).scan(request or self.request())
-
-    def test_projects_agent_turns_subagents_and_bounded_content_from_jsonl(self):
-        index_before = (self.root / "session-index.sqlite").read_bytes()
-        result = self.scan()
-        self.assertEqual("complete", result.status)
-        self.assertEqual(index_before, (self.root / "session-index.sqlite").read_bytes())
-        items = [slice_dict(item) for item in result.slices]
-        self.assertTrue(items)
-        self.assertTrue(all(item["native_unit"]["kind"] == "turn" for item in items))
-        main = next(item for item in items if item["source_meta"]["thread_id"] == "sw-main")
-        ordinary = next(item for item in items if item["source_meta"]["thread_id"] == "sw-ordinary")
-        self.assertEqual("turn-main", main["native_unit"]["id"])
-        self.assertEqual("主会话生成标题", main["conversation"]["title"])
-        self.assertEqual("/synthetic/index-workspace", main["workspace"])
-        self.assertEqual(
-            ["请完成合成检查", "合成检查已完成"],
-            [block["text"] for block in main["blocks"]],
-        )
-        self.assertIn("src/synthetic.py", main["execution_evidence"]["changed_targets"])
-        self.assertEqual(
-            ["合成工具失败"],
-            ordinary["execution_evidence"]["failures"],
-        )
-        serialized = json.dumps(items, ensure_ascii=False)
-        for private_value in (
-            "SYSTEM_INJECTION_MUST_NOT_APPEAR",
-            "PRIVATE_REASONING_MUST_NOT_APPEAR",
-            "PRIVATE_TOOL_OUTPUT_MUST_NOT_APPEAR",
-            "PRIVATE_STDOUT_MUST_NOT_APPEAR",
-            "PRIVATE_CHILD_OUTPUT_MUST_NOT_APPEAR",
-        ):
-            self.assertNotIn(private_value, serialized)
-        parent = main
-        child = next(item for item in items if item["source_meta"]["thread_id"] == "sw-child")
-        self.assertEqual("sw-child", child["conversation"]["id"])
-        self.assertTrue(child["source_meta"]["is_subagent"])
-        self.assertEqual("sw-main", child["source_meta"]["parent_thread_id"])
-        self.assertEqual("turn-main", child["source_meta"]["parent_turn_id"])
-        self.assertEqual(1, len(parent["delegations"]))
-        self.assertEqual("子任务：核对合成文件", parent["delegations"][0]["task"])
-        self.assertEqual("子任务核对完成", parent["delegations"][0]["result"])
-        main_turns = {
-            item["native_unit"]["id"]
-            for item in items
-            if item["source_meta"]["thread_id"] == "sw-main"
-        }
-        self.assertEqual({"turn-main"}, main_turns)
-
-    def test_exact_checkpoint_reuses_without_reading_and_append_invalidates(self):
-        first = self.scan()
-        self.assertIn("cache_generation", first.checkpoint)
-        second = self.scan(self.request(checkpoint=first.checkpoint))
-        self.assertEqual(0, second.stats["files_read"])
-        self.assertFalse(second.slices)
-        self.assertEqual(
-            {slice_dict(item)["slice_id"] for item in first.slices},
-            set(second.reused_slice_ids),
-        )
-        incomplete_checkpoint = dict(first.checkpoint)
-        incomplete_checkpoint.pop("cache_generation")
-        rescanned = self.scan(self.request(checkpoint=incomplete_checkpoint))
-        self.assertGreater(rescanned.stats["files_read"], 0)
-
-        main_path = self.root / "sessions" / "2026" / "07" / "01" / "rollout-main.jsonl"
-        with main_path.open("a", encoding="utf-8") as handle:
-            for record in (
-                {
-                    "timestamp": "2026-08-08T04:00:00Z",
-                    "type": "turn_context",
-                    "payload": {"turn_id": "turn-appended"},
-                },
-                {
-                    "timestamp": "2026-08-08T04:00:01Z",
-                    "type": "event_msg",
-                    "payload": {"type": "user_message", "message": "追加合成问题", "id": "append-user"},
-                },
-                {
-                    "timestamp": "2026-08-08T04:00:02Z",
-                    "type": "event_msg",
-                    "payload": {"type": "task_complete", "last_agent_message": "追加合成结果", "id": "append-complete"},
-                },
-            ):
-                handle.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
-        third = self.scan(self.request(checkpoint=first.checkpoint))
-        self.assertGreater(third.stats["files_read"], 0)
-        self.assertIn("turn-appended", {slice_dict(item)["native_unit"]["id"] for item in third.slices})
-
-    def test_missing_sqlite_falls_back_to_jsonl_without_failing(self):
-        (self.root / "session-index.sqlite").unlink()
-        result = self.scan()
-        self.assertEqual("complete", result.status)
-        self.assertTrue(any(str(warning).startswith("index_unavailable:") for warning in result.warnings))
-        self.assertTrue(result.slices)
-        main = next(item for item in result.slices if slice_dict(item)["source_meta"]["thread_id"] == "sw-main")
-        ordinary = next(item for item in result.slices if slice_dict(item)["source_meta"]["thread_id"] == "sw-ordinary")
-        self.assertEqual("主会话生成标题", slice_dict(main)["conversation"]["title"])
-        self.assertIsNone(slice_dict(ordinary)["conversation"]["title"])
-        self.assertEqual("/synthetic/jsonl-workspace", slice_dict(main)["workspace"])
-
-    def test_untrusted_index_metadata_warns_without_hiding_or_escaping_jsonl(self):
-        outside = self.temp_dir / "outside.jsonl"
-        outside.write_text(
-            json.dumps(
-                {
-                    "timestamp": "2026-08-08T05:00:00Z",
-                    "type": "event_msg",
-                    "payload": {
-                        "type": "task_complete",
-                        "last_agent_message": "OUTSIDE_AUTHORITY_MUST_NOT_APPEAR",
-                    },
-                },
-                ensure_ascii=False,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        connection = sqlite3.connect(self.root / "session-index.sqlite")
-        try:
-            connection.execute(
-                "INSERT INTO sessions(id,title,lastAt,lastMessageAt,lastActivityAt,workdir,sessionPath,isSubAgent) VALUES(?,?,?,?,?,?,?,?)",
-                (
-                    "sw-missing",
-                    "缺失合成会话",
-                    1786176040000,
-                    1786176040000,
-                    1786176040000,
-                    "/synthetic/missing",
-                    "sessions/2026/08/08/rollout-missing.jsonl",
-                    0,
-                ),
-            )
-            connection.execute("UPDATE sessions SET lastActivityAt = 1 WHERE id = 'sw-main'")
-            connection.execute("UPDATE sessions SET id = 'sw-index-stale' WHERE id = 'sw-ordinary'")
-            connection.execute(
-                "INSERT INTO sessions(id,title,lastAt,lastMessageAt,lastActivityAt,workdir,sessionPath,isSubAgent) VALUES(?,?,?,?,?,?,?,?)",
-                (
-                    "sw-outside",
-                    "越界合成会话",
-                    1786176040000,
-                    1786176040000,
-                    1786176040000,
-                    "/synthetic/outside",
-                    str(outside),
-                    0,
-                ),
-            )
-            connection.commit()
-        finally:
-            connection.close()
-        result = self.scan()
-        self.assertEqual("partial", result.status)
-        self.assertTrue(any(str(warning).startswith("index_path_missing:sw-missing") for warning in result.warnings))
-        self.assertTrue(result.slices)
-        ids = {slice_dict(item)["source_meta"]["thread_id"] for item in result.slices}
-        self.assertIn("sw-main", ids)
-        self.assertTrue(
-            any(
-                str(warning).startswith("index_path_outside_sessions:sw-outside")
-                for warning in result.warnings
-            )
-        )
-        self.assertNotIn(
-            "OUTSIDE_AUTHORITY_MUST_NOT_APPEAR",
-            json.dumps([slice_dict(item) for item in result.slices], ensure_ascii=False),
-        )
-        ordinary = next(
-            slice_dict(item)
-            for item in result.slices
-            if slice_dict(item)["conversation"]["id"] == "sw-ordinary"
-        )
-        self.assertEqual("sw-ordinary", ordinary["conversation"]["id"])
-        self.assertTrue(
-            any(
-                str(warning).startswith("index_identity_mismatch:")
-                for warning in result.warnings
-            )
-        )
-        selected = self.scan(
-            self.request(includes=("smartwork:sw-ordinary",))
-        )
-        self.assertEqual(1, len(selected.slices))
-        self.assertEqual(
-            "sw-ordinary",
-            slice_dict(selected.slices[0])["conversation"]["id"],
-        )
-
-    def test_include_selects_one_conversation_without_persistent_scope(self):
-        request = self.request(includes=("smartwork:sw-ordinary",))
-        result = self.scan(request)
-        self.assertEqual("complete", result.status)
-        self.assertEqual(1, len(result.slices))
-        self.assertEqual("sw-ordinary", slice_dict(result.slices[0])["conversation"]["id"])
-
-        repeated = self.scan(
-            self.request(
-                includes=("smartwork:sw-ordinary",),
-                checkpoint=result.checkpoint,
-            )
-        )
-        self.assertEqual(0, repeated.stats["files_read"])
-        self.assertEqual(
-            {slice_dict(result.slices[0])["slice_id"]},
-            set(repeated.reused_slice_ids),
-        )
 
 class SessionsCLIIntegrationTest(unittest.TestCase):
     def setUp(self):
@@ -281,9 +31,7 @@ class SessionsCLIIntegrationTest(unittest.TestCase):
         shutil.copytree(codex_fixture, self.home / ".codex")
         claude_fixture = Path(__file__).parent / "fixtures" / "sessions" / "claude" / "projects"
         shutil.copytree(claude_fixture, self.home / ".claude" / "projects")
-        smartwork_root = self.home / ".SmartWork"
-        smartwork_root.mkdir()
-        install_smartwork_fixture(smartwork_root)
+        write_engine_session(self.home / ".SmartWork")
         self.environment = {
             **os.environ,
             "HOME": str(self.home),
@@ -428,9 +176,9 @@ class SessionsCLIIntegrationTest(unittest.TestCase):
         )
         self.assertEqual(0, scanned.returncode, scanned.stderr)
         manifest = json.loads(scanned.stdout)
-        self.assertEqual(3, manifest["sources"][0]["stats"]["created"])
+        self.assertEqual(1, manifest["sources"][0]["stats"]["created"])
         listed = self.run_cli("list", "--source", "smartwork", "--json")
-        self.assertEqual(3, len(json.loads(listed.stdout)))
+        self.assertEqual(["sw-engine"], [item["conversation"]["id"] for item in json.loads(listed.stdout)])
 
         packed = self.run_cli(
             "pack",

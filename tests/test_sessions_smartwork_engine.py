@@ -5,12 +5,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from unittest import mock
+
+from lifeos_sessions.adapters import build_adapters, source_roots
 from lifeos_sessions.claude import ClaudeAdapter
 from lifeos_sessions.core import SourceScanRequest, TimeWindow
 from lifeos_sessions.evidence import read_evidence
-from lifeos_sessions.smartwork import SmartworkAdapter
-
-from tests.test_sessions import install_smartwork_fixture, slice_dict
 
 
 ENGINE_EVENTS = [
@@ -37,6 +37,10 @@ def write_engine_session(root: Path) -> Path:
     return path
 
 
+def slice_dict(value):
+    return value.to_dict() if hasattr(value, "to_dict") else value
+
+
 def request(checkpoint=None, includes=()):
     return SourceScanRequest(
         window=TimeWindow.from_values("2026-08-08T00:00:00Z", "2026-08-09T00:00:00Z"),
@@ -48,15 +52,20 @@ def request(checkpoint=None, includes=()):
 class SmartworkEngineTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name) / ".SmartWork"
+        self.home = Path(self.temp.name)
+        self.root = self.home / ".SmartWork"
         self.root.mkdir()
+        patcher = mock.patch("pathlib.Path.home", return_value=self.home)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         self.temp.cleanup()
 
     def test_engine_transcript_becomes_a_smartwork_slice_with_its_own_identity(self):
         write_engine_session(self.root)
-        result = SmartworkAdapter(root=self.root).scan(request())
+        [adapter] = build_adapters(["smartwork"])
+        result = adapter.scan(request())
         self.assertEqual("complete", result.status, result.warnings)
         [item] = [slice_dict(value) for value in result.slices]
         self.assertEqual("smartwork", item["source"])
@@ -70,29 +79,10 @@ class SmartworkEngineTest(unittest.TestCase):
         self.assertNotEqual(item["slice_id"], slice_dict(claude.slices[0])["slice_id"])
 
         ref = item["source_meta"]["evidence_records"][0]["ref"]
-        roots = (self.root / "engins" / "claude" / "projects", self.root / "sessions")
-        self.assertTrue(read_evidence(item, ref, roots)["source_verified"])
+        self.assertTrue(read_evidence(item, ref, source_roots("smartwork"))["source_verified"])
 
-        only = SmartworkAdapter(root=self.root).scan(request(includes=("smartwork:sw-engine",)))
+        only = adapter.scan(request(includes=("smartwork:sw-engine",)))
         self.assertEqual([item["slice_id"]], [slice_dict(value)["slice_id"] for value in only.slices])
-
-    def test_legacy_rollouts_and_engine_sessions_are_read_together_and_reused(self):
-        install_smartwork_fixture(self.root)
-        legacy_only = SmartworkAdapter(root=self.root).scan(request())
-        write_engine_session(self.root)
-
-        first = SmartworkAdapter(root=self.root).scan(request())
-        sources = {slice_dict(value)["conversation"]["id"] for value in first.slices}
-        self.assertIn("sw-engine", sources)
-        self.assertEqual(len(legacy_only.slices) + 1, len(first.slices))
-        self.assertIn("claude_engine", first.checkpoint)
-
-        second = SmartworkAdapter(root=self.root).scan(request(checkpoint=first.checkpoint))
-        self.assertEqual(
-            sorted(slice_dict(value)["slice_id"] for value in first.slices),
-            sorted([*second.reused_slice_ids, *(slice_dict(value)["slice_id"] for value in second.slices)]),
-        )
-        self.assertEqual(0, len(second.slices))
 
 
 if __name__ == "__main__":

@@ -28,9 +28,10 @@ def _claude() -> Any:
 
 
 def _smartwork() -> Any:
-    from .smartwork import SmartworkAdapter
+    from .claude import ClaudeAdapter
 
-    return SmartworkAdapter()
+    # SmartWork embeds Claude Code; its transcripts are read as their own source.
+    return ClaudeAdapter(_smartwork_root(), name="smartwork")
 
 
 def _deepseek() -> Any:
@@ -57,10 +58,8 @@ def _antigravity_roots() -> Tuple[Path, ...]:
     return tuple(default_antigravity_roots())
 
 
-def _smartwork_roots() -> Tuple[Path, ...]:
-    # Embedded Claude Code engine transcripts first, legacy rollouts second.
-    base = Path.home() / ".SmartWork"
-    return (base / "engins" / "claude" / "projects", base / "sessions")
+def _smartwork_root() -> Path:
+    return Path.home() / ".SmartWork" / "engins" / "claude" / "projects"
 
 
 def _antigravity_root() -> Path:
@@ -74,7 +73,7 @@ def _antigravity_root() -> Path:
 SESSION_SOURCES = (
     SessionSource("codex", _codex, lambda: Path.home() / ".codex"),
     SessionSource("claude", _claude, lambda: Path.home() / ".claude" / "projects"),
-    SessionSource("smartwork", _smartwork, lambda: Path.home() / ".SmartWork" / "sessions", _smartwork_roots),
+    SessionSource("smartwork", _smartwork, _smartwork_root),
     SessionSource("deepseek", _deepseek, lambda: Path.home() / ".dsh" / "sessions"),
     SessionSource("pi", _pi, lambda: Path.home() / ".pi" / "agent" / "sessions"),
     SessionSource("antigravity", _antigravity, _antigravity_root, _antigravity_roots),

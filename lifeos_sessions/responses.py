@@ -1,10 +1,10 @@
 """Shared deterministic normalizer for Responses-style Agent session records.
 
-Codex and SmartWork own different discovery, metadata and checkpoint rules, but
-their JSONL bodies use the same record family.  This module is the single owner
-for rebuilding turns, removing protocol noise and projecting bounded
-``ConversationSlice`` candidates.  It never discovers source files, opens the
-SmartWork index or writes the private Sessions Store.
+Codex, Pi, DeepSeek and AntiGravity own different discovery, metadata and
+checkpoint rules, but their bodies are projected into the same record family.
+This module is the single owner for rebuilding turns, removing protocol noise
+and projecting bounded ``ConversationSlice`` candidates.  It never discovers
+source files or writes the private Sessions Store.
 """
 
 from __future__ import annotations
@@ -186,7 +186,6 @@ class SourceProfile:
     adapter_version: str
     extra_noise_types: frozenset[str] = frozenset()
     extra_tool_types: frozenset[str] = frozenset()
-    task_complete_is_final: bool = False
     include_incomplete_tail_warning: bool = False
     context_only_turn_prefixes: tuple[str, ...] = ()
 
@@ -595,9 +594,6 @@ def _classify(
     role = str(payload.get("role", record.get("role", ""))).lower()
     if role in {"developer", "system"}:
         return "noise", None, "", False
-    if profile.task_complete_is_final and outer_type == "event_msg" and ptype == "task_complete":
-        text = clean_text(_first(payload, "last_agent_message", "message", "text"))
-        return ("agent", "agent", text, True) if text else ("noise", None, "", False)
     if outer_type in _META_TYPES:
         return "meta", None, "", False
     if ptype == "inter_agent_communication_metadata" and (
