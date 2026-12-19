@@ -4,7 +4,7 @@ LifeOS 以一个 Python distribution 和同版本的 `skills/lifeos/` 交付。�
 
 ## 候选
 
-1. 从同一已提交版本运行 README 的“开发与验证”、`python3 -m build` 和 `python3 lifeos.py --version`。
+1. 从同一已提交版本运行 README [开发](README.md#开发) 的验证入口、`python3 -m build` 和 `python3 lifeos.py --version`。
 2. 测试只使用合成 fixture 与临时 Runtime；核对制品不含个人 Runtime、私有配置、来源标识或用户偏好。
 3. 由 amon-lab-cli 打包候选提交并在临时 HOME 安装，核对版本、帮助和最小无副作用入口。
 
