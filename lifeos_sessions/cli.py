@@ -177,6 +177,14 @@ def command_rebuild(args: Any) -> None:
         rebuild = result.get("rebuild") or {}
         mode = "已原子切换" if rebuild.get("applied") else "预演/未切换"
         print(f"{result.get('scan_id', 'unknown')} 全量重建 {mode} · 扫描 {result.get('status', 'unknown')}")
+        carried = rebuild.get("carried_forward") or {}
+        for kind, label in (("slices", "Slice"), ("omissions", "空 Turn 记录")):
+            counts = carried.get(kind) or {}
+            if any(counts.values()):
+                print(
+                    f"带入既有{label}：窗口外 {counts.get('outside_window', 0)}，"
+                    f"来源已不可重扫 {counts.get('source_unavailable', 0)}"
+                )
         if rebuild.get("backup"):
             print(f"旧 Sessions 备份：{rebuild['backup']}")
         for error in rebuild.get("validation_errors") or []:
@@ -629,7 +637,8 @@ def register_sessions_parser(domains: Any, data_dir: Path) -> None:
             "且不能使用 --include；校验或任一来源失败都不切换。"
         ),
         epilog=(
-            "--apply 成功后目录级原子替换 active Sessions，并将旧树整体备份；"
+            "窗口外的既有 Slice，以及窗口内重扫没有再产出的整段会话（来源已删除、压缩或不可读），"
+            "原样带入 staging；--apply 成功后目录级原子替换 active Sessions，并将旧树整体备份；"
             "来源日志始终只读。窗口为带时区 ISO 8601 半开区间 [from, to)。"
         ),
     )

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from .evidence import record_locator
+from .evidence import is_zstd_name, record_locator, zstd_available, zstd_stream
 from .core import AdapterResult, adapter_cache_generation
 from .responses import (
     SourceProfile,
@@ -46,11 +49,45 @@ def _sha(value: Any) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _relative_locator(root: Path, path: Path) -> str:
+# A rollout cannot hold events of a window it ended before or started after.
+# Its modification time is the last event time truncated to the second, and
+# its file name carries the start time in the machine's local zone (both
+# observed on the local corpus, local zones at most 8 h from UTC).  A day of
+# margin absorbs any zone and clock adjustment, at the cost of a few reads.
+_WINDOW_MARGIN_MS = 24 * 60 * 60 * 1000
+_NAMED_START = re.compile(r"rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-")
+
+
+def _named_start_ms(path: Path) -> Optional[int]:
+    match = _NAMED_START.match(path.name)
+    if match is None:
+        return None
     try:
-        return path.relative_to(root).as_posix()
+        started = datetime(*(int(part) for part in match.groups()), tzinfo=timezone.utc)
     except ValueError:
-        return path.name
+        return None
+    return int(started.timestamp() * 1000)
+
+
+def _outside_window(path: Path, stat: os.stat_result, from_ms: int, to_ms: int) -> bool:
+    if stat.st_mtime_ns // 1_000_000 < from_ms - _WINDOW_MARGIN_MS:
+        return True
+    started = _named_start_ms(path)
+    return started is not None and started - _WINDOW_MARGIN_MS >= to_ms
+
+
+def _relative_locator(root: Path, path: Path) -> str:
+    """Stable identity of one rollout, whether or not Codex has compressed it.
+
+    Codex compresses a finished ``rollout-*.jsonl`` in place into
+    ``rollout-*.jsonl.zst``; the locator keeps naming the uncompressed file so
+    checkpoints and evidence references survive the compression.
+    """
+    try:
+        locator = path.relative_to(root).as_posix()
+    except ValueError:
+        locator = path.name
+    return locator[: -len(".zst")] if locator.endswith(".jsonl.zst") else locator
 
 
 def _read_jsonl(path: Path, root: Path) -> _FileRead:
@@ -65,7 +102,9 @@ def _read_jsonl(path: Path, root: Path) -> _FileRead:
     tail_offset: Optional[int] = None
     locator = _relative_locator(root, path)
 
-    with path.open("rb") as handle:
+    with path.open("rb") as source, (
+        zstd_stream(source, check=True) if is_zstd_name(path.name) else contextlib.nullcontext(source)
+    ) as handle:
         offset = 0
         while True:
             raw_line = handle.readline()
@@ -185,7 +224,7 @@ class CodexAdapter:
     name = "codex"
     # Bumped only for Codex-specific parsing changes. Shared extraction and
     # Slice Schema revisions enter the composed checkpoint generation below.
-    adapter_version = "2"
+    adapter_version = "3"
     source_format = "codex-responses-jsonl"
 
     @property
@@ -201,15 +240,22 @@ class CodexAdapter:
             base = self.root / base_name
             if not base.exists():
                 continue
+            # Uncompressed first: while both forms exist, the plain file wins.
             paths.extend(path for path in base.rglob("rollout-*.jsonl") if path.is_file())
+            paths.extend(path for path in base.rglob("rollout-*.jsonl.zst") if path.is_file())
         unique: Dict[str, Path] = {}
+        seen: set[str] = set()
         for path in paths:
             try:
                 key = str(path.resolve())
             except OSError:
                 key = str(path)
-            unique.setdefault(key, path)
-        return sorted(unique.values(), key=lambda path: _relative_locator(self.root, path))
+            locator = _relative_locator(self.root, path)
+            if key in seen or locator in unique:
+                continue
+            seen.add(key)
+            unique[locator] = path
+        return [unique[locator] for locator in sorted(unique)]
 
     def scan(self, request: Any) -> AdapterResult:
         try:
@@ -246,6 +292,13 @@ class CodexAdapter:
         file_reads: List[_FileRead] = []
         skipped_files = 0
         all_paths = self._files()
+        compressed_unread = 0
+        if not zstd_available():
+            compressed_unread = sum(1 for path in all_paths if is_zstd_name(path.name))
+            if compressed_unread:
+                # Not silently zero: the scan says how many sessions it could not open.
+                all_paths = [path for path in all_paths if not is_zstd_name(path.name)]
+                global_warnings.append(f"compressed_unreadable:zstd_missing:{compressed_unread}")
         previous_checkpoint = _checkpoint(request)
         previous_files = previous_checkpoint.get("files", {})
         if not isinstance(previous_files, Mapping):
@@ -299,6 +352,7 @@ class CodexAdapter:
                         "known_noise_records": 0,
                         "slices": len(slice_ids),
                         "reused_from_checkpoint": len(slice_ids),
+                        "compressed_unread": compressed_unread,
                     },
                 )
 
@@ -320,6 +374,23 @@ class CodexAdapter:
                 path, previous_entry, from_ms, to_ms
             ):
                 checkpoint["files"][locator] = dict(previous_entry)
+                skipped_files += 1
+                continue
+            try:
+                before = path.stat()
+            except OSError as exc:
+                global_warnings.append(f"stat_error:{locator}:{type(exc).__name__}")
+                continue
+            if _outside_window(path, before, from_ms, to_ms):
+                # The stat entry lets an identical rescan reuse its result.
+                checkpoint["files"][locator] = {
+                    "locator": locator,
+                    "size": before.st_size,
+                    "mtime_ns": before.st_mtime_ns,
+                    "ctime_ns": before.st_ctime_ns,
+                    "inode": before.st_ino,
+                    "unread_outside_window": True,
+                }
                 skipped_files += 1
                 continue
             try:
@@ -414,6 +485,7 @@ class CodexAdapter:
                 "files_examined": len(all_paths),
                 "files_read": len(file_reads),
                 "files_skipped": skipped_files,
+                "compressed_unread": compressed_unread,
                 **normalized.stats,
                 "slices": len(slices),
                 "active_files": sum(

@@ -234,15 +234,10 @@ class ClassifyWarningsTest(unittest.TestCase):
         self.assertEqual("complete", detail["content_completeness"])
         self.assertFalse(detail["provenance_trimmed"])
 
-    def test_a_broken_turn_or_an_unrecognised_record_does_count(self):
+    def test_a_broken_turn_does_count(self):
         broken = classify_warnings(["incomplete_turn session=x"])
         self.assertEqual("partial", broken["content_completeness"])
         self.assertEqual(["incomplete_turn"], broken["content_loss_reasons"])
-
-        # Every type the adapters actually see is classified, so this now
-        # means the source emitted something genuinely new.
-        unknown = classify_warnings(["unknown_record_type:mystery_kind"])
-        self.assertEqual("partial", unknown["content_completeness"])
 
         corrupt = classify_warnings(["source_contains_malformed_record"], source_corrupt=True)
         self.assertEqual("truncated", corrupt["content_completeness"])

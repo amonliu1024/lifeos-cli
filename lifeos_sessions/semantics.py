@@ -150,11 +150,9 @@ _INTERRUPT_MARKERS = frozenset({
 
 # Warning codes that mean conversation content is genuinely missing.
 #
-# ``unknown_record_type`` belongs here only because every record type the
-# adapters actually see is now classified.  If it fires, the source emitted
-# something new and the turn really may be incomplete -- which is the signal
-# worth having, and the reason the deliberately-dropped types were moved into
-# the noise table rather than excused here.
+# A record type no adapter models is not one of them: the turn's messages
+# were still read, and new bookkeeping records made almost every turn read as
+# degraded.  Such types are reported once per scan instead (``format_drift``).
 CONTENT_LOSS_CODES = frozenset({
     "incomplete",
     "incomplete_turn",
@@ -164,8 +162,27 @@ CONTENT_LOSS_CODES = frozenset({
     "missing_event_timestamp",
     "invalid_record",
     "source_unavailable",
-    "unknown_record_type",
 })
+_MAX_DRIFT_TYPES = 8
+
+
+def format_drift_warning(counts: Mapping[str, int]) -> Optional[str]:
+    """One scan-level warning naming each unmodelled record type and its count.
+
+    A source that changed its format stays visible -- the scan is partial and
+    the types say what to classify next -- without degrading turns whose
+    conversation content was read in full.
+    """
+
+    items = sorted(
+        ((str(name), int(count)) for name, count in counts.items() if count),
+        key=lambda item: (-item[1], item[0]),
+    )
+    if not items:
+        return None
+    shown = ",".join(f"{name}:{count}" for name, count in items[:_MAX_DRIFT_TYPES])
+    hidden = len(items) - _MAX_DRIFT_TYPES
+    return f"format_drift types={shown}" + (f" omitted_types={hidden}" if hidden > 0 else "")
 # Codes that only mean fewer pointers or list items were stored than were seen.
 _PROVENANCE_TRIM_SUFFIX = "_omitted"
 

@@ -383,7 +383,10 @@ class AntigravityAdapterTest(unittest.TestCase):
         item = as_dict(result.slices[0])
         self.assertEqual("partial", item["content_completeness"])
         self.assertIn("antigravity_compact_transcript_truncated", item["warnings"])
-        self.assertTrue(any(w.startswith("unknown_record_type:") for w in item["warnings"]))
+        # The unknown step is reported once per scan and does not by itself
+        # degrade the turn; the truncated fields above do.
+        self.assertIn("format_drift types=FUTURE_UNKNOWN_STEP:1", result.warnings)
+        self.assertFalse(any(w.startswith("format_drift") for w in item["warnings"]))
 
     def test_incomplete_tail_is_partial_and_not_cacheable(self):
         write_transcript(

@@ -1,4 +1,10 @@
-"""Read SmartWork Agent JSONL sessions with read-only index enrichment."""
+"""Read SmartWork Agent sessions: Claude Code engine transcripts and legacy rollouts.
+
+Since 2026-11 SmartWork runs an embedded Claude Code engine whose transcripts
+live under ``engins/claude/projects``; they are parsed by the Claude parser
+under the ``smartwork`` source.  Older sessions remain Responses-style
+``rollout-*.jsonl`` files under ``sessions`` with read-only index enrichment.
+"""
 
 from __future__ import annotations
 
@@ -6,11 +12,12 @@ import hashlib
 import json
 import os
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .evidence import record_locator
+from .claude import ClaudeAdapter
 from .core import AdapterResult, SourceScanRequest, adapter_cache_generation
 from .responses import (
     SourceProfile,
@@ -229,7 +236,7 @@ class SmartworkAdapter:
     name = "smartwork"
     # Bumped only for SmartWork-specific parsing changes; shared extraction
     # and Slice Schema revisions enter the composed checkpoint generation.
-    adapter_version = "1"
+    adapter_version = "2"
     source_format = "smartwork-responses-jsonl"
 
     @property
@@ -240,6 +247,7 @@ class SmartworkAdapter:
         self.root = Path(root).expanduser() if root is not None else Path.home() / ".SmartWork"
         self.sessions_root = self.root / "sessions"
         self.index_path = self.root / "session-index.sqlite"
+        self.engine_root = self.root / "engins" / "claude" / "projects"
 
     def _load_index(self) -> Tuple[Dict[str, _IndexEntry], List[str]]:
         if not self.index_path.is_file():
@@ -322,14 +330,59 @@ class SmartworkAdapter:
         return result
 
     def scan(self, request: SourceScanRequest) -> AdapterResult:
-        if not self.sessions_root.is_dir() and not self.index_path.is_file():
+        has_rollouts = self.sessions_root.is_dir() or self.index_path.is_file()
+        has_engine = self.engine_root.is_dir()
+        if not has_rollouts and not has_engine:
             return AdapterResult(
                 source=self.name,
                 status="failed",
                 error={"code": "source_unavailable", "message": "SmartWork Agent sessions are unavailable"},
                 stats={"files_examined": 0, "records_examined": 0, "slices": 0},
             )
+        previous = request.checkpoint if isinstance(request.checkpoint, Mapping) else {}
+        parts: List[AdapterResult] = []
+        if has_rollouts:
+            parts.append(self._scan_rollouts(request))
+        if has_engine:
+            engine_checkpoint = previous.get("claude_engine")
+            parts.append(ClaudeAdapter(self.engine_root, name=self.name).scan(
+                replace(request, checkpoint=engine_checkpoint if isinstance(engine_checkpoint, Mapping) else {})
+            ))
+        return self._merge(parts, engine_included=has_engine)
 
+    def _merge(self, parts: Sequence[AdapterResult], *, engine_included: bool) -> AdapterResult:
+        """One SmartWork result from the legacy and engine readers."""
+
+        if len(parts) == 1 and not engine_included:
+            return parts[0]
+        statuses = {part.status for part in parts}
+        if statuses == {"failed"}:
+            status = "failed"
+        elif statuses == {"complete"}:
+            status = "complete"
+        else:
+            status = "partial"
+        rollouts = parts[0] if len(parts) == 2 else None
+        engine = parts[-1]
+        checkpoint: Dict[str, Any] = dict(rollouts.checkpoint or {}) if rollouts else {"source": self.name}
+        checkpoint["claude_engine"] = engine.checkpoint
+        stats: Dict[str, Any] = dict(rollouts.stats) if rollouts else {}
+        stats["claude_engine"] = dict(engine.stats)
+        stats["slices"] = sum(len(part.slices) + len(part.reused_slice_ids) for part in parts)
+        return AdapterResult(
+            source=self.name,
+            status=status,
+            slices=[item for part in parts for item in part.slices],
+            omissions=[item for part in parts for item in part.omissions],
+            reused_slice_ids=[item for part in parts for item in part.reused_slice_ids],
+            reused_omission_ids=[item for part in parts for item in part.reused_omission_ids],
+            checkpoint=checkpoint,
+            warnings=list(dict.fromkeys(warning for part in parts for warning in part.warnings)),
+            error=next((part.error for part in parts if part.error), None) if status == "failed" else None,
+            stats=stats,
+        )
+
+    def _scan_rollouts(self, request: SourceScanRequest) -> AdapterResult:
         index, index_warnings = self._load_index()
         all_paths, discovery_warnings, unindexed_count = self._discover(index)
         warnings: List[str] = [*index_warnings, *discovery_warnings]

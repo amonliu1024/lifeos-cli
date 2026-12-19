@@ -14,6 +14,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from collections import Counter
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .core import (
@@ -29,6 +30,7 @@ from .semantics import (
     build_execution_evidence,
     classify_origin,
     classify_warnings,
+    format_drift_warning,
     has_substantive_result,
     is_read_only_check,
     is_verifying_check,
@@ -93,6 +95,17 @@ _TOOL_TYPES = {
     "collab_resume_end",
 }
 
+# Codex reports each finished action as a typed ``item_completed`` event; the
+# ``response_item`` call beside it is often only a JS orchestration wrapper.
+# These are the payload types those items are normalized into below.
+_COMPLETED_ITEM_TYPES = {
+    "CommandExecution": "item_command_execution_end",
+    "FileChange": "item_file_change_end",
+    "McpToolCall": "item_mcp_tool_call_end",
+}
+_TOOL_TYPES.update(_COMPLETED_ITEM_TYPES.values())
+_SHELLS = {"sh", "bash", "zsh", "fish"}
+
 _USER_TYPES = {"user", "user_message", "input", "prompt"}
 _AGENT_TYPES = {"assistant", "assistant_message", "agent", "agent_message", "final_message"}
 _META_TYPES = {"session_meta", "turn_context", "session_started", "session_ended", "scan_meta"}
@@ -114,11 +127,17 @@ _KNOWN_NOISE_TYPES = {
     # separately, so keeping this would double-count intent as evidence.
     "guardian_assessment",
     # Process artefacts: a plan item, a thread objective, a renamed thread.
+    # An ``item_completed`` that carries an action is normalized into a tool
+    # payload first (``_completed_item_payload``); the rest stays noise.
     "item_completed",
     "thread_goal_updated",
     "thread_name_updated",
     # Recognised, but also raises a quality flag below: turns were undone.
     "thread_rolled_back",
+    # Billing and tool-catalogue bookkeeping, not conversation content.
+    "token_usage_record",
+    "additional_tools",
+    "configuration_update",
 }
 
 def _is_known_inter_agent_metadata(payload: Mapping[str, Any]) -> bool:
@@ -314,6 +333,83 @@ def _first(value: Mapping[str, Any], *keys: str) -> Any:
 def payload_of(record: Mapping[str, Any]) -> Mapping[str, Any]:
     payload = record.get("payload")
     return payload if isinstance(payload, Mapping) else {}
+
+
+def _shell_script(command: Any) -> Any:
+    """The script of ``[shell, -lc, script]``; any other argv stays as given."""
+
+    if (
+        isinstance(command, list)
+        and len(command) == 3
+        and all(isinstance(part, str) for part in command)
+        and command[0].rsplit("/", 1)[-1] in _SHELLS
+        and command[1] in {"-c", "-lc"}
+    ):
+        return command[2]
+    return command
+
+
+def _completed_item_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Project an action ``item_completed`` onto the shared tool payload shape.
+
+    Only the fields that the tool summary reads are kept: what ran, which files
+    changed and whether it succeeded.  Output bodies and diffs never enter.
+    ``call_id`` is the item id, which equals the call id when the item reports
+    a direct function call, so the two pair instead of double counting.
+    """
+
+    if str(payload.get("type") or "").lower() != "item_completed":
+        return payload
+    item = payload.get("item")
+    if not isinstance(item, Mapping) or item.get("type") not in _COMPLETED_ITEM_TYPES:
+        return payload
+    kind = item["type"]
+    status = str(item.get("status") or "").lower()
+    failed = status == "failed"
+    result: Dict[str, Any] = {
+        key: payload[key] for key in ("turn_id", "thread_id") if payload.get(key) is not None
+    }
+    result["type"] = _COMPLETED_ITEM_TYPES[kind]
+    if item.get("id"):
+        result["call_id"] = str(item["id"])
+    if status:
+        result["status"] = status
+    if kind == "CommandExecution":
+        result["arguments"] = {"command": _shell_script(item.get("command"))}
+        if item.get("exit_code") is not None:
+            result["exit_code"] = item["exit_code"]
+    elif kind == "FileChange":
+        result["name"] = "apply_patch"
+        changes = item.get("changes")
+        targets: List[str] = []
+        if isinstance(changes, Mapping):
+            for path, change in changes.items():
+                targets.append(str(path))
+                move_path = change.get("move_path") if isinstance(change, Mapping) else None
+                if move_path:
+                    targets.append(str(move_path))
+        result["changed_files"] = targets
+        if failed and item.get("stderr"):
+            result["error"] = item["stderr"]
+    else:
+        result["name"] = ".".join(
+            str(part) for part in (item.get("server"), item.get("tool")) if part
+        ) or "mcp_tool_call"
+        if isinstance(item.get("arguments"), Mapping):
+            result["arguments"] = item["arguments"]
+        outcome = item.get("result")
+        if isinstance(outcome, Mapping) and isinstance(outcome.get("isError"), bool):
+            result["isError"] = outcome["isError"]
+            if outcome["isError"] or failed:
+                blocks = outcome.get("content")
+                text = next(
+                    (block.get("text") for block in blocks or []
+                     if isinstance(block, Mapping) and block.get("type") == "text" and block.get("text")),
+                    None,
+                ) if isinstance(blocks, list) else None
+                if text:
+                    result["error"] = text
+    return result
 
 
 def _event_id(record: Mapping[str, Any], payload: Mapping[str, Any]) -> Optional[str]:
@@ -1064,6 +1160,9 @@ def _tool_summary(records: Sequence[_Record], warnings: List[str]) -> Dict[str, 
     successful_commands: List[str] = []
     omitted = 0
     tool_records = [record for record in records if record.kind == "tool" and not record.explicit_abort]
+    typed_actions = any(
+        str(record.payload.get("type") or "") in _COMPLETED_ITEM_TYPES.values() for record in tool_records
+    )
     results: Dict[str, List[Mapping[str, Any]]] = {}
     call_ids = {call_id(r.payload) for r in tool_records if not is_result(r.payload)} - {""}
     for record in tool_records:
@@ -1079,6 +1178,15 @@ def _tool_summary(records: Sequence[_Record], warnings: List[str]) -> Dict[str, 
         check_name = _first(payload, "check", "check_name", "name", "description", "test")
         event_type = str(payload.get("type", "")).lower()
         container = _normalize_container(payload)
+        if (
+            typed_actions
+            and container is not None
+            and container.encoding == "js-source"
+            and state not in {"failed", "interrupted"}
+        ):
+            # The typed items already report each action the wrapper ran;
+            # only a failure of the wrapper itself stays visible.
+            continue
         commands, command_omitted, malformed = _extract_commands(container)
         patch_targets, other_targets, patch_omitted = _extract_paths(container)
         # A successful JS orchestration call does not prove that every nested
@@ -1200,7 +1308,7 @@ def normalize_sessions(
             metadata["parent_thread_id"] = forked_from.strip()
         current_turn: Optional[str] = None
         for line_no, raw in enumerate(document.records, start=1):
-            current_payload = payload_of(raw)
+            current_payload = _completed_item_payload(payload_of(raw))
             timestamp_ms = parse_timestamp(raw.get("timestamp"))
             current_turn = _turn_from_record(raw, current_payload, current_turn)
             kind, role, text, final = _classify(raw, current_payload, profile)
@@ -1297,6 +1405,7 @@ def normalize_sessions(
                 parent_keys.add((thread_id, record.role or "", _norm_for_dedupe(record.text)))
 
     global_warnings: List[str] = []
+    format_drift: Counter[str] = Counter()
     slices: List[Dict[str, Any]] = []
     omission_records: List[Dict[str, Any]] = []
     context_only_turns_excluded = 0
@@ -1352,14 +1461,10 @@ def normalize_sessions(
         warnings: List[str] = []
         quality_flags: List[str] = []
         turn_omissions: List[str] = []
-        if unknown_records:
-            unknown_types = sorted(
-                {
-                    str(record.payload.get("type") or record.raw.get("type") or "unknown")
-                    for record in unknown_records
-                }
-            )
-            warnings.append("unknown_record_type:" + ",".join(unknown_types[:4]))
+        format_drift.update(
+            str(record.payload.get("type") or record.raw.get("type") or "unknown")
+            for record in unknown_records
+        )
         if any(record.timestamp_ms is None for record in meaningful):
             warnings.append("missing_event_timestamp")
         if profile.include_incomplete_tail_warning and any(record.incomplete_tail for record in records):
@@ -1717,6 +1822,9 @@ def normalize_sessions(
         except (KeyError, TypeError, SessionValidationError):
             global_warnings.append("invalid_omission")
 
+    drift = format_drift_warning(format_drift)
+    if drift:
+        global_warnings.append(drift)
     slices.sort(key=lambda item: (item.get("started_at") or "", item.get("slice_id") or ""))
     return NormalizedSessionResult(
         slices=tuple(slices),

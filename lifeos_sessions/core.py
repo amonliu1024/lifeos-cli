@@ -22,7 +22,7 @@ UTC = timezone.utc
 SCHEMA_VERSION = 1
 # Shared extraction and judgment changes invalidate every source checkpoint.
 # Source-specific parser changes continue to use each adapter's own revision.
-SHARED_EXTRACTION_REVISION = 2
+SHARED_EXTRACTION_REVISION = 3
 # What a slice may claim about itself.  These names describe what the value
 # proves, not where it came from; see ``semantics`` for the classification
 # rules the adapters apply when producing them.
@@ -808,6 +808,101 @@ def _scan_id() -> str:
     return f"SCN-{stamp}-{suffix}"
 
 
+# Carried slices are committed in bounded batches so a rebuild never holds the
+# whole history in memory at once.
+_CARRY_BATCH = 1_000
+
+
+def _window_covering(first_ms: int, last_ms: int) -> TimeWindow:
+    """Smallest whole-second window containing ``[first_ms, last_ms]``."""
+
+    from_ms = (int(first_ms) // 1000) * 1000
+    to_ms = ((int(last_ms) // 1000) + 1) * 1000
+    from_dt = datetime.fromtimestamp(from_ms // 1000, UTC)
+    to_dt = datetime.fromtimestamp(to_ms // 1000, UTC)
+    return TimeWindow(from_ms, to_ms, _iso_millis(from_dt), _iso_millis(to_dt))
+
+
+def _carry_forward(active: Any, staging: Any, window: TimeWindow) -> dict[str, Any]:
+    """Copy into staging whatever the rescan could not regenerate.
+
+    A rebuild rescans one window from source files, but sources rotate:
+    Claude Code deletes old transcripts and Codex compresses old rollouts.
+    Once a source is gone the active store holds the only copy.  Staging
+    therefore takes over a conversation only when the rescan reproduced that
+    conversation.  Everything outside the window, and every conversation the
+    rescan did not produce at all, is carried over unchanged.
+    """
+
+    staged = staging.current_slice_identities()
+    staged_slices = {row["slice_id"] for row in staged}
+    staged_omissions = staging.list_omissions()
+    staged_omission_ids = {row["omission_id"] for row in staged_omissions}
+    regenerated = {(row["source"], row["conversation_id"]) for row in staged}
+    regenerated |= {(row["source"], row["conversation_id"]) for row in staged_omissions}
+
+    counts = {
+        "slices": {"outside_window": 0, "source_unavailable": 0},
+        "omissions": {"outside_window": 0, "source_unavailable": 0},
+    }
+
+    def reason(source: str, conversation_id: str, in_window: bool) -> Optional[str]:
+        if not in_window:
+            return "outside_window"
+        if (source, conversation_id) in regenerated:
+            return None
+        return "source_unavailable"
+
+    slice_rows: dict[str, list[Mapping[str, Any]]] = {}
+    for row in active.current_slice_identities():
+        if row["slice_id"] in staged_slices:
+            continue
+        why = reason(row["source"], row["conversation_id"], window.overlaps(row["started_ms"], row["ended_ms"]))
+        if why is None:
+            continue
+        counts["slices"][why] += 1
+        slice_rows.setdefault(row["source"], []).append(row)
+    omission_rows: dict[str, list[Mapping[str, Any]]] = {}
+    for row in active.list_omissions():
+        if row["omission_id"] in staged_omission_ids:
+            continue
+        why = reason(row["source"], row["conversation_id"], window.contains(row["at_ms"]))
+        if why is None:
+            continue
+        counts["omissions"][why] += 1
+        omission_rows.setdefault(row["source"], []).append(row)
+
+    scan_ids: list[str] = []
+    for source in sorted(set(slice_rows) | set(omission_rows)):
+        rows = slice_rows.get(source, [])
+        omissions = [TurnOmission.from_dict(row) for row in omission_rows.get(source, [])]
+        batches = [rows[start:start + _CARRY_BATCH] for start in range(0, len(rows), _CARRY_BATCH)] or [[]]
+        for index, batch in enumerate(batches):
+            batch_omissions = omissions if index == 0 else []
+            if not batch and not batch_omissions:
+                continue
+            slices = [ConversationSlice.from_dict(active.show(row["slice_id"])) for row in batch]
+            moments = [int(row["started_ms"]) for row in batch] + [int(row["ended_ms"]) for row in batch]
+            moments += [_epoch_from_iso(item.at) for item in batch_omissions]
+            scan_id = _scan_id()
+            staging.commit_scan(
+                scan_id,
+                [AdapterResult(
+                    source=source,
+                    slices=slices,
+                    omissions=batch_omissions,
+                    stats={
+                        "examined": len(slices) + len(batch_omissions),
+                        "carried_forward": len(slices) + len(batch_omissions),
+                    },
+                )],
+                window=_window_covering(min(moments), max(moments)),
+                status="complete",
+            )
+            scan_ids.append(scan_id)
+    return {**counts, "scan_ids": scan_ids}
+
+
 class SessionsService:
     """Sequentially scan selected adapters and commit isolated results."""
 
@@ -978,7 +1073,8 @@ class SessionsService:
         """Full-rescan into a staging Store, optionally activating it.
 
         No current rows are reconciled in place: the staging tree is built
-        from source files alone, validated, and then switched as one
+        from source files, receives the history the rescan cannot regenerate
+        (see ``_carry_forward``), is validated, and is then switched as one
         directory.  A failed scan or validation leaves the active tree
         untouched.
         """
@@ -1006,6 +1102,7 @@ class SessionsService:
                 sources=sources,
                 includes=includes,
             )
+            carried = _carry_forward(target, staging_store, window)
             validation_errors = staging_store.validate()
             result = dict(result)
             result["rebuild"] = {
@@ -1014,6 +1111,7 @@ class SessionsService:
                 "validation_errors": list(validation_errors),
                 "active_unchanged": True,
                 "applied": False,
+                "carried_forward": carried,
             }
             failed_sources = [
                 str(item.get("source"))

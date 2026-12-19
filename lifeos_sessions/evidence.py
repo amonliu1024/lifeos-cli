@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import shutil
 import stat
+import subprocess
 from pathlib import Path
-from typing import Any, Mapping, Sequence, Union
+from typing import Any, BinaryIO, Iterator, Mapping, Sequence, Union
 
 from .core import SessionError
 
@@ -19,6 +22,39 @@ MAX_PAGE_CHARS = 32_000
 def record_locator(locator: str, raw: bytes, offset: int) -> dict[str, Any]:
     return {"locator": locator, "offset": offset, "length": len(raw),
             "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def is_zstd_name(name: str) -> bool:
+    return name.endswith((".zst", ".zstd"))
+
+
+def zstd_available() -> bool:
+    return shutil.which("zstd") is not None
+
+
+@contextlib.contextmanager
+def zstd_stream(handle: BinaryIO, *, check: bool = False) -> Iterator[BinaryIO]:
+    """Stream-decompress an open zstd file with the installed ``zstd`` binary.
+
+    The decompressed bytes are never materialized as a whole, so offsets into
+    them address the same records as the original uncompressed JSONL.  With
+    ``check`` the caller reads to the end and a failed decompression raises
+    instead of passing for a short file.
+    """
+
+    process = subprocess.Popen(["zstd", "-dc"], stdin=handle, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL)
+    try:
+        assert process.stdout is not None
+        yield process.stdout
+        if check and process.wait() != 0:
+            raise OSError(f"zstd failed with exit code {process.returncode}")
+    finally:
+        if process.stdout:
+            process.stdout.close()
+        if process.poll() is None:
+            process.terminate()
+        process.wait()
 
 
 def _read_from_root(
@@ -41,27 +77,16 @@ def _read_from_root(
     with os.fdopen(descriptor, "rb") as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise ValueError("source is not a regular file")
-        if path.name.endswith(".zstd"):
-            # Same installed decompressor as the DeepSeek adapter; stream
-            # only as far as this bounded record, never materialize the file.
-            import subprocess
-            process = subprocess.Popen(["zstd", "-dc"], stdin=handle, stdout=subprocess.PIPE,
-                                       stderr=subprocess.DEVNULL)
-            try:
-                assert process.stdout is not None
+        if is_zstd_name(path.name):
+            # Stream only as far as this bounded record, never materialize the file.
+            with zstd_stream(handle) as stream:
                 remaining = start
                 while remaining:
-                    chunk = process.stdout.read(min(remaining, 64 * 1024))
+                    chunk = stream.read(min(remaining, 64 * 1024))
                     if not chunk:
                         raise ValueError("source ended before reference")
                     remaining -= len(chunk)
-                raw = process.stdout.read(length)
-            finally:
-                if process.stdout:
-                    process.stdout.close()
-                if process.poll() is None:
-                    process.terminate()
-                process.wait()
+                raw = stream.read(length)
         else:
             handle.seek(start)
             raw = handle.read(length)
@@ -96,18 +121,39 @@ def read_evidence(
     candidates = [Path(root)] if isinstance(root, (str, os.PathLike)) else [Path(candidate) for candidate in root]
     if not candidates:
         raise SessionError("evidence source unavailable: no candidate root")
+    # Codex compresses a finished rollout in place.  Its locator always names
+    # the uncompressed file, and the decompressed bytes, so the saved offset
+    # and hash, are unchanged.
+    alternates = [relative]
+    if item.get("source") == "codex" and relative.name.endswith(".jsonl"):
+        alternates.append(relative.with_name(relative.name + ".zst"))
     last_unavailable: Exception | None = None
     saw_changed = False
+    missing = 0
     for candidate in candidates:
         try:
-            return _read_from_root(candidate, relative, entry, item, ref, offset=offset, limit=limit)
+            for index, alternate in enumerate(alternates):
+                try:
+                    return _read_from_root(candidate, alternate, entry, item, ref, offset=offset, limit=limit)
+                except FileNotFoundError:
+                    if index == len(alternates) - 1:
+                        raise
         except SessionError as exc:
             if "changed since scan" in str(exc):
                 saw_changed = True
                 continue
             raise
+        except FileNotFoundError as exc:
+            missing += 1
+            last_unavailable = exc
         except (OSError, ValueError, KeyError, TypeError) as exc:
             last_unavailable = exc
     if saw_changed:
         raise SessionError("evidence source changed since scan; rescan before using it")
+    if missing == len(candidates):
+        # Sources rotate (Claude Code deletes old transcripts); the stored
+        # slice is then the only remaining copy and no rescan can help.
+        raise SessionError(
+            "evidence source rotated: the source file no longer exists; only the stored slice content remains"
+        ) from last_unavailable
     raise SessionError(f"evidence source unavailable: {last_unavailable}") from last_unavailable

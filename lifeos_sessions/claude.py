@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,6 +37,7 @@ from .semantics import (
     build_execution_evidence,
     classify_origin,
     classify_warnings,
+    format_drift_warning,
     has_substantive_result,
     is_read_only_check,
     is_verifying_check,
@@ -45,9 +47,8 @@ from .semantics import (
 
 ADAPTER_NAME = "claude"
 # Bumped only for Claude-specific parsing changes; shared extraction and
-# Slice Schema revisions enter ADAPTER_CACHE_GENERATION.
-ADAPTER_VERSION = "1"
-ADAPTER_CACHE_GENERATION = adapter_cache_generation(ADAPTER_NAME, ADAPTER_VERSION)
+# Slice Schema revisions enter each adapter's ``cache_generation``.
+ADAPTER_VERSION = "2"
 _UTC = timezone.utc
 # A source can contain a very large number of malformed branches (especially
 # in long-lived Claude project logs).  Keep both the adapter result and each
@@ -89,6 +90,22 @@ _KNOWN_RECORD_TYPES = frozenset(
         "tool_result",
         "tool_use",
         "user",
+        # Request, billing, ownership and lineage bookkeeping written since
+        # 2026-11 (fields checked on the local corpus): none holds
+        # conversation text that the user/assistant records do not.
+        "api-request",
+        "api-request-blob",
+        "api-request-route",
+        "api-request-shape",
+        "atis-latch",
+        "call-started",
+        "cost-state",
+        "data-flow-incomplete",
+        "data-flow-records",
+        "derived-from",
+        "frame-link",
+        "session-owner",
+        "tools-used",
     }
 )
 
@@ -107,6 +124,7 @@ class _Event:
     timestamp_ms: Optional[int]
     session_id: str
     sidechain: bool
+    source: str = ADAPTER_NAME
 
     @property
     def uuid(self) -> Optional[str]:
@@ -150,13 +168,18 @@ class ClaudeAdapter:
     directory.  A root is intentionally injected by tests; the default is
     only resolved when :meth:`scan` is called, so merely importing the adapter
     cannot read a user's private data.
+
+    ``name`` is the Slice source.  Another application that embeds Claude
+    Code (SmartWork) reads its own transcripts through this parser under its
+    own name, so its Slices, refs and checkpoints never mix with Claude's.
     """
 
-    name = ADAPTER_NAME
     adapter_version = ADAPTER_VERSION
 
-    def __init__(self, root: Optional[os.PathLike[str] | str] = None) -> None:
+    def __init__(self, root: Optional[os.PathLike[str] | str] = None, *, name: str = ADAPTER_NAME) -> None:
         self.root = Path(root).expanduser() if root is not None else None
+        self.name = name
+        self.cache_generation = adapter_cache_generation(name, ADAPTER_VERSION)
 
     # ------------------------------------------------------------------
     # Public interface
@@ -178,7 +201,7 @@ class ClaudeAdapter:
                 warnings=(),
                 error={
                     "code": "source_unavailable",
-                    "source": ADAPTER_NAME,
+                    "source": self.name,
                     "message": "Claude projects directory is unavailable",
                 },
                 stats={"examined": 0, "matched": 0, "created": 0, "reused": 0, "revised": 0},
@@ -226,6 +249,7 @@ class ClaudeAdapter:
 
         slices: List[Any] = []
         omissions: List[Mapping[str, Any]] = []
+        format_drift: Counter[str] = Counter()
         matched_sessions = 0
         for session_id in sorted(grouped):
             if includes and session_id not in includes:
@@ -237,6 +261,7 @@ class ClaudeAdapter:
                 window=window,
                 sidechains=sidechains,
                 read_warnings=read_warnings,
+                format_drift=format_drift,
             )
             if built:
                 matched_sessions += 1
@@ -249,13 +274,16 @@ class ClaudeAdapter:
         # session cannot poison status, while a genuinely malformed selected
         # turn remains visible.
         all_warnings = _aggregate_warnings(all_warnings)
+        drift = format_drift_warning(format_drift)
+        if drift:
+            all_warnings.append(drift)
         has_partial_warning = bool(all_warnings)
         status = "partial" if has_partial_warning else "complete"
         checkpoint = self._build_checkpoint(checkpoint_files, grouped, request)
         checkpoint.update({
             "version": 2,
             "adapter_version": ADAPTER_VERSION,
-            "cache_generation": ADAPTER_CACHE_GENERATION,
+            "cache_generation": self.cache_generation,
             "cacheable": self._files_unchanged(files, checkpoint_files),
             "scope": {
                 "from_ms": window[0],
@@ -385,6 +413,7 @@ class ClaudeAdapter:
                         timestamp_ms=timestamp_ms,
                         session_id=session_id,
                         sidechain=sidechain or bool(decoded.get("isSidechain")),
+                        source=self.name,
                     )
                     order += 1
                     events.append(event)
@@ -465,9 +494,9 @@ class ClaudeAdapter:
             return None
         if (
             checkpoint.get("version") != 2
-            or checkpoint.get("source") != ADAPTER_NAME
+            or checkpoint.get("source") != self.name
             or checkpoint.get("adapter_version") != ADAPTER_VERSION
-            or checkpoint.get("cache_generation") != ADAPTER_CACHE_GENERATION
+            or checkpoint.get("cache_generation") != self.cache_generation
             or checkpoint.get("cacheable") is not True
         ):
             return None
@@ -544,15 +573,14 @@ class ClaudeAdapter:
             }
         return {
             "version": 1,
-            "source": ADAPTER_NAME,
+            "source": self.name,
             "files": dict(files),
             "sessions": sessions,
         }
 
-    @staticmethod
-    def _checkpoint_from_request(request: SourceScanRequest) -> Any:
+    def _checkpoint_from_request(self, request: SourceScanRequest) -> Any:
         value = getattr(request, "checkpoint", None)
-        return value if value is not None else {"version": 1, "source": ADAPTER_NAME, "files": {}}
+        return value if value is not None else {"version": 1, "source": self.name, "files": {}}
 
     # ------------------------------------------------------------------
     # Session grouping and turn construction
@@ -586,6 +614,7 @@ class ClaudeAdapter:
         window: Tuple[int, int],
         sidechains: Mapping[str, _Sidechain],
         read_warnings: Optional[Mapping[str, Sequence[str]]] = None,
+        format_drift: Counter[str],
     ) -> Tuple[List[Any], List[str], List[Mapping[str, Any]]]:
         warnings: List[str] = []
         read_warnings = read_warnings or {}
@@ -637,6 +666,12 @@ class ClaudeAdapter:
                 root_by_uuid[event.uuid] = event.uuid
                 return event.uuid
             parent = event.parent_uuid
+            if not parent and _is_compact_boundary(event.data):
+                # Compaction restarts the parent chain at a boundary record
+                # whose ``logicalParentUuid`` names the record the work
+                # continues from: an auto-compacted turn keeps its remainder,
+                # including its final reply.
+                parent = str(event.data.get("logicalParentUuid") or "") or None
             if parent and parent in event_by_uuid:
                 result = find_root(event_by_uuid[parent], seen)
             else:
@@ -711,15 +746,8 @@ class ClaudeAdapter:
                         )
                     )
                 if _is_unknown_record(event.data) and (in_window or event.timestamp_ms is None):
-                    scoped_warnings.append(
-                        _format_warning(
-                            "unsupported_format",
-                            session=session_id,
-                            turn=user.uuid,
-                            uuid=event.uuid or str(event.line_no),
-                            type=str(event.data.get("type") or "unknown"),
-                        )
-                    )
+                    # Reported once per scan; the turn's messages were read.
+                    format_drift[str(event.data.get("type") or "unknown")] += 1
 
             # A malformed record has no trustworthy timestamp, so the narrow
             # safe boundary is the file containing a matched turn.  This keeps
@@ -757,7 +785,7 @@ class ClaudeAdapter:
                     if abort_record is not None:
                         native_id = str(payload.get("native_unit", {}).get("id") or user.uuid)
                         omission = {
-                            "source": ADAPTER_NAME,
+                            "source": self.name,
                             "conversation": {"id": session_id},
                             "native_unit": {"kind": "turn", "id": native_id},
                             "at": _iso_ms(
@@ -770,10 +798,10 @@ class ClaudeAdapter:
                             ),
                             "reason": "explicit_abort_without_work",
                             "source_ref": _source_ref(abort_record),
-                            "adapter": {"name": ADAPTER_NAME, "version": ADAPTER_VERSION},
+                            "adapter": {"name": self.name, "version": ADAPTER_VERSION},
                         }
                         omission["omission_id"] = stable_omission_id(
-                            ADAPTER_NAME, session_id, "turn", native_id, "explicit_abort_without_work"
+                            self.name, session_id, "turn", native_id, "explicit_abort_without_work"
                         )
                         omissions.append(omission)
                     continue
@@ -979,7 +1007,7 @@ class ClaudeAdapter:
                 source_refs.extend(str(ref) for ref in refs if ref)
         source_refs = list(dict.fromkeys(source_refs))
         native_id = user.uuid or _payload_hash(user.data)
-        slice_id = _stable_slice_id(session_id, native_id)
+        slice_id = _stable_slice_id(self.name, session_id, native_id)
         tool_observations, summary_refs = _tool_observations(events)
         execution_evidence = build_execution_evidence(
             changed_targets=tool_observations.get("changed_targets") or [],
@@ -1006,7 +1034,7 @@ class ClaudeAdapter:
             # empty string would be treated by the core validator as an
             # invalid explicit revision.
             "revision": None,
-            "source": ADAPTER_NAME,
+            "source": self.name,
             "conversation": {"id": session_id, "title": title},
             "native_unit": {"kind": "turn", "id": native_id},
             "started_at": _iso_ms(started_ms),
@@ -1044,7 +1072,7 @@ class ClaudeAdapter:
                 ],
                 "turn_duration_ms": duration_ms,
             },
-            "adapter": {"name": ADAPTER_NAME, "version": ADAPTER_VERSION},
+            "adapter": {"name": self.name, "version": ADAPTER_VERSION},
             "materialized_at": _iso_ms(int(datetime.now(tz=_UTC).timestamp() * 1000)),
         }
         if explicit_cancels and not terminal and turn_completion == "incomplete":
@@ -1187,13 +1215,12 @@ class ClaudeAdapter:
     # ------------------------------------------------------------------
     # Helpers and model conversion
     # ------------------------------------------------------------------
-    @staticmethod
-    def _normalise_includes(values: Iterable[Any]) -> set[str]:
+    def _normalise_includes(self, values: Iterable[Any]) -> set[str]:
         result: set[str] = set()
         for value in values:
             text = str(value)
             source, separator, native = text.partition(":")
-            if separator and source == ADAPTER_NAME and native:
+            if separator and source == self.name and native:
                 result.add(native)
         return result
 
@@ -1208,8 +1235,8 @@ class ClaudeAdapter:
             to_ms = _parse_timestamp_ms(getattr(window, "to_iso", None))
         return int(from_ms or 0), int(to_ms if to_ms is not None else 2**63 - 1)
 
-    @staticmethod
     def _result(
+        self,
         *,
         status: str,
         slices: Sequence[Any] = (),
@@ -1222,7 +1249,7 @@ class ClaudeAdapter:
         stats: Optional[Mapping[str, Any]] = None,
     ) -> AdapterResult:
         return AdapterResult(
-            source=ADAPTER_NAME,
+            source=self.name,
             status=status,
             slices=tuple(slices),
             omissions=tuple(omissions),
@@ -1417,6 +1444,13 @@ def _clean_text(value: Any) -> str:
         return ""
     text = str(value).replace("\r\n", "\n").strip()
     return text
+
+
+def _is_compact_boundary(data: Mapping[str, Any]) -> bool:
+    typ = str(data.get("type") or "").lower()
+    return typ == "compact_boundary" or (
+        typ == "system" and str(data.get("subtype") or "").lower() == "compact_boundary"
+    )
 
 
 def _is_compact_or_noise(data: Mapping[str, Any]) -> bool:
@@ -1950,11 +1984,11 @@ def _session_title(events: Sequence[_Event]) -> Optional[str]:
 
 def _source_ref(event: _Event) -> str:
     native = event.uuid or str(event.line_no)
-    return f"claude:{event.session_id}:{native}"
+    return f"{event.source}:{event.session_id}:{native}"
 
 
-def _stable_slice_id(session_id: str, native_id: str) -> str:
-    payload = f"{ADAPTER_NAME}{session_id}turn{native_id}".encode("utf-8")
+def _stable_slice_id(source: str, session_id: str, native_id: str) -> str:
+    payload = f"{source}{session_id}turn{native_id}".encode("utf-8")
     return "SLC-" + hashlib.sha256(payload).hexdigest()
 
 

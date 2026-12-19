@@ -57,6 +57,12 @@ def _antigravity_roots() -> Tuple[Path, ...]:
     return tuple(default_antigravity_roots())
 
 
+def _smartwork_roots() -> Tuple[Path, ...]:
+    # Embedded Claude Code engine transcripts first, legacy rollouts second.
+    base = Path.home() / ".SmartWork"
+    return (base / "engins" / "claude" / "projects", base / "sessions")
+
+
 def _antigravity_root() -> Path:
     roots = _antigravity_roots()
     for path in roots:
@@ -68,7 +74,7 @@ def _antigravity_root() -> Path:
 SESSION_SOURCES = (
     SessionSource("codex", _codex, lambda: Path.home() / ".codex"),
     SessionSource("claude", _claude, lambda: Path.home() / ".claude" / "projects"),
-    SessionSource("smartwork", _smartwork, lambda: Path.home() / ".SmartWork" / "sessions"),
+    SessionSource("smartwork", _smartwork, lambda: Path.home() / ".SmartWork" / "sessions", _smartwork_roots),
     SessionSource("deepseek", _deepseek, lambda: Path.home() / ".dsh" / "sessions"),
     SessionSource("pi", _pi, lambda: Path.home() / ".pi" / "agent" / "sessions"),
     SessionSource("antigravity", _antigravity, _antigravity_root, _antigravity_roots),

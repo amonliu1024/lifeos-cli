@@ -1051,6 +1051,25 @@ class SessionsStore:
                 orphans.append(path)
         return orphans
 
+    def current_slice_identities(self) -> list[dict[str, Any]]:
+        """Identity and span of every current slice, without reading revision JSON."""
+
+        if not self.db_path.exists():
+            return []
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                """
+                SELECT r.slice_id, r.revision, r.source, r.conversation_id, r.started_ms, r.ended_ms
+                FROM slices_current c
+                JOIN slice_revisions r ON r.slice_id = c.slice_id AND r.revision = c.revision
+                ORDER BY r.started_ms ASC, r.slice_id ASC
+                """
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            connection.close()
+
     def list_slices(self, filters: Optional[Mapping[str, Any]] = None, **kwargs: Any) -> list[dict[str, Any]]:
         if not self.db_path.exists():
             return []

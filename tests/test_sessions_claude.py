@@ -252,7 +252,47 @@ class ClaudeAdapterFixtureTest(unittest.TestCase):
             self.assertLessEqual(len(item["warnings"]), 32)
             self.assertTrue(any("orphan_branch" in warning and "omitted_count=" in warning for warning in result.warnings))
 
-    def test_unknown_record_in_window_is_not_silently_complete(self):
+    def test_request_bookkeeping_records_are_known_and_keep_the_turn_complete(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            _write_events(
+                root,
+                "bookkeeping.jsonl",
+                [
+                    {"type": "user", "sessionId": "target", "uuid": "target-user", "timestamp": "2026-08-08T00:00:00Z", "message": {"role": "user", "content": "检查"}},
+                    {"type": "api-request", "sessionId": "target", "id": "request-1", "timestamp": "2026-08-08T00:00:01Z", "params": {"model": "synthetic"}},
+                    {"type": "api-request-blob", "sessionId": "target", "hash": "blob-1", "message": {"role": "user", "content": "检查"}},
+                    {"type": "session-owner", "sessionId": "target", "via": "login"},
+                    {"type": "assistant", "sessionId": "target", "uuid": "target-final", "parentUuid": "target-user", "timestamp": "2026-08-08T00:00:02Z", "message": {"role": "assistant", "content": "完成", "stop_reason": "end_turn"}},
+                ],
+            )
+            result = ClaudeAdapter(root).scan(self.request(end="2026-08-08T00:01:00Z"))
+            self.assertEqual("complete", result.status, result.warnings)
+            item = _slice_dict(result.slices[0])
+            self.assertEqual("complete", item["content_completeness"])
+            self.assertEqual(["检查", "完成"], [block["text"] for block in item["blocks"]])
+
+    def test_auto_compacted_turn_keeps_its_remainder_and_final_reply(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            _write_events(
+                root,
+                "compacted.jsonl",
+                [
+                    {"type": "user", "sessionId": "target", "uuid": "target-user", "timestamp": "2026-08-08T00:00:00Z", "message": {"role": "user", "content": "长任务"}},
+                    {"type": "assistant", "sessionId": "target", "uuid": "before-compact", "parentUuid": "target-user", "timestamp": "2026-08-08T00:00:01Z", "message": {"role": "assistant", "content": "先读代码", "stop_reason": "tool_use"}},
+                    {"type": "system", "subtype": "compact_boundary", "sessionId": "target", "uuid": "boundary", "parentUuid": None, "logicalParentUuid": "before-compact", "timestamp": "2026-08-08T00:00:02Z", "compactMetadata": {"trigger": "auto"}},
+                    {"type": "user", "sessionId": "target", "uuid": "summary", "parentUuid": "boundary", "isCompactSummary": True, "timestamp": "2026-08-08T00:00:02Z", "message": {"role": "user", "content": "This session is being continued from a previous conversation."}},
+                    {"type": "assistant", "sessionId": "target", "uuid": "target-final", "parentUuid": "summary", "timestamp": "2026-08-08T00:00:03Z", "message": {"role": "assistant", "content": "长任务完成", "stop_reason": "end_turn"}},
+                ],
+            )
+            result = ClaudeAdapter(root).scan(self.request(end="2026-08-08T00:01:00Z"))
+            self.assertEqual("complete", result.status, result.warnings)
+            [item] = [_slice_dict(value) for value in result.slices]
+            self.assertEqual("complete", item["content_completeness"])
+            self.assertEqual(["长任务", "长任务完成"], [block["text"] for block in item["blocks"]])
+
+    def test_unknown_record_in_window_is_scan_level_format_drift(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             _write_events(
@@ -265,10 +305,13 @@ class ClaudeAdapterFixtureTest(unittest.TestCase):
                 ],
             )
             result = ClaudeAdapter(root).scan(self.request(end="2026-08-08T00:01:00Z"))
+            # Not silent: the scan is partial and names the type and count.
             self.assertEqual("partial", result.status)
+            self.assertIn("format_drift types=future_record:1", result.warnings)
+            # The turn's messages were read, so the turn itself stays complete.
             item = _slice_dict(result.slices[0])
-            self.assertEqual("partial", item["content_completeness"])
-            self.assertTrue(any("unsupported_format" in warning for warning in item["warnings"]))
+            self.assertEqual("complete", item["content_completeness"])
+            self.assertEqual([], item["warnings"])
 
     def test_known_metadata_and_process_noise_does_not_degrade_or_add_refs(self):
         noise_cases = [

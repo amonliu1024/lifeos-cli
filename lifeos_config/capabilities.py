@@ -14,15 +14,26 @@ def _status(status: str, reason: str) -> dict[str, str]:
     return {"status": status, "reason": reason}
 
 
+# Sources whose sessions are stored zstd-compressed, read through the local
+# ``zstd`` binary: DeepSeek always, Codex once a rollout is finished.
+_ZSTD_ONLY_SOURCES = {"deepseek"}
+_ZSTD_PARTLY_SOURCES = {"codex"}
+
+
 def capability_report(config: LifeOSConfig) -> dict[str, Any]:
     sessions: dict[str, dict[str, str]] = {}
+    zstd_ready = shutil.which("zstd") is not None
     for source in SUPPORTED_SESSION_SOURCES:
         if source not in config.session_sources:
             sessions[source] = _status("disabled", "not_enabled")
-        elif any(path.is_dir() for path in source_roots(source)):
-            sessions[source] = _status("ready", "source_directory_available")
-        else:
+        elif not any(path.is_dir() for path in source_roots(source)):
             sessions[source] = _status("unavailable", "source_directory_missing")
+        elif not zstd_ready and source in _ZSTD_ONLY_SOURCES:
+            sessions[source] = _status("unavailable", "zstd_missing")
+        elif not zstd_ready and source in _ZSTD_PARTLY_SOURCES:
+            sessions[source] = _status("ready", "compressed_sessions_unreadable_zstd_missing")
+        else:
+            sessions[source] = _status("ready", "source_directory_available")
 
     project_sources = {
         source: _status(

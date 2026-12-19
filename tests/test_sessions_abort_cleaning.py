@@ -64,7 +64,7 @@ class AbortSemanticsTest(unittest.TestCase):
             ],
         )
         self.assertEqual(["incomplete"], [item["turn_completion"] for item in unknown.slices])
-        self.assertTrue(any("unknown_record_type" in warning for warning in unknown.slices[0]["warnings"]))
+        self.assertIn("format_drift types=future_payload:1", unknown.warnings)
 
         exact_noise = _normalize(
             "exact-noise",
@@ -73,7 +73,7 @@ class AbortSemanticsTest(unittest.TestCase):
                 _record("exact-noise", "inter_agent_communication_metadata", 2, opaque="bridge"),
             ],
         )
-        self.assertFalse(any("unknown_record_type" in warning for warning in exact_noise.slices[0]["warnings"]))
+        self.assertFalse(any("format_drift" in warning for warning in exact_noise.warnings))
         near_miss = _normalize(
             "near-miss",
             [
@@ -81,12 +81,12 @@ class AbortSemanticsTest(unittest.TestCase):
                 _record("near-miss", "inter_agent_communication_metadata_v2", 2),
             ],
         )
-        self.assertTrue(any("unknown_record_type" in warning for warning in near_miss.slices[0]["warnings"]))
+        self.assertIn("format_drift types=inter_agent_communication_metadata_v2:1", near_miss.warnings)
         user_text = _normalize(
             "user-text",
             [_record("user-text", "user_message", 1, text="inter_agent_communication_metadata")],
         )
-        self.assertFalse(any("unknown_record_type" in warning for warning in user_text.slices[0]["warnings"]))
+        self.assertFalse(any("format_drift" in warning for warning in user_text.warnings))
 
         for label, tool in (
             ("user", None),
