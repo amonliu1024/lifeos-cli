@@ -56,7 +56,8 @@ class ClaudeAdapterFixtureTest(unittest.TestCase):
         outcome = [block for block in first["blocks"] if block["kind"] == "agent_message"]
         self.assertEqual(["项目状态已检查完成。"], [block["text"] for block in outcome])
         user_block = next(block for block in first["blocks"] if block["kind"] == "message")
-        self.assertTrue(user_block["context"])
+        # Stored blocks are window-independent so cross-midnight turns keep one stable revision.
+        self.assertFalse(user_block["context"])
         self.assertFalse(outcome[0]["context"])
         self.assertEqual(1, len(second["delegations"]))
         delegation = second["delegations"][0]
@@ -77,7 +78,8 @@ class ClaudeAdapterFixtureTest(unittest.TestCase):
         )
 
         self.assertEqual("人工命名的会话", first["conversation"]["title"])
-        self.assertEqual(1, len([block for block in second["blocks"] if block["kind"] == "delegation"]))
+        # Delegations live in slice["delegations"] (and FTS) rather than being duplicated in blocks.
+        self.assertEqual(0, len([block for block in second["blocks"] if block["kind"] == "delegation"]))
 
     def test_a_todo_tool_is_not_a_delegation(self):
         # ``TaskCreate`` carries a description and hands work to no one, so a

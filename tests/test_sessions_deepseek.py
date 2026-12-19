@@ -24,7 +24,6 @@ def request(from_time: str, to_time: str, *, includes=None, checkpoint=None):
         ),
         includes=list(includes or []),
         checkpoint=dict(checkpoint or {}),
-        temp_dir=None,
     )
 
 

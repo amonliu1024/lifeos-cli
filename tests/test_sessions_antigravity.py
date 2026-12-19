@@ -24,7 +24,6 @@ def request(*, checkpoint=None, includes=()):
         ),
         includes=includes,
         checkpoint=dict(checkpoint or {}),
-        temp_dir=None,
     )
 
 

@@ -1,11 +1,10 @@
 import json
 import unittest
 
-from lifeos_sessions.core import TimeWindow
+from lifeos_sessions.core import MAX_SUMMARY_ITEMS, TimeWindow
 from lifeos_sessions.responses import (
     SourceProfile,
     build_session_document,
-    normalize_session,
     normalize_sessions,
 )
 
@@ -57,7 +56,7 @@ def normalize_tool(payload, *, name="synthetic-tool", source="synthetic"):
         locator="synthetic/rollout.jsonl",
         records=records,
     )
-    result = normalize_session(document, WINDOW, SourceProfile(source, "test"))
+    result = normalize_sessions([document], WINDOW, SourceProfile(source, "test"))
     assert len(result.slices) == 1, result
     return result.slices[0]
 
@@ -81,14 +80,15 @@ def normalize_tools(payloads, *, source="synthetic"):
         },
     ]
     for index, (name, payload) in enumerate(payloads):
+        minutes, seconds = divmod(3 + index, 60)
         records.append({
-            "timestamp": f"2026-08-08T00:00:{3 + index:02d}Z",
+            "timestamp": f"2026-08-08T00:{minutes:02d}:{seconds:02d}Z",
             "type": "response_item",
             "payload": {"type": "function_call", "name": name, "call_id": f"synthetic-call-{index}", **payload},
             "id": f"synthetic-tool-event-{index}",
         })
         records.append({
-            "timestamp": f"2026-08-08T00:00:{3 + index:02d}.500Z", "type": "response_item",
+            "timestamp": f"2026-08-08T00:{minutes:02d}:{seconds:02d}.500Z", "type": "response_item",
             "id": f"synthetic-result-event-{index}", "payload": {
                 "type": "function_call_output", "call_id": f"synthetic-call-{index}", "output": '{"exit_code":0}'},
         })
@@ -107,7 +107,7 @@ def normalize_tools(payloads, *, source="synthetic"):
         locator="synthetic/rollout-many-tools.jsonl",
         records=records,
     )
-    result = normalize_session(document, WINDOW, SourceProfile(source, "test"))
+    result = normalize_sessions([document], WINDOW, SourceProfile(source, "test"))
     assert len(result.slices) == 1, result
     return result.slices[0]
 
@@ -238,45 +238,24 @@ class ResponseContainerPipelineTest(unittest.TestCase):
         self.assertEqual([], evidence["verifications"])
 
     def test_acceptance_command_and_path_limits_are_independent(self):
-        paths = [f"file-{index}.py" for index in range(1, 10)]
+        paths = [f"file-{index}.py" for index in range(1, MAX_SUMMARY_ITEMS + 2)]
         patch = r'const patch = "*** Begin Patch\n'
         patch += "".join(f"*** Update File: {path}\\n" for path in paths)
         patch += r'*** End Patch\n"; '
         patch += " ".join(
             f'await tools.exec_command({{cmd:"./scripts/check-{index}.sh"}});'
-            for index in range(1, 10)
+            for index in range(1, MAX_SUMMARY_ITEMS + 2)
         )
         evidence = self.evidence({"input": patch}, name="unrelated-tool")
-        self.assertEqual(paths[:8], evidence["other_targets"])
+        self.assertEqual(paths[:MAX_SUMMARY_ITEMS], evidence["other_targets"])
         self.assertEqual(
-            [f"./scripts/check-{index}.sh: unknown" for index in range(1, 9)],
+            [f"./scripts/check-{index}.sh: unknown" for index in range(1, MAX_SUMMARY_ITEMS + 1)],
             evidence["verifications"],
         )
         self.assertEqual(2, evidence["omitted_count"])
 
     def test_evidence_budget_prioritizes_verifications_then_builds_then_reads(self):
-        reads = [
-            "sed -n 1,20p README.md",
-            "rg -n synthetic README.md",
-            "nl -ba README.md",
-            "cat README.md",
-            "head -n 5 README.md",
-            "tail -n 5 README.md",
-            "wc -l README.md",
-            "ls tests",
-            "find tests -type f",
-            "grep -n synthetic README.md",
-            "less README.md",
-            "file README.md",
-            "stat README.md",
-            "tree tests",
-            "du -sh tests",
-            "pwd",
-            "echo synthetic",
-            "printf synthetic",
-            "which python3",
-            "type python3",
-        ]
+        reads = [f"sed -n {index},{index + 10}p README.md" for index in range(1, MAX_SUMMARY_ITEMS + 13)]
         builds = ["git commit synthetic", "npm run build", "python3 scripts/deploy.py"]
         payloads = [
             ("exec_command", {"arguments": json.dumps({"cmd": "./scripts/test.sh"})}),
@@ -292,10 +271,7 @@ class ResponseContainerPipelineTest(unittest.TestCase):
                 "git commit synthetic: passed",
                 "npm run build: passed",
                 "python3 scripts/deploy.py: passed",
-                "sed -n 1,20p README.md: passed",
-                "rg -n synthetic README.md: passed",
-                "nl -ba README.md: passed",
-                "cat README.md: passed",
+                *[f"{command}: passed" for command in reads[: MAX_SUMMARY_ITEMS - 4]],
             ],
             evidence["tool_calls"],
         )
@@ -325,16 +301,7 @@ class ResponseContainerPipelineTest(unittest.TestCase):
         self.assertEqual(0, evidence["omitted_count"])
 
     def test_read_only_priority_does_not_use_a_fallback_tool_name_as_a_command(self):
-        reads = [
-            "sed -n 1,20p README.md",
-            "rg -n synthetic README.md",
-            "nl -ba README.md",
-            "head -n 5 README.md",
-            "tail -n 5 README.md",
-            "wc -l README.md",
-            "ls tests",
-            "find tests -type f",
-        ]
+        reads = [f"sed -n {index},{index + 5}p README.md" for index in range(1, MAX_SUMMARY_ITEMS + 1)]
         payloads = [
             *[("exec_command", {"arguments": json.dumps({"cmd": command})}) for command in reads],
             ("cat", {"arguments": json.dumps({"path": "/synthetic/not-a-command"})}),
@@ -345,13 +312,7 @@ class ResponseContainerPipelineTest(unittest.TestCase):
         self.assertEqual(
             [
                 "cat: passed",
-                "sed -n 1,20p README.md: passed",
-                "rg -n synthetic README.md: passed",
-                "nl -ba README.md: passed",
-                "head -n 5 README.md: passed",
-                "tail -n 5 README.md: passed",
-                "wc -l README.md: passed",
-                "ls tests: passed",
+                *[f"{command}: passed" for command in reads[: MAX_SUMMARY_ITEMS - 1]],
             ],
             evidence["tool_calls"],
         )

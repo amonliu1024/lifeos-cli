@@ -22,7 +22,6 @@ def request(*, checkpoint=None):
         ),
         includes=[],
         checkpoint=dict(checkpoint or {}),
-        temp_dir=None,
     )
 
 
@@ -370,10 +369,11 @@ class PiAdapterTest(unittest.TestCase):
             ],
         )
         result = self.scan()
-        self.assertEqual("partial", result.status)
+        self.assertEqual("complete", result.status)
         self.assertEqual(1, len(result.slices))
         item = as_dict(result.slices[0])
-        self.assertEqual("partial", item["content_completeness"])
+        self.assertEqual("complete", item["content_completeness"])
+        self.assertIn("has_unparsed_media", item["quality_flags"])
         self.assertIn("pi_image_content_unparsed", item["warnings"])
         encoded = json.dumps(item, ensure_ascii=False)
         self.assertNotIn("not-persisted", encoded)

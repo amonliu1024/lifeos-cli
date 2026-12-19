@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from lifeos_sessions.codex import CodexAdapter
-from lifeos_sessions.core import SessionsService, SourceScanRequest, TimeWindow
+from lifeos_sessions.core import MAX_SUMMARY_ITEMS, SessionsService, SourceScanRequest, TimeWindow
 from lifeos_sessions.store import SessionsStore
 
 
@@ -28,7 +28,6 @@ def request(from_time: str, to_time: str, *, includes=None, checkpoint=None):
         ),
         includes=list(includes or []),
         checkpoint=dict(checkpoint or {}),
-        temp_dir=None,
     )
 
 
@@ -154,7 +153,7 @@ class CodexAdapterTest(unittest.TestCase):
 
     def test_exec_string_input_caps_one_fragment_at_eight_and_counts_the_rest(self):
         commands = [r'./scripts/check-0.sh --label \"quoted\"'] + [
-            f"./scripts/check-{index}.sh" for index in range(1, 9)
+            f"./scripts/check-{index}.sh" for index in range(1, MAX_SUMMARY_ITEMS + 1)
         ]
         fragment = " ".join(
             f'await tools.exec_command({{cmd:"{command}"}})' for command in commands
@@ -172,7 +171,7 @@ class CodexAdapterTest(unittest.TestCase):
         result = self.scan(from_time="2026-08-08T05:25:00Z", to_time="2026-08-08T05:27:00Z")
         item = next(as_dict(value) for value in result.slices if as_dict(value)["native_unit"]["id"] == "turn-string-limit")
         evidence = item["execution_evidence"]
-        expected_commands = [commands[0].replace(r'\"', '"')] + commands[1:8]
+        expected_commands = [commands[0].replace(r'\"', '"')] + commands[1:MAX_SUMMARY_ITEMS]
         self.assertEqual([f"{command}: pending" for command in expected_commands], evidence["verifications"])
         self.assertEqual(1, evidence["omitted_count"])
 
@@ -282,7 +281,7 @@ class CodexAdapterTest(unittest.TestCase):
         self.assertEqual(["exec: pending"], evidence["tool_calls"])
 
     def test_exec_string_input_caps_patch_paths_at_eight_and_counts_only_the_ninth(self):
-        paths = [f"/synthetic/file-{index}.py" for index in range(1, 10)]
+        paths = [f"/synthetic/file-{index}.py" for index in range(1, MAX_SUMMARY_ITEMS + 2)]
         patch_input = (
             r'const patch = "*** Begin Patch\n'
             + "".join(f"*** Update File: {path}\\n" for path in paths)
@@ -301,7 +300,7 @@ class CodexAdapterTest(unittest.TestCase):
         result = self.scan(from_time="2026-08-08T05:35:00Z", to_time="2026-08-08T05:37:00Z")
         item = next(as_dict(value) for value in result.slices if as_dict(value)["native_unit"]["id"] == "turn-string-patch-limit")
         evidence = item["execution_evidence"]
-        self.assertEqual(paths[:8], evidence["other_targets"])
+        self.assertEqual(paths[:MAX_SUMMARY_ITEMS], evidence["other_targets"])
         self.assertEqual(1, evidence["omitted_count"])
 
     def test_exec_string_input_without_result_keeps_pending_evidence(self):
