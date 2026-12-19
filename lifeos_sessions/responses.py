@@ -9,15 +9,16 @@ source files or writes the private Sessions Store.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from collections import Counter
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .core import (
+    MAX_BLOCKS,
+    MAX_BLOCK_TEXT,
+    MAX_SUMMARY_ITEMS,
     SCHEMA_VERSION,
     OMISSION_REASON_EXPLICIT_ABORT,
     SessionValidationError,
@@ -25,16 +26,21 @@ from .core import (
     stable_omission_id,
     stable_slice_id,
 )
+from .scan_io import bound_block_text, iso_from_ms, parse_timestamp_ms, sha256_canonical
 from .tool_results import call_id, is_result, paired_status, failure_text
 from .semantics import (
     build_execution_evidence,
     classify_origin,
     classify_warnings,
+    evidence_priority,
     format_drift_warning,
     has_substantive_result,
-    is_read_only_check,
-    is_verifying_check,
+    is_allow_approval_verdict,
+    is_injected_text,
+    is_noise_target,
     normalize_title,
+    partition_targets,
+    strip_injected_sections,
 )
 
 
@@ -77,7 +83,6 @@ _TOOL_TYPES = {
     "lint_result",
     "turn_aborted",
     "web_search_call",
-    "web_search_begin",
     "image_generation_call",
     "image_generation_begin",
     "image_generation_end",
@@ -166,9 +171,9 @@ def _explicit_abort(payload: Mapping[str, Any], record: Mapping[str, Any]) -> Tu
         return True, text[:_MAX_SUMMARY_ITEM_LENGTH]
     return False, None
 
-_MAX_SUMMARY_ITEMS = 8
+_MAX_SUMMARY_ITEMS = MAX_SUMMARY_ITEMS
 _MAX_SUMMARY_ITEM_LENGTH = 200
-_MAX_TEXT_LENGTH = 100_000
+_MAX_TEXT_LENGTH = MAX_BLOCK_TEXT
 _MAX_SOURCE_REFS = 32
 _MAX_SUMMARY_REFS = 8
 _MAX_DELEGATION_REFS = 8
@@ -238,30 +243,32 @@ class _Record:
     malformed: bool
     explicit_abort: bool = False
     abort_reason: Optional[str] = None
-
-
-def _canonical_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    injected_sections: Tuple[str, ...] = ()
+    text_truncated_chars: int = 0
+    all_injected: bool = False
+    task_complete: bool = False
+    turn_workspace: Optional[str] = None
 
 
 def _sha(value: Any) -> str:
-    payload = value if isinstance(value, bytes) else _canonical_json(value).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
+    return sha256_canonical(value)
 
 
-def clean_text(value: Any) -> str:
-    """Extract readable text without flattening tool payloads or state dumps."""
+def _extract_text_parts(value: Any) -> List[str]:
+    """Extract individual readable text segments without concatenating them yet."""
 
     if value is None:
-        return ""
+        return []
     if isinstance(value, str):
-        value = value.replace("\r\n", "\n").replace("\r", "\n").strip()
-        return value[:_MAX_TEXT_LENGTH]
+        normalized = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+        return [normalized] if normalized else []
     if isinstance(value, (int, float, bool)):
-        return str(value)
+        return [str(value)]
     if isinstance(value, list):
-        parts = [clean_text(item) for item in value]
-        return "\n".join(part for part in parts if part)[:_MAX_TEXT_LENGTH]
+        parts: List[str] = []
+        for item in value:
+            parts.extend(_extract_text_parts(item))
+        return parts
     if isinstance(value, Mapping):
         block_type = str(value.get("type", "")).lower()
         if block_type in {
@@ -275,15 +282,53 @@ def clean_text(value: Any) -> str:
             "command_execution",
             "file_search_call",
         }:
-            return ""
+            return []
         for key in ("text", "output_text", "input_text", "message"):
             if key in value:
-                text = clean_text(value[key])
-                if text:
-                    return text
+                parts = _extract_text_parts(value[key])
+                if parts:
+                    return parts
         if "content" in value:
-            return clean_text(value["content"])
-    return ""
+            return _extract_text_parts(value["content"])
+    return []
+
+
+def clean_text(value: Any) -> str:
+    """Extract readable text without flattening tool payloads or state dumps."""
+
+    parts = _extract_text_parts(value)
+    if not parts:
+        return ""
+    joined = "\n".join(parts)
+    bounded, _ = bound_block_text(joined, _MAX_TEXT_LENGTH)
+    return bounded
+
+
+def _extract_user_content(value: Any) -> Tuple[str, Tuple[str, ...], bool, int]:
+    """Strip host-injected sections per content part so real user text survives."""
+
+    parts = _extract_text_parts(value)
+    if not parts:
+        return "", (), False, 0
+    user_parts: List[str] = []
+    injected_parts: List[str] = []
+    stripped_tags: List[str] = []
+    for part in parts:
+        remaining, tags = strip_injected_sections(part)
+        stripped_tags.extend(tags)
+        if not remaining:
+            injected_parts.append(part)
+        elif is_injected_text(remaining):
+            injected_parts.append(remaining)
+        else:
+            user_parts.append(remaining)
+    if user_parts:
+        joined = "\n".join(user_parts)
+        bounded, dropped = bound_block_text(joined, _MAX_TEXT_LENGTH)
+        return bounded, tuple(dict.fromkeys(stripped_tags)), False, dropped
+    joined = "\n".join(injected_parts)
+    bounded, dropped = bound_block_text(joined, _MAX_TEXT_LENGTH)
+    return bounded, tuple(dict.fromkeys(stripped_tags)), True, dropped
 
 
 def _norm_for_dedupe(text: str) -> str:
@@ -291,35 +336,7 @@ def _norm_for_dedupe(text: str) -> str:
 
 
 def parse_timestamp(value: Any) -> Optional[int]:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-        if abs(number) < 10_000_000_000:
-            number *= 1000
-        return int(number)
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    try:
-        if re.fullmatch(r"-?\d+(?:\.\d+)?", text):
-            return parse_timestamp(float(text))
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return int(parsed.timestamp() * 1000)
-    except (TypeError, ValueError, OverflowError):
-        return None
-
-
-def iso_from_ms(value: Optional[int]) -> Optional[str]:
-    if value is None:
-        return None
-    return datetime.fromtimestamp(value / 1000, tz=timezone.utc).isoformat(
-        timespec="milliseconds"
-    ).replace("+00:00", "Z")
+    return parse_timestamp_ms(value)
 
 
 def _first(value: Mapping[str, Any], *keys: str) -> Any:
@@ -510,6 +527,10 @@ def build_session_document(
             candidate = normalize_title(current_payload.get("thread_name"))
             if candidate is not None:
                 generated_title = candidate
+        if str(raw.get("type", "")).lower() == "turn_context":
+            ctx_cwd = _first(current_payload, "cwd", "workspace", "workdir")
+            if ctx_cwd and not metadata["workspace"]:
+                metadata["workspace"] = ctx_cwd
         if str(raw.get("type", "")).lower() == "session_meta":
             thread = thread_from_record(raw, current_payload, fallback_thread)
             metadata["thread_id"] = thread or fallback_thread
@@ -586,91 +607,56 @@ def _is_final(payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
 
 def _classify(
     record: Mapping[str, Any], payload: Mapping[str, Any], profile: SourceProfile
-) -> Tuple[str, Optional[str], str, bool]:
+) -> Tuple[str, Optional[str], str, bool, Tuple[str, ...], bool, int]:
     outer_type = str(record.get("type", "")).lower()
     inner_type = str(payload.get("type", "")).lower()
     ptype = inner_type or outer_type
 
     role = str(payload.get("role", record.get("role", ""))).lower()
     if role in {"developer", "system"}:
-        return "noise", None, "", False
+        return "noise", None, "", False, (), False, 0
     if outer_type in _META_TYPES:
-        return "meta", None, "", False
+        return "meta", None, "", False, (), False, 0
     if ptype == "inter_agent_communication_metadata" and (
         _is_known_inter_agent_metadata(payload) or outer_type == ptype
     ):
-        return "noise", None, "", False
+        return "noise", None, "", False, (), False, 0
     if outer_type in (_KNOWN_NOISE_TYPES | profile.extra_noise_types) or ptype in (
         _KNOWN_NOISE_TYPES | profile.extra_noise_types
     ):
-        return "noise", None, "", False
+        return "noise", None, "", False, (), False, 0
     if ptype in (_TOOL_TYPES | profile.extra_tool_types) or "tool" in ptype or ptype.startswith("command_"):
-        return "tool", None, "", False
+        return "tool", None, "", False, (), False, 0
+
+    def _user_result(raw_val: Any) -> Tuple[str, Optional[str], str, bool, Tuple[str, ...], bool, int]:
+        text, stripped, all_injected, dropped = _extract_user_content(raw_val)
+        return ("user" if text else "other"), "self", text, False, stripped, all_injected, dropped
+
+    def _agent_result(raw_val: Any) -> Tuple[str, Optional[str], str, bool, Tuple[str, ...], bool, int]:
+        parts = _extract_text_parts(raw_val)
+        joined = "\n".join(parts)
+        text, dropped = bound_block_text(joined, _MAX_TEXT_LENGTH) if joined else ("", 0)
+        return ("agent" if text else "other"), "agent", text, _is_final(payload, record), (), False, dropped
+
     if ptype in _USER_TYPES or role in {"user", "human", "self"}:
-        text = clean_text(_first(payload, "message", "text", "content", "prompt") or record.get("message"))
-        return ("user" if text else "other"), "self", text, False
+        return _user_result(_first(payload, "message", "text", "content", "prompt") or record.get("message"))
     if ptype in _AGENT_TYPES or role in {"assistant", "agent", "model"}:
-        text = clean_text(_first(payload, "message", "text", "content", "output") or record.get("message"))
-        return ("agent" if text else "other"), "agent", text, _is_final(payload, record)
+        return _agent_result(_first(payload, "message", "text", "content", "output") or record.get("message"))
     if outer_type == "response_item" and inner_type == "message":
-        text = clean_text(_first(payload, "message", "text", "content", "output"))
+        raw_val = _first(payload, "message", "text", "content", "output")
         if role in {"user", "human"}:
-            return ("user" if text else "other"), "self", text, False
-        return ("agent" if text else "other"), "agent", text, _is_final(payload, record)
+            return _user_result(raw_val)
+        return _agent_result(raw_val)
     if outer_type == "message":
-        text = clean_text(_first(payload, "message", "text", "content") or record.get("message"))
+        raw_val = _first(payload, "message", "text", "content") or record.get("message")
         if role in {"user", "human"}:
-            return ("user" if text else "other"), "self", text, False
-        return ("agent" if text else "other"), "agent", text, _is_final(payload, record)
+            return _user_result(raw_val)
+        return _agent_result(raw_val)
     if outer_type == "event_msg" and ptype in {"agent_message", "assistant_message"}:
-        text = clean_text(_first(payload, "message", "text", "content"))
-        return ("agent" if text else "other"), "agent", text, _is_final(payload, record)
+        return _agent_result(_first(payload, "message", "text", "content"))
     if outer_type == "event_msg" and ptype in {"user_message", "input"}:
-        text = clean_text(_first(payload, "message", "text", "content"))
-        return ("user" if text else "other"), "self", text, False
-    return "other", None, "", False
-
-
-def _extract_structured(value: Any, keys: Sequence[str]) -> List[str]:
-    result: List[str] = []
-    if isinstance(value, Mapping):
-        for key in keys:
-            if key not in value:
-                continue
-            candidate = value[key]
-            # ``patch_apply_end.changes`` maps each changed path to its diff,
-            # so the targets are the mapping's keys rather than a ``path``
-            # field inside it.
-            if (
-                isinstance(candidate, Mapping)
-                and candidate
-                and all(isinstance(item, Mapping) for item in candidate.values())
-            ):
-                for item in candidate:
-                    text = clean_text(item)
-                    if text:
-                        result.append(text)
-                continue
-            values = candidate if isinstance(candidate, (list, tuple, set)) else [candidate]
-            for item in values:
-                if isinstance(item, Mapping):
-                    item = _first(item, "path", "file", "filename", "target", "name")
-                text = clean_text(item)
-                if text:
-                    result.append(text)
-        for key in ("arguments", "input", "data", "result", "details"):
-            nested = value.get(key)
-            if isinstance(nested, str) and nested.lstrip().startswith(("{", "[")):
-                try:
-                    nested = json.loads(nested)
-                except json.JSONDecodeError:
-                    continue
-            if isinstance(nested, Mapping):
-                result.extend(_extract_structured(nested, keys))
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            result.extend(_extract_structured(item, keys))
-    return result
+        return _user_result(_first(payload, "message", "text", "content"))
+    return "other", None, "", False, (), False, 0
 
 
 def _bound(
@@ -907,7 +893,7 @@ def _scan_exec_command_object(
                 literal = literals.get(value_start)
                 if literal is None:
                     return None
-                command = clean_text(literal.value)[:_MAX_COMMAND_LENGTH]
+                command = clean_text(literal.value)
                 return (command, literal.end) if command else None
         literal = literals.get(index)
         if literal is not None:
@@ -965,7 +951,7 @@ def _extract_js_commands(container: _ParameterContainer) -> Tuple[List[str], int
             cursor = position + len(marker)
             continue
         command, end = extracted
-        if len(commands) < 8:
+        if len(commands) < _MAX_SUMMARY_ITEMS:
             commands.append(command)
         else:
             omitted += 1
@@ -984,6 +970,7 @@ def _extract_patch_targets(value: str) -> Tuple[List[str], int]:
         "*** Update File: ",
         "*** Add File: ",
         "*** Delete File: ",
+        "*** Move to: ",
     )
     cursor = 0
     while True:
@@ -998,7 +985,7 @@ def _extract_patch_targets(value: str) -> Tuple[List[str], int]:
                 if line.startswith(prefix):
                     target = line[len(prefix):]
                     if target.strip():
-                        if len(targets) < 8:
+                        if len(targets) < _MAX_SUMMARY_ITEMS:
                             targets.append(target)
                         else:
                             omitted += 1
@@ -1007,11 +994,13 @@ def _extract_patch_targets(value: str) -> Tuple[List[str], int]:
     return targets, omitted
 
 
-def _bounded_extracted(values: Iterable[str]) -> Tuple[List[str], int]:
+def _bounded_extracted(values: Iterable[str], *, truncate: bool = True) -> Tuple[List[str], int]:
     output: List[str] = []
     omitted = 0
     for value in values:
-        text = clean_text(value)[:_MAX_COMMAND_LENGTH]
+        text = clean_text(value)
+        if truncate:
+            text = text[:_MAX_COMMAND_LENGTH]
         if not text:
             continue
         if len(output) < _MAX_SUMMARY_ITEMS:
@@ -1023,8 +1012,8 @@ def _bounded_extracted(values: Iterable[str]) -> Tuple[List[str], int]:
 
 def _structured_command(value: Any) -> str:
     if isinstance(value, (list, tuple)):
-        return clean_text(" ".join(clean_text(item) for item in value))[:_MAX_COMMAND_LENGTH]
-    return clean_text(value)[:_MAX_COMMAND_LENGTH]
+        return clean_text(" ".join(clean_text(item) for item in value))
+    return clean_text(value)
 
 
 def _extract_structured_commands(value: Any) -> List[str]:
@@ -1055,11 +1044,11 @@ def _extract_structured_paths(value: Any) -> Tuple[List[str], List[str], int]:
         "files",
         "paths",
         "targets",
+        "file_path",
         "path",
         "file",
         "filename",
         "target",
-        "name",
         "changes",
     )
     nested_keys = ("arguments", "input", "data", "result", "details")
@@ -1079,7 +1068,7 @@ def _extract_structured_paths(value: Any) -> Tuple[List[str], List[str], int]:
             values = candidate if isinstance(candidate, (list, tuple, set)) else [candidate]
             for item in values:
                 if isinstance(item, Mapping):
-                    item = _first(item, "path", "file", "filename", "target", "name")
+                    item = _first(item, "file_path", "path", "file", "filename", "target", "name")
                 text = clean_text(item)
                 if text:
                     destination.append(text)
@@ -1099,16 +1088,21 @@ def _extract_structured_paths(value: Any) -> Tuple[List[str], List[str], int]:
             changed.extend(nested_changed)
             other.extend(nested_other)
             omitted += nested_omitted
-    bounded_changed, changed_omitted = _bounded_extracted(changed)
-    bounded_other, other_omitted = _bounded_extracted(other)
-    return bounded_changed, bounded_other, omitted + changed_omitted + other_omitted
+    clean_changed = [item for item in changed if not is_noise_target(item)]
+    clean_other = [item for item in other if not is_noise_target(item)]
+    noise_dropped = (len(changed) - len(clean_changed)) + (len(other) - len(clean_other))
+    bounded_changed, changed_omitted = _bounded_extracted(clean_changed)
+    bounded_other, other_omitted = _bounded_extracted(clean_other)
+    return bounded_changed, bounded_other, omitted + noise_dropped + changed_omitted + other_omitted
 
 
 def _extract_commands(container: Optional[_ParameterContainer]) -> Tuple[List[str], int, int]:
     if container is None:
         return [], 0, 0
     if container.kind == "structured":
-        commands, omitted = _bounded_extracted(_extract_structured_commands(container.value))
+        # Preserve untruncated commands here so read-only / verification checks
+        # inspect the full command before display labels are bounded.
+        commands, omitted = _bounded_extracted(_extract_structured_commands(container.value), truncate=False)
         return commands, omitted, 0
     if container.encoding == "js-source":
         return _extract_js_commands(container)
@@ -1124,14 +1118,6 @@ def _extract_paths(container: Optional[_ParameterContainer]) -> Tuple[List[str],
         changed, omitted = _extract_patch_targets(container.text)
         return changed, [], omitted
     return [], [], 0
-
-
-def _evidence_priority(value: Any, *, command: bool = True) -> int:
-    if is_verifying_check(value):
-        return 0
-    if command and is_read_only_check(value):
-        return 2
-    return 1
 
 
 def _error_text(value: Any) -> str:
@@ -1151,12 +1137,14 @@ def _error_text(value: Any) -> str:
 def _tool_summary(records: Sequence[_Record], warnings: List[str]) -> Dict[str, Any]:
     changed: List[str] = []
     other: List[str] = []
-    checks: List[Tuple[str, bool]] = []
+    # Each entry carries (display_check, is_command, full_check_for_classification).
+    checks: List[Tuple[str, bool, str]] = []
     failures: List[str] = []
     successful_commands: List[str] = []
     unverified_commands: List[str] = []
+    unverified_tools: List[str] = []
     omitted = 0
-    tool_records =[record for record in records if record.kind == "tool" and not record.explicit_abort]
+    tool_records = [record for record in records if record.kind == "tool" and not record.explicit_abort]
     typed_actions = any(
         str(record.payload.get("type") or "") in _COMPLETED_ITEM_TYPES.values() for record in tool_records
     )
@@ -1186,9 +1174,10 @@ def _tool_summary(records: Sequence[_Record], warnings: List[str]) -> Dict[str, 
             continue
         commands, command_omitted, malformed = _extract_commands(container)
         patch_targets, other_targets, patch_omitted = _extract_paths(container)
+        is_js_wrapper = container is not None and container.encoding == "js-source"
         # A successful JS orchestration call does not prove that every nested
         # command succeeded, or that a patch literal was actually applied.
-        if state == "passed" and container is not None and container.encoding == "js-source":
+        if state == "passed" and is_js_wrapper:
             state = "unknown"
         other.extend(other_targets)
         omitted += command_omitted + patch_omitted + malformed
@@ -1204,35 +1193,53 @@ def _tool_summary(records: Sequence[_Record], warnings: List[str]) -> Dict[str, 
             (changed if state == "passed" else other).extend(targets)
             other.extend(read_targets)
             omitted += count
-        labels = commands or [clean_text(check_name) or event_type or "tool"]
-        checks.extend((f"{label[:_MAX_COMMAND_LENGTH]}: {state}", bool(commands)) for label in labels)
+        tool_label = clean_text(check_name) or event_type or "tool"
+        if commands:
+            for cmd in commands:
+                display = f"{cmd[:_MAX_COMMAND_LENGTH]}: {state}"
+                checks.append((display, True, f"{cmd}: {state}"))
+        else:
+            display = f"{tool_label[:_MAX_COMMAND_LENGTH]}: {state}"
+            checks.append((display, False, display))
         if commands and malformed:
-            checks.append((f"{clean_text(check_name) or event_type or 'tool'}: {state}", False))
+            fallback_label = f"{tool_label[:_MAX_COMMAND_LENGTH]}: {state}"
+            checks.append((fallback_label, False, fallback_label))
         if state == "passed":
             successful_commands.extend(f"{command}: passed" for command in commands)
-        elif state == "unknown":
-            unverified_commands.extend(f"{command}: unknown" for command in commands)
+            if not commands:
+                unverified_tools.append(tool_label)
+        elif state in {"unknown", "pending"}:
+            unverified_commands.extend(f"{command}: {state}" for command in commands)
+            if patch_targets:
+                unverified_tools.append("apply_patch")
+            if malformed or not commands:
+                unverified_tools.append(tool_label)
         if state in {"failed", "interrupted"}:
+            first_label = (commands[0][:_MAX_COMMAND_LENGTH] if commands else tool_label[:_MAX_COMMAND_LENGTH])
             if matched:
                 detail = next((failure_text(result) for result in matched
                                if paired_status(result, []) in {"failed", "interrupted"}), failure_text(payload))
-                failures.append(f"{labels[0]}: {state}: {detail}")
+                failures.append(f"{first_label}: {state}: {detail}")
             else:
                 description = _error_text(_first(payload, "error", "failure", "reason", "message"))
                 if not description and commands:
-                    description = commands[0]
+                    description = commands[0][:_MAX_COMMAND_LENGTH]
                     code = _first(payload, "exit_code", "exitCode", "returncode")
                     if code is not None:
                         description += f" (exit {code})"
-                failures.append(description or event_type or labels[0])
-    changed_values, changed_omitted = _bound(changed, warnings, "changed_targets")
+                failures.append(description or event_type or first_label)
+
+    # Filter noise targets before applying the per-turn item cap so cache/temp
+    # paths never crowd out real changed files.
+    clean_changed, non_path_changed, dropped_changed = partition_targets(changed)
+    other.extend(non_path_changed)
+    changed_values, changed_omitted = _bound(clean_changed, warnings, "changed_targets")
     other_values, other_omitted = _bound(other, warnings, "other_targets")
-    # ``_bound`` keeps the first N entries, so an ordinary tool call can push a
-    # real test run out of a busy turn.  Verifications are the scarcer and more
-    # load-bearing evidence, so they claim the budget first.
-    checks.sort(key=lambda item: _evidence_priority(item[0], command=item[1]))
+    # Priority uses the untruncated command so long prefixes do not hide a
+    # verification or a mutating suffix.
+    checks.sort(key=lambda item: evidence_priority(item[2], command=item[1]))
     check_values, check_omitted = _bound(
-        (value for value, _command in checks),
+        (value for value, _command, _full in checks),
         warnings,
         "checks",
         _MAX_COMMAND_LENGTH + len(": interrupted"),
@@ -1247,7 +1254,8 @@ def _tool_summary(records: Sequence[_Record], warnings: List[str]) -> Dict[str, 
         "failures": failure_values,
         "successful_commands": list(dict.fromkeys(successful_commands)),
         "unverified_commands": list(dict.fromkeys(unverified_commands)),
-        "omitted_count": omitted + changed_omitted + other_omitted + check_omitted + failure_omitted,
+        "unverified_tools": list(dict.fromkeys(unverified_tools)),
+        "omitted_count": omitted + dropped_changed + changed_omitted + other_omitted + check_omitted + failure_omitted,
     }
 
 
@@ -1263,16 +1271,6 @@ def _source_ref(profile: SourceProfile, record: _Record, thread_id: str, turn_id
     if len(event) > 256:
         event = _sha(event)[:64]
     return f"{profile.name}://{thread_id}/turn/{turn_id}/event/{event}"
-
-
-def normalize_session(
-    document: SessionDocument,
-    window: TimeWindow,
-    profile: SourceProfile,
-    *,
-    includes: Sequence[str] = (),
-) -> NormalizedSessionResult:
-    return normalize_sessions((document,), window, profile, includes=includes)
 
 
 def normalize_sessions(
@@ -1307,11 +1305,20 @@ def normalize_sessions(
             metadata["forked_from_id"] = forked_from.strip()
             metadata["parent_thread_id"] = forked_from.strip()
         current_turn: Optional[str] = None
+        current_workspace: Optional[str] = metadata.get("workspace")
         for line_no, raw in enumerate(document.records, start=1):
             current_payload = _completed_item_payload(payload_of(raw))
             timestamp_ms = parse_timestamp(raw.get("timestamp"))
             current_turn = _turn_from_record(raw, current_payload, current_turn)
-            kind, role, text, final = _classify(raw, current_payload, profile)
+            outer_type = str(raw.get("type") or "").lower()
+            inner_type = str(current_payload.get("type") or "").lower()
+            if outer_type == "turn_context" or inner_type == "turn_context":
+                ctx_cwd = _first(current_payload, "cwd", "workspace", "workdir")
+                if ctx_cwd:
+                    current_workspace = str(ctx_cwd)
+            kind, role, text, final, injected_sections, all_injected, truncated_chars = _classify(
+                raw, current_payload, profile
+            )
             explicit_abort, abort_reason = _explicit_abort(current_payload, raw)
             event_id = _event_id(raw, current_payload)
             record_hash = _sha({key: value for key, value in raw.items() if key != "_evidence_record"})
@@ -1339,6 +1346,11 @@ def normalize_sessions(
                     malformed=document.malformed,
                     explicit_abort=explicit_abort,
                     abort_reason=abort_reason,
+                    injected_sections=injected_sections,
+                    text_truncated_chars=truncated_chars,
+                    all_injected=all_injected,
+                    task_complete=(outer_type == "task_complete" or inner_type == "task_complete"),
+                    turn_workspace=current_workspace,
                 )
             )
 
@@ -1409,8 +1421,9 @@ def normalize_sessions(
     slices: List[Dict[str, Any]] = []
     omission_records: List[Dict[str, Any]] = []
     context_only_turns_excluded = 0
+    approval_verdicts_excluded = 0
     pending_abort_without_work: Dict[int, Dict[str, Any]] = {}
-    child_slice_info: List[Tuple[Dict[str, Any], _Record, List[_Record]]] = []
+    child_slices: List[Dict[str, Any]] = []
     for (thread_id, turn_id), records in groups.items():
         metadata = records[0].metadata
         if not _matches_include(profile, thread_id, str(metadata.get("session_id", thread_id)), includes):
@@ -1475,32 +1488,42 @@ def normalize_sessions(
 
         blocks: List[Dict[str, Any]] = []
         block_keys: set[Tuple[str, str]] = set()
+        truncated_block_chars = 0
         for record in records:
             if record.kind != "user" or not record.text:
                 continue
+            for section in record.injected_sections:
+                turn_omissions.append(f"injected_section:{section}")
+            truncated_block_chars += record.text_truncated_chars
             key = (record.role or "self", _norm_for_dedupe(record.text))
             if key in block_keys:
                 continue
             block_keys.add(key)
+            origin = "system_injected" if record.all_injected else classify_origin("self", record.text)
             blocks.append(
                 {
                     "kind": "message",
                     "author_role": "self",
-                    "origin": classify_origin("self", record.text),
+                    "origin": origin,
                     "at": iso_from_ms(record.timestamp_ms),
                     "text": record.text,
-                    "context": not (
-                        record.timestamp_ms is not None and from_ms <= record.timestamp_ms < to_ms
-                    ),
+                    # Immutable slices never encode window-relative context, so
+                    # midnight-crossing turns keep one stable revision and stay
+                    # readable in both days' windows.
+                    "context": False,
                     "source_refs": [_source_ref(profile, record, thread_id, turn_id)],
                 }
             )
 
         agent_records = [record for record in records if record.kind == "agent" and record.text]
         final_records = [record for record in agent_records if record.final]
+        has_task_complete = any(record.task_complete for record in records)
+        confirmed_final = bool(final_records) or (bool(agent_records) and has_task_complete)
         selected = (final_records or agent_records)[-1:] if (final_records or agent_records) else []
+        abort_records = [record for record in records if record.explicit_abort]
         if selected:
             record = selected[0]
+            truncated_block_chars += record.text_truncated_chars
             key = ("agent", _norm_for_dedupe(record.text))
             if key not in block_keys:
                 blocks.append(
@@ -1510,18 +1533,22 @@ def normalize_sessions(
                         "origin": "agent",
                         "at": iso_from_ms(record.timestamp_ms),
                         "text": record.text,
-                        "context": not (
-                            record.timestamp_ms is not None and from_ms <= record.timestamp_ms < to_ms
-                        ),
+                        "context": False,
                         "source_refs": [_source_ref(profile, record, thread_id, turn_id)],
                     }
                 )
-        else:
+        elif not abort_records:
             warnings.append("incomplete:missing_final_message")
             quality_flags.append("no_readable_outcome")
-        if not final_records and agent_records:
+        if not confirmed_final and agent_records and not abort_records:
             warnings.append("incomplete:final_message_unconfirmed")
             quality_flags.append("unconfirmed_outcome")
+        if truncated_block_chars:
+            warnings.append(f"block_text_omitted:{truncated_block_chars}")
+        if len(blocks) > MAX_BLOCKS:
+            dropped_blocks = len(blocks) - MAX_BLOCKS
+            blocks = [*blocks[: MAX_BLOCKS - 1], blocks[-1]]
+            warnings.append(f"blocks_omitted:{dropped_blocks}")
 
         omitted_types = sorted(
             {
@@ -1595,6 +1622,22 @@ def normalize_sessions(
             if not own_records:
                 continue
 
+        # Pure approval-reviewer "allow" turns (injected prompt + allow verdict,
+        # zero execution evidence) carry no work fact and would bloat slices/FTS.
+        has_user_prose = any(block.get("origin") == "user" for block in blocks)
+        has_any_tool_evidence = any(
+            execution_evidence.get(key)
+            for key in ("changed_targets", "other_targets", "tool_calls", "verifications", "failures")
+        )
+        if (
+            not has_user_prose
+            and not has_any_tool_evidence
+            and selected
+            and is_allow_approval_verdict(selected[0].text)
+        ):
+            approval_verdicts_excluded += 1
+            continue
+
         completeness = classify_warnings(warnings, source_corrupt=source_corrupt)
         # ``session_id`` identifies a fork family in Responses-family logs;
         # multiple child threads can legitimately reuse the same native turn
@@ -1603,9 +1646,12 @@ def normalize_sessions(
         # (thread_id) for child conversation/stable identity.
         root_session_id = str(metadata.get("session_id") or thread_id)
         conversation_id = thread_id if is_child else root_session_id
+        turn_workspace = next(
+            (record.turn_workspace for record in reversed(records) if record.turn_workspace),
+            metadata.get("workspace"),
+        )
         item_source_meta = {
             "thread_id": thread_id,
-            "thread": thread_id,
             "session_id": root_session_id,
             "agent_path": metadata.get("agent_path"),
             "parent_thread_id": parent_thread_id,
@@ -1634,13 +1680,13 @@ def normalize_sessions(
             "native_unit": {"kind": "turn", "id": turn_id},
             "started_at": iso_from_ms(started_ms),
             "ended_at": iso_from_ms(ended_ms),
-            "workspace": metadata.get("workspace"),
+            "workspace": turn_workspace,
             "blocks": blocks,
             "execution_evidence": execution_evidence,
             "delegations": [],
             "content_completeness": completeness["content_completeness"],
-            "turn_completion": "completed" if final_records else (
-                "interrupted_with_result" if any(record.explicit_abort for record in records) else "incomplete"
+            "turn_completion": "completed" if confirmed_final else (
+                "interrupted_with_result" if abort_records else "incomplete"
             ),
             "provenance_trimmed": completeness["provenance_trimmed"],
             "quality_flags": list(dict.fromkeys(quality_flags)),
@@ -1650,14 +1696,14 @@ def normalize_sessions(
             "source_meta": item_source_meta,
             "adapter": {"name": profile.name, "version": profile.adapter_version},
         }
-        abort_records = [record for record in records if record.explicit_abort]
-        if abort_records and not final_records:
+        if abort_records and not confirmed_final:
             # Delegation outcomes are attached below; retain a candidate until
             # that pass so a completed child can count as substantive work.
             if not has_substantive_result(
                 execution_evidence,
                 successful_commands=tool_observations.get("successful_commands", []),
                 unverified_commands=tool_observations.get("unverified_commands", []),
+                unverified_tools=tool_observations.get("unverified_tools", []),
             ):
                 pending_abort_without_work[id(item)] = {
                     "source": profile.name,
@@ -1670,7 +1716,7 @@ def normalize_sessions(
                 }
         slices.append(item)
         if is_child and not is_fork:
-            child_slice_info.append((item, records[0], records))
+            child_slices.append(item)
 
     by_thread_turn = {
         (str(item["source_meta"]["thread_id"]), str(item["native_unit"]["id"])): item
@@ -1679,19 +1725,35 @@ def normalize_sessions(
     delegation_candidates: Dict[
         int, List[Tuple[Tuple[int, int, str, str], Dict[str, Any], Dict[str, Any]]]
     ] = {}
-    for child, first_record, _records in child_slice_info:
+    for child in child_slices:
         parent_thread = child["source_meta"].get("parent_thread_id")
         parent_turn = child["source_meta"].get("parent_turn_id")
         if not parent_thread:
             continue
         parent = by_thread_turn.get((str(parent_thread), str(parent_turn))) if parent_turn else None
         if parent is None:
-            candidates = [
-                item
-                for item in slices
-                if str(item["source_meta"]["thread_id"]) == str(parent_thread)
-            ]
-            parent = candidates[-1] if candidates else None
+            candidates = sorted(
+                (
+                    item
+                    for item in slices
+                    if str(item["source_meta"]["thread_id"]) == str(parent_thread)
+                ),
+                key=lambda item: (item.get("started_at") or "", item.get("slice_id") or ""),
+            )
+            if candidates:
+                child_start = child.get("started_at") or ""
+                overlapping = [
+                    item
+                    for item in candidates
+                    if (item.get("started_at") or "") <= child_start <= (item.get("ended_at") or "")
+                ]
+                if overlapping:
+                    parent = overlapping[-1]
+                else:
+                    preceding = [
+                        item for item in candidates if (item.get("started_at") or "") <= child_start
+                    ]
+                    parent = preceding[-1] if preceding else candidates[0]
         if parent is None:
             continue
         outcomes = [
@@ -1836,6 +1898,7 @@ def normalize_sessions(
             "records_deduplicated": len(parsed) - len(deduped),
             "known_noise_records": sum(1 for record in deduped if record.kind == "noise"),
             "context_only_turns_excluded": context_only_turns_excluded,
+            "approval_verdicts_excluded": approval_verdicts_excluded,
             "omissions": len(finalized_omissions),
         },
     )
@@ -1845,10 +1908,10 @@ __all__ = [
     "NormalizedSessionResult",
     "SessionDocument",
     "SourceProfile",
+    "bound_block_text",
     "build_session_document",
     "clean_text",
     "iso_from_ms",
-    "normalize_session",
     "normalize_sessions",
     "parse_timestamp",
     "payload_of",

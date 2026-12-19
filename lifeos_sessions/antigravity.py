@@ -13,18 +13,16 @@ protobuf state, and never writes to the AntiGravity directory.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import unquote, urlparse
 
-from .core import AdapterResult, SourceScanRequest, adapter_cache_generation
-from .evidence import record_locator
+from .core import AdapterResult, adapter_cache_generation
 from .responses import (
     SourceProfile,
     build_session_document,
@@ -33,23 +31,31 @@ from .responses import (
     normalize_sessions,
     parse_timestamp,
 )
+from .scan_io import (
+    can_skip_unchanged_file,
+    checkpoint_payload,
+    read_jsonl_records,
+    relative_locator,
+    sha256_canonical,
+    stat_fields,
+    try_reuse_checkpoint,
+    validate_scan_window,
+)
+from .semantics import classify_warnings, strip_injected_sections
 
 
 ADAPTER_NAME = "antigravity"
-ADAPTER_VERSION = "1"
+ADAPTER_VERSION = "2"
 SOURCE_FORMAT = "antigravity-cli-transcript-jsonl"
 
 _NON_DEGRADING_WARNINGS = ("index_unavailable:", "index_entry_missing:")
 _NOISE_TYPES = frozenset({"system_message"})
 _TOOL_TYPES = frozenset({"ag_tool_call", "ag_tool_result"})
 
-_USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
-_STRIP_WRAPPER_TAGS_RE = re.compile(
-    r"<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)>.*?</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)>",
-    re.DOTALL,
-)
 _COMMAND_EXIT_RE = re.compile(r"(?m)^Command exited with code (-?\d+)\.\s*$")
-_WRITE_TOOLS = frozenset({"write_file", "edit_file"})
+_COMMAND_OUTPUT_MARKER_RE = re.compile(r"(?m)^Command output:\s*$")
+_WRITE_TOOLS = frozenset({"write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"})
+_TERMINAL_DONE_STATUSES = frozenset({"DONE", "COMPLETED", "COMPLETE", ""})
 _TERMINAL_ABORT_STATUSES = frozenset({"CANCELLED", "CANCELED", "ABORTED"})
 
 
@@ -70,7 +76,7 @@ class _IndexEntry:
             "parent_conversation_id": self.parent_conversation_id,
             "last_modified_ms": self.last_modified_ms,
         }
-        return _sha(payload)
+        return sha256_canonical(payload)
 
 
 @dataclass
@@ -90,6 +96,7 @@ class _FileRead:
     used_compact_fallback: bool
     projection_warnings: List[str]
     turn_warnings: Dict[str, List[str]]
+    turn_quality_flags: Dict[str, List[str]] = field(default_factory=dict)
 
 
 def default_antigravity_roots(home: Optional[Path] = None) -> List[Path]:
@@ -104,25 +111,6 @@ def default_antigravity_roots(home: Optional[Path] = None) -> List[Path]:
             if path.is_dir()
         )
     return roots
-
-
-def _canonical_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-def _sha(value: Any) -> str:
-    payload = value if isinstance(value, bytes) else _canonical_json(value).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
-
-
-def _relative_locator(root: Path, path: Path) -> str:
-    try:
-        return path.relative_to(root).as_posix()
-    except ValueError:
-        try:
-            return path.resolve().relative_to(root.resolve()).as_posix()
-        except (OSError, ValueError):
-            return path.name
 
 
 def _is_within(root: Path, path: Path) -> bool:
@@ -155,14 +143,23 @@ def _decode_workspace_uris(raw: Any) -> Optional[str]:
     return None
 
 
-def _extract_user_text(content: Any) -> str:
+def _extract_user_text(content: Any) -> Tuple[str, List[str]]:
+    """Extract real user text, stripping outermost ``<USER_REQUEST>`` and wrapper tags."""
+
     if not isinstance(content, str):
-        return clean_text(content)
-    match = _USER_REQUEST_RE.search(content)
-    if match:
-        return clean_text(match.group(1))
-    stripped = _STRIP_WRAPPER_TAGS_RE.sub("", content)
-    return clean_text(stripped)
+        text = clean_text(content)
+        return strip_injected_sections(text)
+    stripped, outer_tags = strip_injected_sections(content)
+    open_tag = "<USER_REQUEST>"
+    close_tag = "</USER_REQUEST>"
+    start = stripped.find(open_tag)
+    end = stripped.rfind(close_tag)
+    if start >= 0 and end > start:
+        inner = stripped[start + len(open_tag):end]
+    else:
+        inner = stripped
+    cleaned, inner_tags = strip_injected_sections(inner)
+    return clean_text(cleaned), list(dict.fromkeys([*outer_tags, *inner_tags]))
 
 
 def _compact_tool_input(tool_name: str, args: Mapping[str, Any]) -> Dict[str, Any]:
@@ -170,7 +167,7 @@ def _compact_tool_input(tool_name: str, args: Mapping[str, Any]) -> Dict[str, An
         cmd = clean_text(args.get("CommandLine") or args.get("command") or args.get("cmd"))
         return {"command": cmd} if cmd else {}
     if tool_name in _WRITE_TOOLS or tool_name == "read_file":
-        path = clean_text(args.get("Path") or args.get("path") or args.get("file"))
+        path = clean_text(args.get("Path") or args.get("TargetFile") or args.get("path") or args.get("file"))
         return {"path": path} if path else {}
     if tool_name == "invoke_subagent":
         summary: Dict[str, Any] = {}
@@ -182,6 +179,7 @@ def _compact_tool_input(tool_name: str, args: Mapping[str, Any]) -> Dict[str, An
     compact: Dict[str, Any] = {}
     for src_key, dst_key in (
         ("Path", "path"),
+        ("TargetFile", "path"),
         ("path", "path"),
         ("CommandLine", "command"),
         ("command", "command"),
@@ -199,20 +197,48 @@ def _compact_tool_input(tool_name: str, args: Mapping[str, Any]) -> Dict[str, An
 def _changed_targets(tool_name: str, args: Mapping[str, Any]) -> List[str]:
     if tool_name not in _WRITE_TOOLS:
         return []
-    path = clean_text(args.get("Path") or args.get("path"))
+    path = clean_text(args.get("Path") or args.get("TargetFile") or args.get("path"))
     return [path] if path else []
 
 
 def _parse_exit_code(content: Any) -> Optional[int]:
+    """Read the header exit code line before ``Command output:`` so stdout cannot spoof it."""
+
     if not isinstance(content, str) or not content:
         return None
-    matches = list(_COMMAND_EXIT_RE.finditer(content))
-    if not matches:
+    marker = _COMMAND_OUTPUT_MARKER_RE.search(content)
+    header = content[:marker.start()] if marker else content
+    match = _COMMAND_EXIT_RE.search(header)
+    if not match:
         return None
     try:
-        return int(matches[-1].group(1))
+        return int(match.group(1))
     except (TypeError, ValueError):
         return None
+
+
+def _match_pending_call(
+    pending_calls: List[Tuple[str, str, Optional[str]]],
+    record: Mapping[str, Any],
+) -> Tuple[Optional[str], str]:
+    """Match a GENERIC step by explicit call id / tool name before falling back to FIFO."""
+
+    if not pending_calls:
+        return None, "tool"
+    raw_id = clean_text(record.get("tool_call_id") or record.get("call_id") or record.get("callId"))
+    if raw_id:
+        for index, (cid, tname, native_id) in enumerate(pending_calls):
+            if native_id == raw_id or cid == raw_id:
+                pending_calls.pop(index)
+                return cid, tname
+    raw_name = clean_text(record.get("tool_name") or record.get("name"))
+    if raw_name:
+        for index, (cid, tname, _native_id) in enumerate(pending_calls):
+            if tname == raw_name:
+                pending_calls.pop(index)
+                return cid, tname
+    cid, tname, _native_id = pending_calls.pop(0)
+    return cid, tname
 
 
 def _project_records(
@@ -222,9 +248,10 @@ def _project_records(
     *,
     entry: Optional[_IndexEntry],
     used_compact_fallback: bool,
-) -> Tuple[List[Mapping[str, Any]], List[str], Dict[str, List[str]]]:
+) -> Tuple[List[Mapping[str, Any]], List[str], Dict[str, List[str]], Dict[str, List[str]]]:
     warnings: List[str] = []
     turn_warnings: Dict[str, List[str]] = {}
+    turn_quality_flags: Dict[str, List[str]] = {}
     first_ts = next(
         (parse_timestamp(record.get("created_at")) for record in records if parse_timestamp(record.get("created_at")) is not None),
         None,
@@ -245,7 +272,13 @@ def _project_records(
         warnings.append(f"antigravity_compact_transcript:{locator}")
 
     current_turn: Optional[str] = None
-    pending_calls: List[Tuple[str, str]] = []
+    pending_calls: List[Tuple[str, str, Optional[str]]] = []
+    # Track the last spoken assistant record per turn so a turn that ends
+    # cleanly after a final tool call (e.g. ``update_steps`` / ``notify_user``)
+    # still promotes its last spoken message when no abort/error occurred.
+    last_spoken_by_turn: Dict[str, Dict[str, Any]] = {}
+    turn_has_final: set[str] = set()
+    turn_aborted_or_errored: set[str] = set()
 
     for line_no, record in enumerate(records, start=1):
         step_index = record.get("step_index")
@@ -267,7 +300,8 @@ def _project_records(
             pending_calls.clear()
             if isinstance(record.get("media"), Sequence) and not isinstance(record.get("media"), (str, bytes, bytearray)) and record["media"]:
                 turn_warnings.setdefault(current_turn, []).append("antigravity_media_unparsed")
-            user_text = _extract_user_text(record.get("content"))
+                turn_quality_flags.setdefault(current_turn, []).append("has_unparsed_media")
+            user_text, _tags = _extract_user_text(record.get("content"))
             projected.append(
                 {
                     "timestamp": timestamp,
@@ -290,10 +324,11 @@ def _project_records(
             raw_calls = record.get("tool_calls")
             tool_calls = [item for item in raw_calls if isinstance(item, Mapping)] if isinstance(raw_calls, list) else []
             for idx, tc in enumerate(tool_calls):
-                cid = f"{step_id}:tc:{idx}"
+                native_id = clean_text(tc.get("id") or tc.get("call_id")) or None
+                cid = native_id or f"{step_id}:tc:{idx}"
                 tname = clean_text(tc.get("name")) or "tool"
                 targs = tc.get("args") if isinstance(tc.get("args"), Mapping) else {}
-                pending_calls.append((cid, tname))
+                pending_calls.append((cid, tname, native_id))
                 call_record: Dict[str, Any] = {
                     "timestamp": timestamp,
                     "type": "message",
@@ -313,7 +348,7 @@ def _project_records(
 
             content_text = clean_text(record.get("content"))
             if content_text:
-                is_final = (not tool_calls) and (step_status == "DONE")
+                is_final = (not tool_calls) and (step_status in _TERMINAL_DONE_STATUSES)
                 msg_payload: Dict[str, Any] = {
                     **base_payload,
                     "role": "assistant",
@@ -321,6 +356,10 @@ def _project_records(
                 }
                 if is_final:
                     msg_payload["phase"] = "final"
+                    if current_turn:
+                        turn_has_final.add(current_turn)
+                elif current_turn and step_status in _TERMINAL_DONE_STATUSES:
+                    last_spoken_by_turn[current_turn] = msg_payload
                 projected.append(
                     {
                         "timestamp": timestamp,
@@ -331,6 +370,8 @@ def _project_records(
                 )
 
             if step_status in _TERMINAL_ABORT_STATUSES:
+                if current_turn:
+                    turn_aborted_or_errored.add(current_turn)
                 projected.append(
                     {
                         "timestamp": timestamp,
@@ -344,6 +385,8 @@ def _project_records(
                     }
                 )
             elif step_status == "ERROR" or record.get("error"):
+                if current_turn:
+                    turn_aborted_or_errored.add(current_turn)
                 projected.append(
                     {
                         "timestamp": timestamp,
@@ -359,10 +402,7 @@ def _project_records(
             continue
 
         if step_type == "GENERIC":
-            if pending_calls:
-                cid, tname = pending_calls.pop(0)
-            else:
-                cid, tname = None, "tool"
+            cid, tname = _match_pending_call(pending_calls, record)
             exit_code = _parse_exit_code(record.get("content")) if tname in {"run_command", "tool"} else None
             err_text = clean_text(record.get("error"))
             if step_status in _TERMINAL_ABORT_STATUSES:
@@ -371,7 +411,7 @@ def _project_records(
                 tool_status = "error"
             elif step_status == "RUNNING":
                 tool_status = "running"
-            elif step_status == "DONE":
+            elif step_status in _TERMINAL_DONE_STATUSES:
                 tool_status = "complete"
             else:
                 tool_status = "unknown"
@@ -424,7 +464,14 @@ def _project_records(
             }
         )
 
-    return projected, warnings, turn_warnings
+    # If a completed turn ended with a spoken response alongside a finished
+    # tool call (no pending calls left, no abort/error), confirm it as final.
+    for turn_id, msg_payload in last_spoken_by_turn.items():
+        if turn_id not in turn_has_final and turn_id not in turn_aborted_or_errored:
+            if turn_id != current_turn or not pending_calls:
+                msg_payload["phase"] = "final"
+
+    return projected, warnings, turn_warnings, turn_quality_flags
 
 
 def _read_jsonl(
@@ -436,53 +483,22 @@ def _read_jsonl(
     entry: Optional[_IndexEntry],
     used_compact_fallback: bool,
 ) -> _FileRead:
-    records: List[Mapping[str, Any]] = []
-    last_hash: Optional[str] = None
-    min_timestamp_ms: Optional[int] = None
-    max_timestamp_ms: Optional[int] = None
-    incomplete_tail = False
-    malformed = False
-    locator = _relative_locator(root, path)
-
-    with path.open("rb") as handle:
-        position = 0
-        while True:
-            raw_line = handle.readline()
-            if not raw_line:
-                break
-            start = position
-            position += len(raw_line)
-            stripped = raw_line.strip()
-            if not stripped:
-                continue
-            try:
-                decoded = json.loads(stripped.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                if handle.peek(1) == b"":
-                    incomplete_tail = True
-                else:
-                    malformed = True
-                continue
-            if not isinstance(decoded, Mapping):
-                malformed = True
-                continue
-            records.append({**decoded, "_evidence_record": record_locator(locator, raw_line, start)})
-            last_hash = _sha(decoded)
-            timestamp_ms = parse_timestamp(decoded.get("created_at"))
-            if timestamp_ms is not None:
-                min_timestamp_ms = min(min_timestamp_ms or timestamp_ms, timestamp_ms)
-                max_timestamp_ms = max(max_timestamp_ms or timestamp_ms, timestamp_ms)
-
-    projected, projection_warnings, turn_warnings = _project_records(
-        records,
+    locator = relative_locator(root, path)
+    scanned = read_jsonl_records(
+        path,
+        locator,
+        timestamp_fn=lambda item: parse_timestamp(item.get("created_at")),
+    )
+    projected, projection_warnings, turn_warnings, turn_quality_flags = _project_records(
+        scanned.records,
         conversation_id,
         locator,
         entry=entry,
         used_compact_fallback=used_compact_fallback,
     )
-    if incomplete_tail:
+    if scanned.incomplete_tail:
         projection_warnings.append(f"incomplete_tail:{locator}")
-    if malformed:
+    if scanned.malformed:
         projection_warnings.append(f"malformed_record:{locator}")
     return _FileRead(
         path=path,
@@ -490,55 +506,17 @@ def _read_jsonl(
         checkpoint_key=checkpoint_key,
         conversation_id=conversation_id,
         entry=entry,
-        records=records,
+        records=scanned.records,
         projected=projected,
-        last_hash=last_hash,
-        min_timestamp_ms=min_timestamp_ms,
-        max_timestamp_ms=max_timestamp_ms,
-        incomplete_tail=incomplete_tail,
-        malformed=malformed,
+        last_hash=scanned.last_hash,
+        min_timestamp_ms=scanned.min_timestamp_ms,
+        max_timestamp_ms=scanned.max_timestamp_ms,
+        incomplete_tail=scanned.incomplete_tail,
+        malformed=scanned.malformed,
         used_compact_fallback=used_compact_fallback,
         projection_warnings=projection_warnings,
         turn_warnings=turn_warnings,
-    )
-
-
-def _stat_matches(path: Path, entry: Mapping[str, Any]) -> bool:
-    try:
-        current = path.stat()
-        return bool(
-            int(entry.get("size")) == current.st_size
-            and int(entry.get("mtime_ns")) == current.st_mtime_ns
-            and int(entry.get("ctime_ns")) == current.st_ctime_ns
-            and (entry.get("inode") is None or int(entry.get("inode")) == current.st_ino)
-        )
-    except (OSError, TypeError, ValueError):
-        return False
-
-
-def _can_skip_unchanged_file(
-    path: Path,
-    entry: Mapping[str, Any],
-    from_ms: int,
-    to_ms: int,
-    index_fingerprint: Optional[str],
-) -> bool:
-    if entry.get("incomplete_tail") or entry.get("malformed"):
-        return False
-    if entry.get("index_fingerprint") != index_fingerprint:
-        return False
-    if not _stat_matches(path, entry):
-        return False
-    max_event_ms = entry.get("last_event_ms")
-    min_event_ms = entry.get("first_event_ms")
-    try:
-        max_ms = int(max_event_ms) if max_event_ms is not None else None
-        min_ms = int(min_event_ms) if min_event_ms is not None else None
-    except (TypeError, ValueError):
-        return False
-    return bool(
-        (max_ms is not None and max_ms < from_ms)
-        or (min_ms is not None and min_ms >= to_ms)
+        turn_quality_flags=turn_quality_flags,
     )
 
 
@@ -569,8 +547,6 @@ class AntigravityAdapter:
         else:
             self.roots = default_antigravity_roots()
         self.root = self.roots[0]
-        self.brain_root = self.root / "brain"
-        self.index_path = self.root / "conversation_summaries.db"
 
     def _query_index(self, uri: str) -> Tuple[Dict[str, _IndexEntry], List[str]]:
         entries: Dict[str, _IndexEntry] = {}
@@ -634,9 +610,6 @@ class AntigravityAdapter:
         except (OSError, sqlite3.DatabaseError) as exc:
             return {}, [f"index_unavailable:{type(exc).__name__}"]
 
-    def _load_index(self) -> Tuple[Dict[str, _IndexEntry], List[str]]:
-        return self._load_index_from_root(self.root)
-
     def _discover_from_root(self, root: Path) -> Tuple[List[Tuple[str, Path, bool]], List[str]]:
         brain_root = root / "brain"
         if not brain_root.is_dir():
@@ -658,21 +631,14 @@ class AntigravityAdapter:
             except OSError:
                 resolved = target.absolute()
             if not _is_within(root, resolved):
-                warnings.append(f"source_path_outside_root:{_relative_locator(root, target)}")
+                warnings.append(f"source_path_outside_root:{relative_locator(root, target)}")
                 continue
             discovered.append((conv_dir.name, resolved, used_compact))
         return discovered, warnings
 
-    def _discover(self) -> Tuple[List[Tuple[str, Path, bool]], List[str]]:
-        return self._discover_from_root(self.root)
-
     def _checkpoint_entry(self, read: _FileRead, index_fingerprint: Optional[str]) -> Dict[str, Any]:
-        stat = read.path.stat()
         return {
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-            "ctime_ns": stat.st_ctime_ns,
-            "inode": stat.st_ino,
+            **stat_fields(read.path),
             "last_hash": read.last_hash,
             "first_event_ms": read.min_timestamp_ms,
             "last_event_ms": read.max_timestamp_ms,
@@ -682,24 +648,12 @@ class AntigravityAdapter:
         }
 
     def scan(self, request: Any) -> AdapterResult:
-        window = getattr(request, "window", None)
-        from_ms = getattr(window, "from_ms", None)
-        to_ms = getattr(window, "to_ms", None)
-        if from_ms is None or to_ms is None:
-            return AdapterResult(
-                source=self.name,
-                status="failed",
-                error={"code": "invalid_window", "message": "AntiGravity scan requires a UTC TimeWindow"},
-                stats={"files_examined": 0, "records_examined": 0, "slices": 0},
-            )
-        from_ms, to_ms = int(from_ms), int(to_ms)
-        if from_ms >= to_ms:
-            return AdapterResult(
-                source=self.name,
-                status="failed",
-                error={"code": "invalid_window", "message": "from_ms must be less than to_ms"},
-                stats={"files_examined": 0, "records_examined": 0, "slices": 0},
-            )
+        bounds, invalid = validate_scan_window(
+            request, self.name, message="AntiGravity scan requires a UTC TimeWindow"
+        )
+        if invalid is not None or bounds is None:
+            return invalid  # type: ignore[return-value]
+        from_ms, to_ms = bounds
         previous_checkpoint = getattr(request, "checkpoint", None)
         previous_checkpoint = previous_checkpoint if isinstance(previous_checkpoint, Mapping) else {}
         if len(self.roots) == 1:
@@ -734,9 +688,6 @@ class AntigravityAdapter:
                 discovered_items.append((root, cid, path, used_compact, root_index.get(cid), has_index))
 
         includes = [str(value) for value in getattr(request, "includes", ())]
-        previous_files = previous_checkpoint.get("files", {})
-        if not isinstance(previous_files, Mapping) or previous_checkpoint.get("cache_generation") != self.cache_generation:
-            previous_files = {}
         expected_scope = {
             "from_ms": from_ms,
             "to_ms": to_ms,
@@ -744,78 +695,49 @@ class AntigravityAdapter:
             "source_format": self.source_format,
         }
         locators: Dict[str, Tuple[Path, str, Path, bool, Optional[_IndexEntry], bool]] = {}
+        file_map: Dict[str, Path] = {}
+        fingerprints: Dict[str, Optional[str]] = {}
         for root, cid, path, used_compact, entry, has_index in discovered_items:
-            rel = _relative_locator(root, path)
+            rel = relative_locator(root, path)
             ckey = f"{root.resolve()}|{rel}" if multi_root else rel
             locators[ckey] = (root, cid, path, used_compact, entry, has_index)
+            file_map[ckey] = path
+            fingerprints[ckey] = entry.fingerprint if entry else None
 
-        cached_result = previous_checkpoint.get("result")
-        if (
-            previous_checkpoint.get("version") == 1
-            and previous_checkpoint.get("source") == self.name
-            and previous_checkpoint.get("adapter_version") == self.adapter_version
-            and previous_checkpoint.get("cache_generation") == self.cache_generation
-            and previous_checkpoint.get("cacheable") is True
-            and previous_checkpoint.get("scope") == expected_scope
-            and isinstance(cached_result, Mapping)
-            and set(previous_files) == set(locators)
-            and all(
-                isinstance(previous_files.get(ckey), Mapping)
-                and _stat_matches(path, previous_files[ckey])
-                and previous_files[ckey].get("index_fingerprint")
-                == (entry.fingerprint if entry else None)
-                for ckey, (_root, _cid, path, _used_compact, entry, _has_index) in locators.items()
-            )
-        ):
-            slice_ids = cached_result.get("slice_ids")
-            omission_ids = cached_result.get("omission_ids", [])
-            cached_warnings = cached_result.get("warnings", [])
-            cached_status = cached_result.get("status")
-            if (
-                cached_status in {"complete", "partial"}
-                and isinstance(slice_ids, list)
-                and all(isinstance(value, str) and value.startswith("SLC-") for value in slice_ids)
-                and isinstance(omission_ids, list)
-                and all(isinstance(value, str) and value.startswith("OMN-") for value in omission_ids)
-                and isinstance(cached_warnings, list)
-            ):
-                return AdapterResult(
-                    source=self.name,
-                    status=str(cached_status),
-                    reused_slice_ids=tuple(slice_ids),
-                    reused_omission_ids=tuple(omission_ids),
-                    checkpoint=previous_checkpoint,
-                    warnings=tuple(cached_warnings),
-                    stats={
-                        "files_examined": len(discovered_items),
-                        "files_read": 0,
-                        "files_skipped": len(discovered_items),
-                        "records_examined": 0,
-                        "slices": len(slice_ids),
-                        "reused_from_checkpoint": len(slice_ids),
-                    },
-                )
+        reused = try_reuse_checkpoint(
+            previous_checkpoint=previous_checkpoint,
+            source=self.name,
+            adapter_version=self.adapter_version,
+            cache_generation=self.cache_generation,
+            expected_scope=expected_scope,
+            file_paths=file_map,
+            extra_match=lambda ckey, cp_entry: cp_entry.get("index_fingerprint") == fingerprints.get(ckey),
+        )
+        if reused is not None:
+            return reused
 
-        checkpoint: Dict[str, Any] = {
-            "files": {},
-            "source": self.name,
-            "version": 1,
-            "adapter_version": self.adapter_version,
-            "cache_generation": self.cache_generation,
-        }
+        previous_files = previous_checkpoint.get("files", {})
+        if not isinstance(previous_files, Mapping) or previous_checkpoint.get("cache_generation") != self.cache_generation:
+            previous_files = {}
+
+        checkpoint_files: Dict[str, Dict[str, Any]] = {}
         reads: List[_FileRead] = []
         warnings: List[str] = [*index_warnings, *discovery_warnings]
         skipped_files = 0
         for ckey, (root, cid, path, used_compact, entry, has_index) in locators.items():
-            locator = _relative_locator(root, path)
+            locator = relative_locator(root, path)
             if entry is None and has_index:
                 warnings.append(f"index_entry_missing:{cid}")
-            index_fingerprint = entry.fingerprint if entry else None
+            index_fingerprint = fingerprints[ckey]
             previous = previous_files.get(ckey)
-            if isinstance(previous, Mapping) and _can_skip_unchanged_file(
-                path, previous, from_ms, to_ms, index_fingerprint
+            if isinstance(previous, Mapping) and can_skip_unchanged_file(
+                path,
+                previous,
+                from_ms,
+                to_ms,
+                extra_match=lambda cp_entry, fp=index_fingerprint: cp_entry.get("index_fingerprint") == fp,
             ):
-                checkpoint["files"][ckey] = dict(previous)
+                checkpoint_files[ckey] = dict(previous)
                 skipped_files += 1
                 continue
             try:
@@ -827,7 +749,7 @@ class AntigravityAdapter:
                     entry=entry,
                     used_compact_fallback=used_compact,
                 )
-                checkpoint["files"][ckey] = self._checkpoint_entry(read, index_fingerprint)
+                checkpoint_files[ckey] = self._checkpoint_entry(read, index_fingerprint)
             except OSError as exc:
                 warnings.append(f"read_error:{locator}:{type(exc).__name__}")
                 continue
@@ -836,10 +758,13 @@ class AntigravityAdapter:
 
         documents = []
         turn_warnings: Dict[Tuple[str, str], List[str]] = {}
+        turn_quality_flags: Dict[Tuple[str, str], List[str]] = {}
         for read in reads:
             entry = read.entry
             for turn_id, values in read.turn_warnings.items():
                 turn_warnings[(read.conversation_id, turn_id)] = list(values)
+            for turn_id, flags in read.turn_quality_flags.items():
+                turn_quality_flags[(read.conversation_id, turn_id)] = list(flags)
             documents.append(
                 build_session_document(
                     source=self.name,
@@ -873,13 +798,21 @@ class AntigravityAdapter:
             item = dict(raw_slice)
             conversation = item.get("conversation") if isinstance(item.get("conversation"), Mapping) else {}
             native = item.get("native_unit") if isinstance(item.get("native_unit"), Mapping) else {}
-            extra = turn_warnings.get((str(conversation.get("id")), str(native.get("id"))), [])
+            key = (str(conversation.get("id")), str(native.get("id")))
+            extra = turn_warnings.get(key, [])
+            extra_flags = turn_quality_flags.get(key, [])
             if extra:
                 item["warnings"] = list(dict.fromkeys([*(item.get("warnings") or []), *extra]))
-                item["quality_flags"] = list(
-                    dict.fromkeys([*(item.get("quality_flags") or []), "antigravity_source_content_partial"])
+                restated = classify_warnings(
+                    item["warnings"],
+                    source_corrupt=item.get("content_completeness") == "truncated",
                 )
-                item["content_completeness"] = "partial"
+                item["content_completeness"] = restated["content_completeness"]
+                item["provenance_trimmed"] = restated["provenance_trimmed"]
+                if restated["content_completeness"] != "complete":
+                    extra_flags = [*extra_flags, "antigravity_source_content_partial"]
+            if extra_flags:
+                item["quality_flags"] = list(dict.fromkeys([*(item.get("quality_flags") or []), *extra_flags]))
             slices.append(item)
         warnings.extend(normalized.warnings)
         omissions = list(normalized.omissions)
@@ -891,21 +824,21 @@ class AntigravityAdapter:
             status = "partial"
         if not slices and any(value.startswith("read_error:") for value in warnings):
             status = "failed"
-        warnings = list(dict.fromkeys(warnings))
-        checkpoint.update(
-            {
-                "cacheable": not any(
-                    value.startswith(("read_error:", "incomplete_tail:", "malformed_record:"))
-                    for value in warnings
-                ),
-                "scope": expected_scope,
-                "result": {
-                    "status": status,
-                    "slice_ids": [str(item.get("slice_id")) for item in slices if item.get("slice_id")],
-                    "omission_ids": [str(item.get("omission_id")) for item in omissions if item.get("omission_id")],
-                    "warnings": warnings,
-                },
-            }
+        dedup_warnings = list(dict.fromkeys(warnings))
+        checkpoint = checkpoint_payload(
+            source=self.name,
+            adapter_version=self.adapter_version,
+            cache_generation=self.cache_generation,
+            files=checkpoint_files,
+            scope=expected_scope,
+            status=status,
+            slices=slices,
+            omissions=omissions,
+            warnings=dedup_warnings,
+            cacheable=not any(
+                value.startswith(("read_error:", "incomplete_tail:", "malformed_record:"))
+                for value in dedup_warnings
+            ),
         )
         return AdapterResult(
             source=self.name,
@@ -913,7 +846,7 @@ class AntigravityAdapter:
             slices=slices,
             omissions=omissions,
             checkpoint=checkpoint,
-            warnings=warnings,
+            warnings=dedup_warnings,
             stats={
                 "files_examined": len(discovered_items),
                 "files_read": len(reads),

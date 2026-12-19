@@ -22,33 +22,51 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, MutableMapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from .tool_results import paired_status, failure_text
 from .core import (
+    MAX_BLOCKS,
+    MAX_BLOCK_TEXT,
+    MAX_DELEGATIONS,
+    MAX_SUMMARY_ITEMS,
     SCHEMA_VERSION,
     AdapterResult,
     ConversationSlice,
     SourceScanRequest,
     adapter_cache_generation,
     stable_omission_id,
+    stable_slice_id,
+)
+from .scan_io import (
+    bound_block_text,
+    can_skip_unchanged_file,
+    iso_from_ms,
+    parse_timestamp_ms,
+    relative_locator,
+    stat_fields,
+    stat_matches,
 )
 from .semantics import (
+    CONTENT_LOSS_CODES,
     build_execution_evidence,
     classify_origin,
     classify_warnings,
+    evidence_priority,
     format_drift_warning,
     has_substantive_result,
-    is_read_only_check,
-    is_verifying_check,
+    is_injected_text,
     normalize_title,
+    partition_targets,
+    strip_injected_sections,
+    warning_code,
 )
+from .tool_results import failure_text, paired_status
 
 
 ADAPTER_NAME = "claude"
 # Bumped only for Claude-specific parsing changes; shared extraction and
 # Slice Schema revisions enter each adapter's ``cache_generation``.
-ADAPTER_VERSION = "2"
+ADAPTER_VERSION = "3"
 _UTC = timezone.utc
 # A source can contain a very large number of malformed branches (especially
 # in long-lived Claude project logs).  Keep both the adapter result and each
@@ -56,6 +74,7 @@ _UTC = timezone.utc
 # unbounded warning payload.
 _MAX_WARNING_ITEMS = 32
 _MAX_DELEGATION_TASK_LENGTH = 500
+_MAX_DELEGATION_RESULT_LENGTH = 20_000
 _MAX_COMMAND_LENGTH = 200
 
 _KNOWN_RECORD_TYPES = frozenset(
@@ -109,6 +128,91 @@ _KNOWN_RECORD_TYPES = frozenset(
     }
 )
 
+# Bookkeeping/noise records whose bulky bodies (snapshots, request blobs,
+# streaming progress payloads) are never read; keeping only structural keys
+# cuts per-file peak memory without breaking parent chains, titles or durations.
+_TRIMMABLE_NOISE_TYPES = frozenset(
+    {
+        "agent-name",
+        "agent_name",
+        "ai-title",
+        "ai_title",
+        "api-request",
+        "api-request-blob",
+        "api-request-route",
+        "api-request-shape",
+        "atis-latch",
+        "attachment",
+        "call-started",
+        "compact_boundary",
+        "cost-state",
+        "custom-title",
+        "custom_title",
+        "data-flow-incomplete",
+        "data-flow-records",
+        "derived-from",
+        "file-history",
+        "file-history-delta",
+        "file-history-snapshot",
+        "file_history",
+        "file_history_delta",
+        "file_history_snapshot",
+        "frame-link",
+        "last-prompt",
+        "last_prompt",
+        "mode",
+        "permission-mode",
+        "permission_mode",
+        "progress",
+        "queue-operation",
+        "queue_operation",
+        "session-owner",
+        "summary",
+        "tools-used",
+    }
+)
+
+_STRUCTURAL_KEYS = (
+    "type",
+    "subtype",
+    "uuid",
+    "parentUuid",
+    "parent_uuid",
+    "logicalParentUuid",
+    "logical_parent_uuid",
+    "timestamp",
+    "sessionId",
+    "session_id",
+    "conversationId",
+    "conversation_id",
+    "isSidechain",
+    "isCompactSummary",
+    "compactMetadata",
+    "isMeta",
+    "cwd",
+    "workingDirectory",
+    "workdir",
+    "customTitle",
+    "custom_title",
+    "aiTitle",
+    "ai_title",
+    "turn_duration",
+    "turnDuration",
+    "turn_duration_ms",
+    "turnDurationMs",
+    "duration_ms",
+    "durationMs",
+    "status",
+    "stop_reason",
+    "stopReason",
+    "agentId",
+    "agent_id",
+    "agentID",
+)
+
+_TEXT_CANCEL_RE = re.compile(r"^\[Request (?:interrupted by user|cancell?ed)", re.IGNORECASE)
+_TERMINAL_STOP_REASONS = frozenset({"end_turn", "stop_sequence"})
+
 
 @dataclass(frozen=True)
 class _Event:
@@ -120,7 +224,7 @@ class _Event:
     order: int
     offset_start: int
     offset_end: int
-    raw_hash: str
+    raw_hash: Optional[str]
     timestamp_ms: Optional[int]
     session_id: str
     sidechain: bool
@@ -136,6 +240,11 @@ class _Event:
         value = self.data.get("parentUuid", self.data.get("parent_uuid"))
         return str(value) if value not in (None, "") else None
 
+    @property
+    def logical_parent_uuid(self) -> Optional[str]:
+        value = self.data.get("logicalParentUuid", self.data.get("logical_parent_uuid"))
+        return str(value) if value not in (None, "") else None
+
 
 @dataclass
 class _ParsedFile:
@@ -147,8 +256,14 @@ class _ParsedFile:
     inode: int
     last_complete_offset: int
     last_record_hash: Optional[str]
+    first_event_ms: Optional[int]
     last_event_ms: Optional[int]
+    max_ended_ms: Optional[int]
+    session_ids: Tuple[str, ...]
+    sidechain: bool = False
+    agent_id: Optional[str] = None
     incomplete_tail: bool = False
+    malformed: bool = False
 
 
 @dataclass
@@ -216,6 +331,9 @@ class ClaudeAdapter:
         if cached is not None:
             return cached
 
+        prev_files = self._usable_previous_files(request)
+        prev_sessions = self._usable_previous_sessions(request)
+
         # Read warnings are retained by path until a session/turn has been
         # proven to overlap this request.  Appending them while enumerating
         # files would make an unrelated historical session change this scan's
@@ -223,43 +341,126 @@ class ClaudeAdapter:
         all_warnings: List[str] = []
         read_warnings: Dict[str, List[str]] = {}
         parsed_main: List[_ParsedFile] = []
-        parsed_side: List[_ParsedFile] = []
         checkpoint_files: Dict[str, Dict[str, Any]] = {}
+        skipped_main: Dict[Path, Mapping[str, Any]] = {}
         order = 0
+        files_read = 0
 
         for path in main_files:
+            key = str(path)
+            prev = prev_files.get(key)
+            can_skip = prev is not None and can_skip_unchanged_file(path, prev, window[0], window[1])
+            if (
+                not can_skip
+                and includes
+                and prev is not None
+                and stat_matches(path, prev)
+                and isinstance(prev.get("session_ids"), list)
+                and prev["session_ids"]
+                and not (set(str(s) for s in prev["session_ids"]) & includes)
+            ):
+                can_skip = True
+            if can_skip and prev is not None:
+                checkpoint_files[key] = dict(prev)
+                skipped_main[path] = prev
+                continue
             parsed, warnings, order = self._read_file(path, order, sidechain=False)
+            files_read += 1
             parsed_main.append(parsed)
-            read_warnings[str(path)] = list(warnings)
+            read_warnings[key] = list(warnings)
             checkpoint_files.update(self._checkpoint_entry(parsed))
 
+        # If a session spans multiple main files and one of its files overlapped
+        # this window, pull in any sibling files of that session so its parent
+        # chains and session title remain complete.
+        if skipped_main and parsed_main:
+            active_sessions = {sid for item in parsed_main for sid in item.session_ids}
+            for path, prev in list(skipped_main.items()):
+                prev_sids = prev.get("session_ids")
+                if isinstance(prev_sids, list) and (set(str(s) for s in prev_sids) & active_sessions):
+                    parsed, warnings, order = self._read_file(path, order, sidechain=False)
+                    files_read += 1
+                    parsed_main.append(parsed)
+                    read_warnings[str(path)] = list(warnings)
+                    checkpoint_files.update(self._checkpoint_entry(parsed))
+                    skipped_main.pop(path, None)
+
+        # Record stats for sidechain files without reading them up front; they
+        # are loaded lazily only when a matched turn actually delegates.
         for path in side_files:
-            parsed, warnings, order = self._read_file(path, order, sidechain=True)
-            parsed_side.append(parsed)
-            read_warnings[str(path)] = list(warnings)
+            key = str(path)
+            prev = prev_files.get(key)
+            if prev is not None and stat_matches(path, prev):
+                checkpoint_files[key] = dict(prev)
+            else:
+                try:
+                    checkpoint_files[key] = {
+                        "locator": key,
+                        "sidechain": True,
+                        "agent_id": _agent_id_from_path(path),
+                        **stat_fields(path),
+                    }
+                except OSError:
+                    checkpoint_files[key] = {"locator": key, "sidechain": True}
+
+        loaded_side_paths: set[Path] = set()
+        sidechains_by_agent: Dict[str, _Sidechain] = {}
+
+        def _load_side_file(side_path: Path) -> None:
+            nonlocal order, files_read
+            if side_path in loaded_side_paths:
+                return
+            loaded_side_paths.add(side_path)
+            parsed, _warnings, order = self._read_file(side_path, order, sidechain=True)
+            files_read += 1
+            side = self._sidechain_from_parsed(parsed)
+            if side is not None:
+                parsed.agent_id = side.agent_id
+                sidechains_by_agent[side.agent_id] = side
             checkpoint_files.update(self._checkpoint_entry(parsed))
 
-        # Sidechain discovery is deliberately kept separate from result
-        # warnings.  A sidechain file which is not linked from a selected
-        # turn is context outside this scan and must not make the source
-        # partial.
-        sidechain_warnings: List[str] = []
-        sidechains = self._collect_sidechains(parsed_side, sidechain_warnings)
-        grouped = self._group_main_events(parsed_main, [])
+        def lookup_sidechain(agent_id: Optional[str], project_dir: Path) -> Optional[_Sidechain]:
+            if not agent_id:
+                return None
+            if agent_id in sidechains_by_agent:
+                return sidechains_by_agent[agent_id]
+            # First try files whose path stem or cached checkpoint names this agent.
+            for side_path in side_files:
+                if side_path in loaded_side_paths:
+                    continue
+                cached_agent = checkpoint_files.get(str(side_path), {}).get("agent_id")
+                if cached_agent == agent_id or _agent_id_from_path(side_path) == agent_id:
+                    _load_side_file(side_path)
+                    if agent_id in sidechains_by_agent:
+                        return sidechains_by_agent[agent_id]
+            # Fallback: inspect unread sidechains under the same project directory.
+            for side_path in side_files:
+                if side_path in loaded_side_paths:
+                    continue
+                if project_dir in side_path.parents:
+                    _load_side_file(side_path)
+                    if agent_id in sidechains_by_agent:
+                        return sidechains_by_agent[agent_id]
+            return sidechains_by_agent.get(agent_id)
+
+        grouped = self._group_main_events(parsed_main)
+        parsed_main.clear()
 
         slices: List[Any] = []
         omissions: List[Mapping[str, Any]] = []
         format_drift: Counter[str] = Counter()
         matched_sessions = 0
-        for session_id in sorted(grouped):
+        sessions_meta = self._sessions_checkpoint(grouped, prev_sessions, {str(p) for p in main_files})
+        total_grouped_sessions = len(grouped)
+        for session_id in sorted(list(grouped)):
+            events = grouped.pop(session_id)
             if includes and session_id not in includes:
                 continue
-            events = grouped[session_id]
             built, warnings, turn_omissions = self._build_session_slices(
                 session_id=session_id,
                 events=events,
                 window=window,
-                sidechains=sidechains,
+                sidechain_lookup=lookup_sidechain,
                 read_warnings=read_warnings,
                 format_drift=format_drift,
             )
@@ -277,13 +478,19 @@ class ClaudeAdapter:
         drift = format_drift_warning(format_drift)
         if drift:
             all_warnings.append(drift)
-        has_partial_warning = bool(all_warnings)
+        has_partial_warning = any(
+            warning_code(item) in CONTENT_LOSS_CODES
+            or warning_code(item) in {"unsupported_format", "format_drift"}
+            for item in all_warnings
+        )
         status = "partial" if has_partial_warning else "complete"
-        checkpoint = self._build_checkpoint(checkpoint_files, grouped, request)
-        checkpoint.update({
+        checkpoint: Dict[str, Any] = {
             "version": 2,
+            "source": self.name,
             "adapter_version": ADAPTER_VERSION,
             "cache_generation": self.cache_generation,
+            "files": dict(checkpoint_files),
+            "sessions": sessions_meta,
             "cacheable": self._files_unchanged(files, checkpoint_files),
             "scope": {
                 "from_ms": window[0],
@@ -303,17 +510,17 @@ class ClaudeAdapter:
                 "omission_ids": [str(item.get("omission_id")) for item in omissions if item.get("omission_id")],
                 "warnings": list(all_warnings),
             },
-        })
+        }
         stats = {
             "examined": len(files),
-            "files_read": len(files),
-            "files_skipped": 0,
+            "files_read": files_read,
+            "files_skipped": max(0, len(files) - files_read),
             "matched": len(slices),
             "matched_sessions": matched_sessions,
             "created": len(slices),
             "reused": 0,
             "revised": 0,
-            "skipped": max(0, len(grouped) - matched_sessions),
+            "skipped": max(0, total_grouped_sessions - matched_sessions),
             "warnings": len(all_warnings),
             "errors": 0,
         }
@@ -343,6 +550,34 @@ class ClaudeAdapter:
     def _is_sidechain_path(path: Path) -> bool:
         return any(part.lower() == "subagents" for part in path.parts)
 
+    def _usable_previous_files(self, request: SourceScanRequest) -> Mapping[str, Mapping[str, Any]]:
+        checkpoint = getattr(request, "checkpoint", None)
+        if not isinstance(checkpoint, Mapping):
+            return {}
+        if (
+            checkpoint.get("version") != 2
+            or checkpoint.get("source") != self.name
+            or checkpoint.get("adapter_version") != ADAPTER_VERSION
+            or checkpoint.get("cache_generation") != self.cache_generation
+        ):
+            return {}
+        files = checkpoint.get("files")
+        return files if isinstance(files, Mapping) else {}
+
+    def _usable_previous_sessions(self, request: SourceScanRequest) -> Mapping[str, Mapping[str, Any]]:
+        checkpoint = getattr(request, "checkpoint", None)
+        if not isinstance(checkpoint, Mapping):
+            return {}
+        if (
+            checkpoint.get("version") != 2
+            or checkpoint.get("source") != self.name
+            or checkpoint.get("adapter_version") != ADAPTER_VERSION
+            or checkpoint.get("cache_generation") != self.cache_generation
+        ):
+            return {}
+        sessions = checkpoint.get("sessions")
+        return sessions if isinstance(sessions, Mapping) else {}
+
     def _read_file(
         self,
         path: Path,
@@ -357,15 +592,20 @@ class ClaudeAdapter:
         except OSError as exc:
             warnings.append(f"source_unavailable path={path.name}: {type(exc).__name__}")
             return (
-                _ParsedFile(path, [], 0, 0, 0, 0, 0, None, None, False),
+                _ParsedFile(path, [], 0, 0, 0, 0, 0, None, None, None, None, (), sidechain=sidechain),
                 warnings,
                 order,
             )
 
         last_complete_offset = 0
-        last_record_hash: Optional[str] = None
+        last_raw_line: Optional[bytes] = None
+        first_event_ms: Optional[int] = None
         last_event_ms: Optional[int] = None
+        max_ended_ms: Optional[int] = None
+        current_user_ts: Optional[int] = None
+        session_ids: set[str] = set()
         incomplete_tail = False
+        malformed = False
         offset = 0
         try:
             with path.open("rb") as handle:
@@ -376,7 +616,6 @@ class ClaudeAdapter:
                     if not stripped:
                         last_complete_offset = offset
                         continue
-                    raw_hash = hashlib.sha256(raw_line).hexdigest()
                     try:
                         decoded = json.loads(stripped.decode("utf-8"))
                     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -389,21 +628,43 @@ class ClaudeAdapter:
                                 f"incomplete_tail path={path.name} line={line_no}"
                             )
                             break
+                        malformed = True
                         warnings.append(
                             f"invalid_record path={path.name} line={line_no} "
                             f"error={type(exc).__name__}"
                         )
                         continue
                     if not isinstance(decoded, Mapping):
+                        malformed = True
                         warnings.append(f"unsupported_format path={path.name} line={line_no}")
                         last_complete_offset = offset
-                        last_record_hash = raw_hash
+                        last_raw_line = raw_line
                         continue
 
-                    timestamp_ms = _parse_timestamp_ms(decoded.get("timestamp"))
+                    timestamp_ms = parse_timestamp_ms(decoded.get("timestamp"))
                     session_id = _session_id(decoded, path)
+                    session_ids.add(session_id)
+                    if timestamp_ms is not None:
+                        first_event_ms = timestamp_ms if first_event_ms is None else min(first_event_ms, timestamp_ms)
+                        last_event_ms = timestamp_ms if last_event_ms is None else max(last_event_ms, timestamp_ms)
+                        max_ended_ms = timestamp_ms if max_ended_ms is None else max(max_ended_ms, timestamp_ms)
+
+                    is_noise = _is_trimmable_noise(decoded)
+                    raw_hash: Optional[str] = None
+                    if not is_noise and _has_tool_block(decoded):
+                        raw_hash = hashlib.sha256(raw_line).hexdigest()
+                    if not is_noise and timestamp_ms is not None and _is_real_user(decoded):
+                        current_user_ts = timestamp_ms
+                    dur = _record_duration_ms(decoded)
+                    if dur is not None:
+                        base_ts = current_user_ts if current_user_ts is not None else timestamp_ms
+                        if base_ts is not None:
+                            end_candidate = base_ts + dur
+                            max_ended_ms = end_candidate if max_ended_ms is None else max(max_ended_ms, end_candidate)
+
+                    stored_data = _trim_noise_record(decoded) if is_noise else decoded
                     event = _Event(
-                        data=decoded,
+                        data=stored_data,
                         path=path,
                         line_no=line_no,
                         order=order,
@@ -418,12 +679,11 @@ class ClaudeAdapter:
                     order += 1
                     events.append(event)
                     last_complete_offset = offset
-                    last_record_hash = raw_hash
-                    if timestamp_ms is not None:
-                        last_event_ms = max(last_event_ms or timestamp_ms, timestamp_ms)
+                    last_raw_line = raw_line
         except OSError as exc:
             warnings.append(f"source_unavailable path={path.name}: {type(exc).__name__}")
 
+        last_record_hash = hashlib.sha256(last_raw_line).hexdigest() if last_raw_line is not None else None
         return (
             _ParsedFile(
                 path=path,
@@ -434,8 +694,13 @@ class ClaudeAdapter:
                 inode=stat.st_ino,
                 last_complete_offset=last_complete_offset,
                 last_record_hash=last_record_hash,
+                first_event_ms=first_event_ms,
                 last_event_ms=last_event_ms,
+                max_ended_ms=max_ended_ms,
+                session_ids=tuple(sorted(session_ids)),
+                sidechain=sidechain,
                 incomplete_tail=incomplete_tail,
+                malformed=malformed,
             ),
             warnings,
             order,
@@ -443,19 +708,24 @@ class ClaudeAdapter:
 
     @staticmethod
     def _checkpoint_entry(parsed: _ParsedFile) -> Dict[str, Dict[str, Any]]:
-        entry = {
+        entry: Dict[str, Any] = {
             "locator": str(parsed.path),
+            "sidechain": parsed.sidechain,
             "size": parsed.size,
             "mtime_ns": parsed.mtime_ns,
             "ctime_ns": parsed.ctime_ns,
             "inode": parsed.inode,
-            "offset": parsed.last_complete_offset,
             "last_complete_offset": parsed.last_complete_offset,
-            "record_hash": parsed.last_record_hash,
             "last_record_hash": parsed.last_record_hash,
+            "first_event_ms": parsed.first_event_ms,
             "last_event_ms": parsed.last_event_ms,
+            "max_ended_ms": parsed.max_ended_ms,
+            "session_ids": list(parsed.session_ids),
             "incomplete_tail": parsed.incomplete_tail,
+            "malformed": parsed.malformed,
         }
+        if parsed.agent_id:
+            entry["agent_id"] = parsed.agent_id
         return {str(parsed.path): entry}
 
     @staticmethod
@@ -467,18 +737,7 @@ class ClaudeAdapter:
             return False
         for path in paths:
             entry = entries.get(str(path))
-            if not isinstance(entry, Mapping):
-                return False
-            try:
-                current = path.stat()
-                if (
-                    int(entry.get("size")) != current.st_size
-                    or int(entry.get("mtime_ns")) != current.st_mtime_ns
-                    or int(entry.get("ctime_ns")) != current.st_ctime_ns
-                    or int(entry.get("inode")) != current.st_ino
-                ):
-                    return False
-            except (OSError, TypeError, ValueError):
+            if not isinstance(entry, Mapping) or not stat_matches(path, entry):
                 return False
         return True
 
@@ -550,13 +809,24 @@ class ClaudeAdapter:
             },
         )
 
-    def _build_checkpoint(
-        self,
-        files: Mapping[str, Mapping[str, Any]],
+    @staticmethod
+    def _sessions_checkpoint(
         grouped: Mapping[str, Sequence[_Event]],
-        request: SourceScanRequest,
-    ) -> Dict[str, Any]:
+        previous_sessions: Mapping[str, Mapping[str, Any]],
+        existing_main_paths: set[str],
+    ) -> Dict[str, Dict[str, Any]]:
         sessions: Dict[str, Dict[str, Any]] = {}
+        for session_id, entry in previous_sessions.items():
+            if not isinstance(entry, Mapping):
+                continue
+            files = [str(p) for p in (entry.get("files") or []) if str(p) in existing_main_paths]
+            if files:
+                sessions[str(session_id)] = {
+                    "session_id": str(session_id),
+                    "locator": files[0],
+                    "files": files,
+                    "last_event_ms": entry.get("last_event_ms"),
+                }
         for session_id, events in grouped.items():
             main = [event for event in events if not event.sidechain]
             if not main:
@@ -571,35 +841,21 @@ class ClaudeAdapter:
                     default=None,
                 ),
             }
-        return {
-            "version": 1,
-            "source": self.name,
-            "files": dict(files),
-            "sessions": sessions,
-        }
+        return sessions
 
     def _checkpoint_from_request(self, request: SourceScanRequest) -> Any:
         value = getattr(request, "checkpoint", None)
-        return value if value is not None else {"version": 1, "source": self.name, "files": {}}
+        return value if value is not None else {"version": 2, "source": self.name, "files": {}}
 
     # ------------------------------------------------------------------
     # Session grouping and turn construction
     # ------------------------------------------------------------------
-    def _group_main_events(
-        self,
-        parsed: Sequence[_ParsedFile],
-        warnings: Optional[List[str]] = None,
-    ) -> Dict[str, List[_Event]]:
-        # Parent/timestamp diagnostics are intentionally evaluated after a
-        # turn is matched to the requested window.  Emitting them here would
-        # make every historical event a source-level warning even when it is
-        # never materialized for this scan.
+    @staticmethod
+    def _group_main_events(parsed: Sequence[_ParsedFile]) -> Dict[str, List[_Event]]:
         grouped: Dict[str, List[_Event]] = {}
         for item in parsed:
             for event in item.events:
                 if event.sidechain:
-                    # Sidechain files are parsed separately.  A record marked
-                    # sidechain in the main file is not a canonical turn.
                     continue
                 grouped.setdefault(event.session_id, []).append(event)
         for session_events in grouped.values():
@@ -612,7 +868,7 @@ class ClaudeAdapter:
         session_id: str,
         events: Sequence[_Event],
         window: Tuple[int, int],
-        sidechains: Mapping[str, _Sidechain],
+        sidechain_lookup: Callable[[Optional[str], Path], Optional[_Sidechain]],
         read_warnings: Optional[Mapping[str, Sequence[str]]] = None,
         format_drift: Counter[str],
     ) -> Tuple[List[Any], List[str], List[Mapping[str, Any]]]:
@@ -622,10 +878,6 @@ class ClaudeAdapter:
         event_by_uuid = {event.uuid: event for event in events if event.uuid}
         users = [event for event in events if _is_real_user(event.data)]
         if not users:
-            # A selected session may contain a future/unknown record without
-            # a recoverable user root.  It is still a real source warning when
-            # that record is in this window; an unrelated historical session
-            # never reaches this method.
             for event in events:
                 if _in_window(event.timestamp_ms, window) and _is_unknown_record(event.data):
                     warnings.append(
@@ -648,8 +900,8 @@ class ClaudeAdapter:
             return [], _aggregate_warnings(warnings), []
 
         # Parent UUIDs are the reliable relation when tool events are
-        # interleaved.  Physical order remains the tie-breaker for old files
-        # that omit parentUuid.
+        # interleaved.  Logical parent links bridge compaction or chain resets,
+        # and physical order remains the fallback for records without parents.
         root_by_uuid: Dict[str, Optional[str]] = {}
 
         def find_root(event: _Event, seen: Optional[set[str]] = None) -> Optional[str]:
@@ -665,13 +917,7 @@ class ClaudeAdapter:
             if _is_real_user(event.data):
                 root_by_uuid[event.uuid] = event.uuid
                 return event.uuid
-            parent = event.parent_uuid
-            if not parent and _is_compact_boundary(event.data):
-                # Compaction restarts the parent chain at a boundary record
-                # whose ``logicalParentUuid`` names the record the work
-                # continues from: an auto-compacted turn keeps its remainder,
-                # including its final reply.
-                parent = str(event.data.get("logicalParentUuid") or "") or None
+            parent = event.parent_uuid or event.logical_parent_uuid
             if parent and parent in event_by_uuid:
                 result = find_root(event_by_uuid[parent], seen)
             else:
@@ -690,22 +936,14 @@ class ClaudeAdapter:
             root = find_root(event)
             if root in turn_events:
                 turn_events[root].append(event)
-            elif current_user and event.parent_uuid is None:
-                # Legacy records without relation metadata: physical order is
-                # the only available boundary.
+            elif current_user and event.parent_uuid is None and event.logical_parent_uuid is None:
                 turn_events[current_user].append(event)
-            elif event.parent_uuid:
-                # Keep the orphan attached to its nearest real user, but do
-                # not let it become retained content.  This gives us a precise
-                # turn/window seam for diagnostics below.
+            elif event.parent_uuid or event.logical_parent_uuid:
                 if current_user and current_user in orphan_events:
                     orphan_events[current_user].append(event)
                 else:
                     unassigned_orphans.append(event)
             elif _is_unknown_record(event.data):
-                # An unknown root-less record cannot be safely projected into
-                # a turn, but it still needs a scoped diagnostic when it is in
-                # the requested window.
                 unassigned_unknowns.append(event)
 
         slices: List[Any] = []
@@ -730,29 +968,21 @@ class ClaudeAdapter:
                             session=session_id,
                             turn=user.uuid,
                             uuid=event.uuid or str(event.line_no),
-                            parent=event.parent_uuid or "unknown",
+                            parent=event.parent_uuid or event.logical_parent_uuid or "unknown",
                         )
                     )
                 if event.timestamp_ms is None and str(event.data.get("type") or "").lower() in {"user", "assistant"}:
-                    # Missing timestamps can only be scoped when the turn has
-                    # another event in this window; otherwise there is no
-                    # reliable evidence that this record contributes coverage.
                     scoped_warnings.append(
                         _format_warning(
-                            "orphan_timestamp",
+                            "missing_event_timestamp",
                             session=session_id,
                             turn=user.uuid,
                             uuid=event.uuid or str(event.line_no),
                         )
                     )
                 if _is_unknown_record(event.data) and (in_window or event.timestamp_ms is None):
-                    # Reported once per scan; the turn's messages were read.
                     format_drift[str(event.data.get("type") or "unknown")] += 1
 
-            # A malformed record has no trustworthy timestamp, so the narrow
-            # safe boundary is the file containing a matched turn.  This keeps
-            # read errors local to a selected session/slice while retaining a
-            # visible partial signal for a file that actually supplied it.
             for path in sorted({str(event.path) for event in related}):
                 for raw_warning in read_warnings.get(path, ()):
                     scoped_warnings.append(
@@ -763,23 +993,32 @@ class ClaudeAdapter:
                         )
                     )
             scoped_warnings = _aggregate_warnings(scoped_warnings)
+
+            # When a mid-turn parent link breaks before the turn finishes, keep
+            # the following orphan records in the turn so tool results and the
+            # final reply are recovered while the ``orphan_branch`` warning
+            # still records the break.
+            effective_events = group
+            if related_orphans and not _has_terminal_reply(group):
+                effective_events = sorted(related, key=lambda event: event.order)
+
             payload, turn_warnings = self._turn_payload(
                 session_id=session_id,
                 user=user,
-                events=group,
+                events=effective_events,
                 session_title=session_title,
                 next_user_ts=next_user_ts,
-                window=window,
-                sidechains=sidechains,
+                sidechain_lookup=sidechain_lookup,
                 initial_warnings=scoped_warnings,
             )
             warnings.extend(turn_warnings)
             try:
+                is_empty_abort = bool(payload.pop("_explicit_abort_without_work", False))
                 obj = ConversationSlice.from_dict(payload)
                 final = obj.finalize()
-                if payload.pop("_explicit_abort_without_work", False):
+                if is_empty_abort:
                     abort_record = next(
-                        (event for event in reversed(group) if _is_explicit_cancel(event.data)),
+                        (event for event in reversed(effective_events) if _is_explicit_cancel(event.data)),
                         None,
                     )
                     if abort_record is not None:
@@ -792,7 +1031,7 @@ class ClaudeAdapter:
                                 abort_record.timestamp_ms
                                 or user.timestamp_ms
                                 or max(
-                                    (event.timestamp_ms for event in group if event.timestamp_ms is not None),
+                                    (event.timestamp_ms for event in effective_events if event.timestamp_ms is not None),
                                     default=0,
                                 )
                             ),
@@ -807,16 +1046,11 @@ class ClaudeAdapter:
                     continue
                 slices.append(final if final is not None else obj)
             except Exception as exc:
-                # A malformed source record should not make the complete
-                # source unavailable.  Keep the warning bounded and continue
-                # with other turns; the caller will receive partial coverage.
                 warnings.append(
                     f"unsupported_format session={session_id} turn={user.uuid} "
                     f"error={type(exc).__name__}"
                 )
 
-        # Orphans before any real user root cannot be attached to a slice, but
-        # remain actionable when they occur inside the requested window.
         for event in unassigned_orphans:
             if _in_window(event.timestamp_ms, window):
                 warnings.append(
@@ -824,7 +1058,7 @@ class ClaudeAdapter:
                         "orphan_branch",
                         session=session_id,
                         uuid=event.uuid or str(event.line_no),
-                        parent=event.parent_uuid or "unknown",
+                        parent=event.parent_uuid or event.logical_parent_uuid or "unknown",
                     )
                 )
         for event in unassigned_unknowns:
@@ -847,18 +1081,18 @@ class ClaudeAdapter:
         events: Sequence[_Event],
         session_title: Optional[str],
         next_user_ts: Optional[int],
-        window: Tuple[int, int],
-        sidechains: Mapping[str, _Sidechain],
+        sidechain_lookup: Callable[[Optional[str], Path], Optional[_Sidechain]],
         initial_warnings: Sequence[str] = (),
     ) -> Tuple[Dict[str, Any], List[str]]:
         warnings: List[str] = list(initial_warnings)
-        user_text = _extract_text(user.data, role="user")
+        omissions: List[str] = []
+        user_text, stripped_tags, _ = _extract_user_content(user.data)
+        for tag in dict.fromkeys(stripped_tags):
+            omissions.append(f"injected_section:{tag}")
+
         started_ms = user.timestamp_ms
         if started_ms is None:
             started_ms = next((event.timestamp_ms for event in events if event.timestamp_ms is not None), None)
-        # Compact boundaries and file-history snapshots are source noise, not
-        # turn activity.  They must not extend an otherwise complete turn's
-        # ended_at (nor defeat turn_duration reconstruction).
         all_timestamps = [
             event.timestamp_ms
             for event in events
@@ -866,22 +1100,24 @@ class ClaudeAdapter:
         ]
         last_ms = max(all_timestamps, default=started_ms)
         duration_ms = _turn_duration_ms(events)
-        readable: List[Tuple[_Event, str, bool]] = []
+        readable: List[Tuple[_Event, str, Optional[str]]] = []
         terminal: List[Tuple[_Event, str]] = []
+        saw_terminal_stop_after_readable = False
+        last_assistant_stop: Optional[str] = None
         explicit_cancels = [event for event in events if _is_explicit_cancel(event.data)]
         pending_ask: Dict[str, List[str]] = {}
 
-        # The user's own message is always the first block, even when it is
-        # outside the explicit window and is needed as turn context.
         blocks: List[Dict[str, Any]] = []
         if user_text:
+            bounded_user, dropped = bound_block_text(user_text, MAX_BLOCK_TEXT)
+            if dropped:
+                warnings.append(f"block_text_omitted chars={dropped}")
             blocks.append(
                 _block(
                     kind="message",
                     author_role="self",
                     at_ms=user.timestamp_ms or started_ms,
-                    text=user_text,
-                    context=not _in_window(user.timestamp_ms, window),
+                    text=bounded_user,
                     source_ref=_source_ref(user),
                 )
             )
@@ -889,98 +1125,98 @@ class ClaudeAdapter:
         for event in events:
             data = event.data
             if _is_assistant_record(data):
-                text = _extract_text(data, role="assistant")
+                stop_reason = _stop_reason(data)
+                if stop_reason is not None:
+                    last_assistant_stop = stop_reason
+                text = _extract_text(data)
                 if text:
-                    stop_reason = _stop_reason(data)
-                    readable.append((event, text, stop_reason == "end_turn"))
-                    if stop_reason == "end_turn":
+                    readable.append((event, text, stop_reason))
+                    if stop_reason in _TERMINAL_STOP_REASONS:
                         terminal.append((event, text))
+                        saw_terminal_stop_after_readable = False
+                elif readable and stop_reason in _TERMINAL_STOP_REASONS:
+                    # Streaming Claude exports may emit text in one record and
+                    # ``stop_reason: "end_turn"`` in a trailing empty record.
+                    saw_terminal_stop_after_readable = True
                 for tool_id, questions in _ask_question_tools(data).items():
                     pending_ask[tool_id] = questions
                 continue
 
-            answer_blocks = _ask_answer_blocks(event, pending_ask, window)
+            answer_blocks = _ask_answer_blocks(event, pending_ask, warnings)
             blocks.extend(answer_blocks)
+
+        if not terminal and readable:
+            if saw_terminal_stop_after_readable or (
+                duration_ms is not None
+                and not explicit_cancels
+                and last_assistant_stop not in {"tool_use", "max_tokens"}
+            ):
+                final_event, final_text, _ = readable[-1]
+                terminal.append((final_event, final_text))
 
         if terminal:
             final_event, final_text = terminal[-1]
+            bounded_final, dropped = bound_block_text(final_text, MAX_BLOCK_TEXT)
+            if dropped:
+                warnings.append(f"block_text_omitted chars={dropped}")
             blocks.append(
                 _block(
                     kind="agent_message",
                     author_role="agent",
                     at_ms=final_event.timestamp_ms or last_ms or started_ms,
-                    text=final_text,
-                    context=not _in_window(final_event.timestamp_ms, window),
+                    text=bounded_final,
                     source_ref=_source_ref(final_event),
                 )
             )
         elif readable:
             final_event, final_text, _ = readable[-1]
+            bounded_final, dropped = bound_block_text(final_text, MAX_BLOCK_TEXT)
+            if dropped:
+                warnings.append(f"block_text_omitted chars={dropped}")
             blocks.append(
                 _block(
                     kind="agent_message",
                     author_role="agent",
                     at_ms=final_event.timestamp_ms or last_ms or started_ms,
-                    text=final_text,
-                    context=not _in_window(final_event.timestamp_ms, window),
+                    text=bounded_final,
                     source_ref=_source_ref(final_event),
                 )
             )
-            warnings.append(f"incomplete_turn session={session_id} turn={user.uuid}")
+            if not explicit_cancels:
+                warnings.append(f"incomplete_turn session={session_id} turn={user.uuid}")
         else:
-            warnings.append(f"incomplete_turn session={session_id} turn={user.uuid} no_readable_text")
+            if not explicit_cancels:
+                warnings.append(f"incomplete_turn session={session_id} turn={user.uuid} no_readable_text")
+
+        if len(blocks) > MAX_BLOCKS:
+            dropped_blocks = len(blocks) - MAX_BLOCKS
+            if blocks[-1].get("kind") == "agent_message":
+                blocks = [*blocks[: MAX_BLOCKS - 1], blocks[-1]]
+            else:
+                blocks = blocks[:MAX_BLOCKS]
+            warnings.append(f"blocks_omitted count={dropped_blocks}")
 
         delegations = self._delegations(
-            session_id=session_id,
             events=events,
-            sidechains=sidechains,
-            window=window,
+            project_dir=user.path.parent,
+            sidechain_lookup=sidechain_lookup,
+            warnings=warnings,
         )
-        for delegation in delegations:
-            text = _delegation_text(delegation)
-            if text:
-                blocks.append(
-                    _block(
-                        kind="delegation",
-                        author_role="agent",
-                        at_ms=delegation.get("at_ms") or last_ms or started_ms,
-                        text=text,
-                        context=not _in_window(delegation.get("at_ms"), window),
-                        source_ref=(delegation.get("source_refs") or [None])[0],
-                    )
-                )
 
         if started_ms is None:
-            # The turn could not be window-matched without an event timestamp;
-            # this warning is retained for validate/diagnostic output.
             started_ms = 0
-            warnings.append(f"orphan_timestamp session={session_id} turn={user.uuid}")
+            warnings.append(f"missing_event_timestamp session={session_id} turn={user.uuid}")
 
         ended_ms = last_ms or started_ms
         if duration_ms is not None:
             ended_ms = max(ended_ms, started_ms + duration_ms)
         elif not terminal and next_user_ts is not None:
-            # A missing turn_duration makes the next real user input the
-            # deterministic boundary for an incomplete turn.
             ended_ms = max(ended_ms, next_user_ts)
         if ended_ms <= started_ms:
-            # The public schema uses a strict start/end ordering.  A
-            # user-only or zero-duration source turn still has one observable
-            # event, so represent it as a one-millisecond interval rather
-            # than dropping the otherwise valid partial slice.
             ended_ms = started_ms + 1
 
-        completeness_partial = not terminal
         turn_warnings = _aggregate_warnings(warnings)
-        if any(_is_compact_or_noise(event.data) for event in events):
-            # Noise is intentionally omitted rather than making a healthy
-            # turn partial; source_meta records the omission count.
-            pass
-        # Missing timestamps on compact/file-history records and other source
-        # noise do not affect the retained turn.  Only a missing timestamp on
-        # a retained user/assistant record (or a warning already scoped to the
-        # turn) can downgrade coverage.
-        if any(
+        missing_retained_ts = any(
             event.timestamp_ms is None
             and (
                 _is_real_user(event.data)
@@ -988,51 +1224,55 @@ class ClaudeAdapter:
                 or _is_unknown_record(event.data)
             )
             for event in events
-        ):
-            completeness_partial = True
-        if warnings:
-            completeness_partial = True
+        )
+        completeness_partial = (not terminal and not explicit_cancels) or missing_retained_ts
 
         cwd = _first_value(events, "cwd", "workingDirectory", "workdir")
         project = user.path.parent.name
         title = session_title
-        # Source refs are an audit trail for retained public blocks, not a
-        # replay of every tool/system event.  Keep only refs that are already
-        # exposed by message/outcome/delegation blocks; tool-only records are
-        # represented by the structured execution summary instead.
         source_refs: List[str] = []
         for block in blocks:
             refs = block.get("source_refs") if isinstance(block, Mapping) else None
             if isinstance(refs, Sequence) and not isinstance(refs, (str, bytes)):
                 source_refs.extend(str(ref) for ref in refs if ref)
+        for delegation in delegations:
+            refs = delegation.get("source_refs") if isinstance(delegation, Mapping) else None
+            if isinstance(refs, Sequence) and not isinstance(refs, (str, bytes)):
+                source_refs.extend(str(ref) for ref in refs if ref)
         source_refs = list(dict.fromkeys(source_refs))
+
         native_id = user.uuid or _payload_hash(user.data)
-        slice_id = _stable_slice_id(self.name, session_id, native_id)
+        slice_id = stable_slice_id(self.name, session_id, "turn", native_id)
         tool_observations, summary_refs = _tool_observations(events)
         execution_evidence = build_execution_evidence(
             changed_targets=tool_observations.get("changed_targets") or [],
+            other_targets=tool_observations.get("other_targets") or [],
             checks=tool_observations.get("checks") or [],
             failures=tool_observations.get("failures") or [],
             omitted_count=tool_observations.get("omitted_count") or 0,
         )
         if tool_observations.get("source_refs"):
             execution_evidence["source_refs"] = tool_observations["source_refs"]
+
         turn_completion = "completed" if terminal else (
-            "interrupted_with_result" if explicit_cancels and has_substantive_result(
+            "interrupted_with_result"
+            if explicit_cancels
+            and has_substantive_result(
                 execution_evidence,
                 successful_commands=tool_observations.get("successful_commands", []),
+                unverified_commands=tool_observations.get("unverified_commands", []),
+                unverified_tools=tool_observations.get("unverified_tools", []),
                 completed_delegations=delegations,
-            ) else "incomplete"
+            )
+            else "incomplete"
         )
         classified = classify_warnings(turn_warnings)
         source_refs.extend(summary_refs)
         source_refs = list(dict.fromkeys(source_refs))
+        projects_root = self._projects_root()
         payload = {
             "schema_version": SCHEMA_VERSION,
             "slice_id": slice_id,
-            # ``revision`` is assigned by ConversationSlice.finalize().  An
-            # empty string would be treated by the core validator as an
-            # invalid explicit revision.
             "revision": None,
             "source": self.name,
             "conversation": {"id": session_id, "title": title},
@@ -1046,9 +1286,6 @@ class ClaudeAdapter:
                 {key: value for key, value in delegation.items() if key != "at_ms"}
                 for delegation in delegations
             ],
-            # A missing terminal message degrades the turn on its own; the
-            # warning set can degrade it further, so the stronger of the two
-            # wins rather than being flattened to ``partial``.
             "content_completeness": (
                 classified["content_completeness"]
                 if classified["content_completeness"] != "complete"
@@ -1056,19 +1293,23 @@ class ClaudeAdapter:
             ),
             "turn_completion": turn_completion,
             "provenance_trimmed": classified["provenance_trimmed"],
+            "omissions": list(dict.fromkeys(omissions)),
             "warnings": turn_warnings,
             "source_refs": source_refs,
             "source_meta": {
                 "session_id": session_id,
                 "project": project,
-                "files": sorted({str(event.path) for event in events}),
+                "files": sorted({relative_locator(projects_root, event.path) for event in events}),
                 "evidence_records": [
-                    {"ref": _source_ref(event), "locator": event.path.relative_to(self._projects_root()).as_posix(),
-                     "offset": event.offset_start, "length": event.offset_end - event.offset_start,
-                     "sha256": event.raw_hash}
-                    for event in events if any(
-                        isinstance(block, Mapping) and block.get("type") in {"tool_use", "tool_result"}
-                        for block in _content_blocks(event.data))
+                    {
+                        "ref": _source_ref(event),
+                        "locator": relative_locator(projects_root, event.path),
+                        "offset": event.offset_start,
+                        "length": event.offset_end - event.offset_start,
+                        "sha256": event.raw_hash,
+                    }
+                    for event in events
+                    if event.raw_hash is not None and _has_tool_block(event.data)
                 ],
                 "turn_duration_ms": duration_ms,
             },
@@ -1082,72 +1323,78 @@ class ClaudeAdapter:
     # ------------------------------------------------------------------
     # Sidechains and delegation handling
     # ------------------------------------------------------------------
-    def _collect_sidechains(
-        self,
-        parsed: Sequence[_ParsedFile],
-        warnings: List[str],
-    ) -> Dict[str, _Sidechain]:
-        result: Dict[str, _Sidechain] = {}
-        for item in parsed:
-            events = sorted(item.events, key=lambda event: event.order)
-            if not events:
-                continue
-            agent_id = _agent_id_from_path(item.path)
-            for event in events:
-                candidate = _first_value_from_mapping(event.data, "agentId", "agent_id", "agentID")
-                if candidate:
-                    agent_id = str(candidate)
-                    break
-            if not agent_id:
-                warnings.append(f"orphan_sidechain path={item.path.name}")
-                continue
-            initial = next((_extract_text(event.data, role="user") for event in events if _is_real_user(event.data)), None)
-            finals = [
-                (event, _extract_text(event.data, role="assistant"))
-                for event in events
-                if _is_assistant_record(event.data)
-                and _stop_reason(event.data) == "end_turn"
-                and _extract_text(event.data, role="assistant")
-            ]
-            fallback = [
-                (event, _extract_text(event.data, role="assistant"))
-                for event in events
-                if _is_assistant_record(event.data) and _extract_text(event.data, role="assistant")
-            ]
-            final_event, final_text = (finals[-1] if finals else fallback[-1] if fallback else (None, None))
-            result[agent_id] = _Sidechain(
-                agent_id=agent_id,
-                session_id=events[0].session_id,
-                initial_prompt=initial,
-                final_text=final_text,
-                final_event=final_event,
-                path=item.path,
-            )
-        return result
+    @staticmethod
+    def _sidechain_from_parsed(item: _ParsedFile) -> Optional[_Sidechain]:
+        events = sorted(item.events, key=lambda event: event.order)
+        if not events:
+            return None
+        agent_id = _agent_id_from_path(item.path)
+        for event in events:
+            candidate = _first_value_from_mapping(event.data, "agentId", "agent_id", "agentID")
+            if candidate:
+                agent_id = str(candidate)
+                break
+        if not agent_id:
+            return None
+        initial = next((_extract_text(event.data) for event in events if _is_real_user(event.data)), None)
+        finals = [
+            (event, _extract_text(event.data))
+            for event in events
+            if _is_assistant_record(event.data)
+            and _stop_reason(event.data) in _TERMINAL_STOP_REASONS
+            and _extract_text(event.data)
+        ]
+        fallback = [
+            (event, _extract_text(event.data))
+            for event in events
+            if _is_assistant_record(event.data) and _extract_text(event.data)
+        ]
+        final_event, final_text = (finals[-1] if finals else fallback[-1] if fallback else (None, None))
+        return _Sidechain(
+            agent_id=agent_id,
+            session_id=events[0].session_id,
+            initial_prompt=initial,
+            final_text=final_text,
+            final_event=final_event,
+            path=item.path,
+        )
 
     def _delegations(
         self,
         *,
-        session_id: str,
         events: Sequence[_Event],
-        sidechains: Mapping[str, _Sidechain],
-        window: Tuple[int, int],
+        project_dir: Path,
+        sidechain_lookup: Callable[[Optional[str], Path], Optional[_Sidechain]],
+        warnings: List[str],
     ) -> List[Dict[str, Any]]:
         pending_results: Dict[str, str] = {}
+        result_agent_ids: Dict[str, str] = {}
         for event in events:
             if event.data.get("type") != "user":
                 continue
+            event_tool_result = event.data.get("toolUseResult", event.data.get("tool_use_result"))
+            event_agent_id = (
+                _first_value_from_mapping(event_tool_result, "agentId", "agent_id", "agentID")
+                if isinstance(event_tool_result, Mapping)
+                else None
+            )
             for block in _content_blocks(event.data):
                 if not isinstance(block, Mapping) or block.get("type") != "tool_result":
                     continue
                 tool_id = block.get("tool_use_id") or block.get("toolUseId")
-                if tool_id:
-                    text = _flatten_tool_result(block.get("content"))
-                    if text:
-                        pending_results[str(tool_id)] = text
+                if not tool_id:
+                    continue
+                key = str(tool_id)
+                text = _flatten_tool_result(block.get("content"))
+                if text:
+                    pending_results[key] = text
+                block_agent = _first_value_from_mapping(block, "agentId", "agent_id", "agentID") or event_agent_id
+                if block_agent:
+                    result_agent_ids[key] = str(block_agent)
 
         out: List[Dict[str, Any]] = []
         seen: set[str] = set()
+        omitted = 0
         for event in events:
             if not _is_assistant_record(event.data):
                 continue
@@ -1158,44 +1405,40 @@ class ClaudeAdapter:
                 input_data = block.get("input") if isinstance(block.get("input"), Mapping) else {}
                 if not _is_delegation_tool(name, input_data):
                     continue
+                tool_id = str(block.get("id") or "")
                 agent_id = _first_value_from_mapping(block, "agentId", "agent_id", "agentID")
-                agent_id = str(agent_id) if agent_id else None
                 if not agent_id:
-                    for key in ("agentId", "agent_id", "agentID"):
-                        if input_data.get(key):
-                            agent_id = str(input_data[key])
-                            break
-                # Claude's Task tool result commonly exposes the child agent
-                # id in a later result.  Use the tool id until then; this still
-                # gives deterministic deduplication when no sidechain exists.
-                key = agent_id or str(block.get("id") or _payload_hash(block))
+                    agent_id = _first_value_from_mapping(input_data, "agentId", "agent_id", "agentID")
+                if not agent_id and tool_id:
+                    agent_id = result_agent_ids.get(tool_id)
+                agent_id = str(agent_id) if agent_id else None
+                key = agent_id or tool_id or _payload_hash(block)
                 if key in seen:
                     continue
                 seen.add(key)
-                # ``agent_path`` names which agent ran, not what it was asked
-                # to do.  Claude Code carries that as ``subagent_type``; the
-                # prompt belongs in ``task`` and nowhere else.
+                if len(out) >= MAX_DELEGATIONS:
+                    omitted += 1
+                    continue
                 agent_path = _first_value_from_mapping(input_data, "subagent_type", "agent_type")
                 agent_path = _clean_text(agent_path) if agent_path else None
                 raw_task = _first_value_from_mapping(input_data, "prompt", "description")
                 task = _clean_text(raw_task) if raw_task else None
-                task_truncated = bool(task and len(task) > _MAX_DELEGATION_TASK_LENGTH)
-                if task_truncated:
+                delegation_warnings: List[str] = []
+                if task and len(task) > _MAX_DELEGATION_TASK_LENGTH:
                     task = task[: _MAX_DELEGATION_TASK_LENGTH - 1] + "…"
-                result = pending_results.get(str(block.get("id")))
-                side = sidechains.get(agent_id) if agent_id else None
+                    delegation_warnings.append("task_truncated")
+                result = pending_results.get(tool_id) if tool_id else None
+                side = sidechain_lookup(agent_id, project_dir) if agent_id else None
                 if not result and side:
                     result = side.final_text
-                if not result and pending_results:
-                    # A malformed export may omit tool_use_id in the result;
-                    # only use a result when there is a single pending one.
-                    if len(pending_results) == 1:
-                        result = next(iter(pending_results.values()))
                 if side and result and side.final_text and _clean_text(result) == _clean_text(side.final_text):
                     result = side.final_text
+                if result and len(result) > _MAX_DELEGATION_RESULT_LENGTH:
+                    result, _ = bound_block_text(result, _MAX_DELEGATION_RESULT_LENGTH)
+                    delegation_warnings.append("result_truncated")
                 status = "complete" if result else "partial"
                 ref = _source_ref(event)
-                delegation = {
+                delegation: Dict[str, Any] = {
                     "agent_id": agent_id,
                     "agent_path": agent_path,
                     "thread_id": side.session_id if side else None,
@@ -1207,9 +1450,11 @@ class ClaudeAdapter:
                     "source_refs": [ref] if ref else [],
                     "at_ms": event.timestamp_ms,
                 }
-                if task_truncated:
-                    delegation["warnings"] = ["task_truncated"]
+                if delegation_warnings:
+                    delegation["warnings"] = delegation_warnings
                 out.append(delegation)
+        if omitted:
+            warnings.append(f"delegations_omitted count={omitted}")
         return out
 
     # ------------------------------------------------------------------
@@ -1230,9 +1475,9 @@ class ClaudeAdapter:
         from_ms = getattr(window, "from_ms", None)
         to_ms = getattr(window, "to_ms", None)
         if from_ms is None:
-            from_ms = _parse_timestamp_ms(getattr(window, "from_iso", None))
+            from_ms = parse_timestamp_ms(getattr(window, "from_iso", None))
         if to_ms is None:
-            to_ms = _parse_timestamp_ms(getattr(window, "to_iso", None))
+            to_ms = parse_timestamp_ms(getattr(window, "to_iso", None))
         return int(from_ms or 0), int(to_ms if to_ms is not None else 2**63 - 1)
 
     def _result(
@@ -1270,8 +1515,6 @@ def _session_id(data: Mapping[str, Any], path: Path) -> str:
         value = data.get(key)
         if value not in (None, ""):
             return str(value)
-    # A project session file is usually named <session-id>.jsonl.  Keep the
-    # path-derived fallback deterministic but do not expose it as a user title.
     return path.stem
 
 
@@ -1283,37 +1526,8 @@ def _agent_id_from_path(path: Path) -> Optional[str]:
     return stem or None
 
 
-def _parse_timestamp_ms(value: Any) -> Optional[int]:
-    if value in (None, ""):
-        return None
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-        # Epoch seconds are ~1e9, epoch milliseconds ~1e12.
-        if abs(number) < 100_000_000_000:
-            number *= 1000
-        return int(number)
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        return _parse_timestamp_ms(float(text))
-    except ValueError:
-        pass
-    normalised = text.replace("Z", "+00:00")
-    try:
-        dt = datetime.fromisoformat(normalised)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=_UTC)
-    return int(dt.astimezone(_UTC).timestamp() * 1000)
-
-
 def _iso_ms(value: Optional[int]) -> str:
-    dt = datetime.fromtimestamp(int(value or 0) / 1000, tz=_UTC)
-    return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return iso_from_ms(int(value or 0)) or "1970-01-01T00:00:00.000Z"
 
 
 def _in_window(timestamp_ms: Optional[int], window: Tuple[int, int]) -> bool:
@@ -1335,11 +1549,6 @@ def _format_warning(code: str, **fields: Any) -> str:
     return " ".join(parts)
 
 
-def _warning_code(value: Any) -> str:
-    text = str(value)
-    return text.split(None, 1)[0].split(":", 1)[0] if text else "warning"
-
-
 def _warning_field(value: str, name: str) -> str:
     match = re.search(rf"(?:^|\s){re.escape(name)}=([^\s]+)", value)
     return match.group(1) if match else ""
@@ -1347,8 +1556,6 @@ def _warning_field(value: str, name: str) -> str:
 
 def _contextualise_warning(value: Any, *, session: str, turn: str) -> str:
     text = str(value)
-    # Keep an existing source locator, while adding the selected turn that
-    # makes the warning actionable and prevents it from looking global.
     if "session=" not in text:
         text = f"{text} session={session}"
     if "turn=" not in text:
@@ -1363,9 +1570,7 @@ def _aggregate_warnings(values: Sequence[Any], limit: int = _MAX_WARNING_ITEMS) 
     order: List[Tuple[str, str, str, str]] = []
     for raw in values:
         text = str(raw)
-        code = _warning_code(text)
-        # Aggregate by the smallest actionable location.  Distinct selected
-        # turns remain separately addressable; repeated UUIDs/parents collapse.
+        code = warning_code(text)
         key = (code, _warning_field(text, "session"), _warning_field(text, "turn"), _warning_field(text, "path"))
         if key not in grouped:
             grouped[key] = [text, 1]
@@ -1382,8 +1587,6 @@ def _aggregate_warnings(values: Sequence[Any], limit: int = _MAX_WARNING_ITEMS) 
             rendered.append(str(first))
     if len(rendered) <= limit:
         return rendered
-    # Reserve one slot for an explicit cap marker so callers can distinguish
-    # a complete warning list from a bounded projection.
     keep = max(0, limit - 1)
     omitted = len(rendered) - keep
     return [*rendered[:keep], f"warning_summary limit={limit} omitted_count={omitted}"]
@@ -1406,51 +1609,102 @@ def _content_blocks(data: Mapping[str, Any]) -> List[Any]:
     return []
 
 
-def _extract_text(data: Mapping[str, Any], *, role: str) -> str:
+def _has_tool_block(data: Mapping[str, Any]) -> bool:
+    for block in _content_blocks(data):
+        if isinstance(block, Mapping) and block.get("type") in {"tool_use", "tool_result"}:
+            return True
+    return False
+
+
+def _is_trimmable_noise(data: Mapping[str, Any]) -> bool:
+    typ = str(data.get("type") or "").lower()
+    if typ in _TRIMMABLE_NOISE_TYPES:
+        return True
+    if data.get("isCompactSummary") or data.get("compactMetadata") or data.get("isMeta"):
+        return True
+    subtype = str(data.get("subtype") or "").lower()
+    if "compact" in subtype or "file-history" in subtype or "file_history" in subtype or subtype in {"away_summary", "turn_duration"}:
+        return True
+    return False
+
+
+def _trim_noise_record(data: Mapping[str, Any]) -> Dict[str, Any]:
+    trimmed: Dict[str, Any] = {}
+    for key in _STRUCTURAL_KEYS:
+        if key in data:
+            value = data[key]
+            if key == "compactMetadata":
+                trimmed[key] = bool(value)
+            else:
+                trimmed[key] = value
+    return trimmed
+
+
+def _extract_text_parts(data: Mapping[str, Any]) -> List[str]:
     message = _message(data)
     value = message.get("content")
     if value is None and isinstance(data.get("message"), str):
         value = data.get("message")
     if isinstance(value, str):
-        return _clean_text(value)
+        cleaned = _clean_text(value)
+        return [cleaned] if cleaned else []
     if not isinstance(value, list):
-        return ""
+        return []
     parts: List[str] = []
     for item in value:
         if isinstance(item, str):
-            parts.append(item)
+            cleaned = _clean_text(item)
+            if cleaned:
+                parts.append(cleaned)
             continue
         if not isinstance(item, Mapping):
             continue
         kind = str(item.get("type") or "").lower()
-        if kind in {
-            "text",
-            "output_text",
-            "input_text",
-        }:
+        if kind in {"text", "output_text", "input_text"}:
             text = item.get("text", item.get("value", ""))
             if isinstance(text, str):
-                parts.append(text)
-        # A bare block with a text field is accepted only for known message
-        # roles; this handles older exports without treating tool inputs as
-        # prose.
+                cleaned = _clean_text(text)
+                if cleaned:
+                    parts.append(cleaned)
         elif not kind and isinstance(item.get("text"), str):
-            parts.append(item["text"])
-    return _clean_text("\n".join(parts))
+            cleaned = _clean_text(item["text"])
+            if cleaned:
+                parts.append(cleaned)
+    return parts
+
+
+def _extract_text(data: Mapping[str, Any]) -> str:
+    return _clean_text("\n".join(_extract_text_parts(data)))
+
+
+def _extract_user_content(data: Mapping[str, Any]) -> Tuple[str, List[str], bool]:
+    """Strip host-injected wrapper parts while preserving the real user prompt."""
+
+    parts = _extract_text_parts(data)
+    if not parts:
+        return "", [], False
+    kept: List[str] = []
+    stripped_tags: List[str] = []
+    injected_parts = 0
+    for part in parts:
+        remaining, tags = strip_injected_sections(part)
+        stripped_tags.extend(tags)
+        if not remaining:
+            injected_parts += 1
+            continue
+        if is_injected_text(remaining):
+            injected_parts += 1
+            continue
+        kept.append(remaining)
+    if kept:
+        return _clean_text("\n".join(kept)), stripped_tags, False
+    return "", stripped_tags, injected_parts > 0
 
 
 def _clean_text(value: Any) -> str:
     if value is None:
         return ""
-    text = str(value).replace("\r\n", "\n").strip()
-    return text
-
-
-def _is_compact_boundary(data: Mapping[str, Any]) -> bool:
-    typ = str(data.get("type") or "").lower()
-    return typ == "compact_boundary" or (
-        typ == "system" and str(data.get("subtype") or "").lower() == "compact_boundary"
-    )
+    return str(value).replace("\r\n", "\n").strip()
 
 
 def _is_compact_or_noise(data: Mapping[str, Any]) -> bool:
@@ -1511,8 +1765,6 @@ def _is_real_user(data: Mapping[str, Any]) -> bool:
         return False
     for key in ("toolUseResult", "tool_use_result", "toolResult", "isMeta", "meta"):
         if key in data and (key not in {"isMeta", "meta"} or data.get(key)):
-            # A tool result is parsed separately for AskUserQuestion and must
-            # never become a user turn boundary.
             return False
     content = _content_value(data)
     blocks = content if isinstance(content, list) else []
@@ -1522,13 +1774,16 @@ def _is_real_user(data: Mapping[str, Any]) -> bool:
         for block in blocks
     ):
         return False
-    text = _extract_text(data, role="user")
-    if not text:
+    raw_text = _extract_text(data)
+    if not raw_text:
         return False
-    lowered = text.lstrip().lower()
+    if _TEXT_CANCEL_RE.match(raw_text):
+        return False
+    cleaned, _tags, all_injected = _extract_user_content(data)
+    if not cleaned or all_injected:
+        return False
+    lowered = cleaned.lstrip().lower()
     if any(lowered.startswith(marker) for marker in _SYSTEM_TEXT_MARKERS):
-        return False
-    if "isCompactSummary" in text or "compact_boundary" in lowered:
         return False
     return True
 
@@ -1541,8 +1796,15 @@ def _is_assistant_record(data: Mapping[str, Any]) -> bool:
     return True
 
 
+def _has_terminal_reply(events: Sequence[_Event]) -> bool:
+    for event in events:
+        if _is_assistant_record(event.data) and _stop_reason(event.data) in _TERMINAL_STOP_REASONS:
+            return True
+    return False
+
+
 def _is_explicit_cancel(data: Mapping[str, Any]) -> bool:
-    """Recognise only Claude's verified structured cancel markers."""
+    """Recognise Claude's structured and textual explicit-cancel markers."""
 
     record_type = str(data.get("type") or "").lower()
     subtype = str(data.get("subtype") or data.get("status") or "").lower()
@@ -1551,6 +1813,10 @@ def _is_explicit_cancel(data: Mapping[str, Any]) -> bool:
         "user_cancelled", "user_canceled",
     }:
         return True
+    if record_type == "user" and not _is_compact_or_noise(data):
+        raw_text = _extract_text(data)
+        if raw_text and _TEXT_CANCEL_RE.match(raw_text):
+            return True
     message = data.get("message") if isinstance(data.get("message"), Mapping) else {}
     stop = str(
         message.get("stop_reason", message.get("stopReason", data.get("stop_reason", data.get("stopReason", ""))))
@@ -1567,44 +1833,45 @@ def _stop_reason(data: Mapping[str, Any]) -> Optional[str]:
     return str(value).lower() if value not in (None, "") else None
 
 
+_DURATION_KEYS = (
+    "turn_duration",
+    "turnDuration",
+    "turn_duration_ms",
+    "turnDurationMs",
+    "duration_ms",
+    "durationMs",
+)
+
+
+def _record_duration_ms(data: Mapping[str, Any]) -> Optional[int]:
+    for key in _DURATION_KEYS:
+        if key not in data:
+            continue
+        value = data.get(key)
+        if isinstance(value, Mapping):
+            value = value.get("ms", value.get("milliseconds", value.get("durationMs")))
+        if isinstance(value, bool) or value in (None, ""):
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if number < 1000 and isinstance(value, float):
+            number *= 1000
+        return max(0, int(number))
+    return None
+
+
 def _turn_duration_ms(events: Sequence[_Event]) -> Optional[int]:
-    keys = (
-        "turn_duration",
-        "turnDuration",
-        "turn_duration_ms",
-        "turnDurationMs",
-        "duration_ms",
-        "durationMs",
-    )
     for event in events:
-        for key in keys:
-            if key not in event.data:
-                continue
-            value = event.data.get(key)
-            if isinstance(value, Mapping):
-                value = value.get("ms", value.get("milliseconds", value.get("durationMs")))
-            if isinstance(value, bool) or value in (None, ""):
-                continue
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
-                continue
-            # Duration fields in Claude exports are milliseconds.  Permit
-            # fractional seconds only when the value is clearly in seconds.
-            if number < 1000 and isinstance(value, float):
-                number *= 1000
-            return max(0, int(number))
+        found = _record_duration_ms(event.data)
+        if found is not None:
+            return found
     return None
 
 
 def _is_unknown_record(data: Mapping[str, Any]) -> bool:
-    """Return whether a mapping has a source record type we do not model.
-
-    Known system/compact/tool records are intentionally allowed to be
-    omitted from public blocks.  A genuinely new type is different: when it
-    overlaps a selected turn/window it must leave a partial diagnostic rather
-    than silently looking complete.
-    """
+    """Return whether a mapping has a source record type we do not model."""
 
     value = data.get("type")
     if value in (None, ""):
@@ -1636,7 +1903,6 @@ def _summary_values(value: Any, keys: Sequence[str]) -> List[str]:
                 text = _clean_text(item)
                 if text:
                     result.append(text)
-        # Claude commonly nests tool output under result/data/output/content.
         for key in ("arguments", "input", "result", "data", "output", "content", "details"):
             nested = value.get(key)
             if isinstance(nested, Mapping) or isinstance(nested, (list, tuple, set)):
@@ -1649,8 +1915,8 @@ def _summary_values(value: Any, keys: Sequence[str]) -> List[str]:
     return result
 
 
-def _shell_command(input_data: Mapping[str, Any]) -> str:
-    """Return the bounded command a shell-style tool was asked to run."""
+def _shell_command_raw(input_data: Mapping[str, Any]) -> str:
+    """Return the untruncated command a shell-style tool was asked to run."""
 
     for key in ("command", "cmd", "script"):
         value = input_data.get(key)
@@ -1658,11 +1924,11 @@ def _shell_command(input_data: Mapping[str, Any]) -> str:
             value = " ".join(str(part) for part in value)
         text = re.sub(r"\s+", " ", str(value or "")).strip()
         if text:
-            return text[:_MAX_COMMAND_LENGTH]
+            return text
     return ""
 
 
-def _bounded_summary_values(values: Iterable[str], limit: int = 100) -> Tuple[List[str], int]:
+def _bounded_summary_values(values: Iterable[str], limit: int = MAX_SUMMARY_ITEMS) -> Tuple[List[str], int]:
     seen: set[str] = set()
     output: List[str] = []
     omitted = 0
@@ -1670,8 +1936,6 @@ def _bounded_summary_values(values: Iterable[str], limit: int = 100) -> Tuple[Li
         text = re.sub(r"\s+", " ", str(value)).strip()
         if not text:
             continue
-        # Paths/check names are intentionally short; avoid accidentally
-        # copying command output or an environment blob into the summary.
         if len(text) > 512:
             text = text[:511] + "…"
         if text in seen:
@@ -1688,18 +1952,20 @@ def _tool_observations(events: Sequence[_Event]) -> Tuple[Dict[str, Any], List[s
     """Project raw deterministic tool facts before they are classified."""
 
     changed: List[str] = []
-    checks: List[str] = []
+    other: List[str] = []
+    # Each entry carries (display_check, is_command, full_check_for_priority).
+    checks: List[Tuple[str, bool, str]] = []
     failures: List[str] = []
     successful_commands: List[str] = []
+    unverified_commands: List[str] = []
+    unverified_tools: List[str] = []
     refs: List[str] = []
     omitted = 0
     edit_tools = {"edit", "write", "multiedit", "notebookedit", "apply_patch", "patch"}
-    check_tools = {"test", "pytest", "check", "lint", "verify", "typecheck"}
-    # Claude Code runs every test through a general shell tool, so the tool
-    # name proves nothing and the command has to be read.
     shell_tools = {"bash", "shell", "sh", "zsh", "exec", "run_command",
                    "run_terminal_cmd", "terminal"}
     delegation_tools = {"task", "agent", "delegate", "spawn", "subagent", "run_subagent"}
+    edit_path_keys = ("changed_targets", "changed_files", "files", "paths", "file_path", "path", "file", "filename", "target")
 
     results: Dict[str, List[Mapping[str, Any]]] = {}
     result_refs: Dict[str, List[str]] = {}
@@ -1718,6 +1984,7 @@ def _tool_observations(events: Sequence[_Event]) -> Tuple[Dict[str, Any], List[s
                 envelope["details"] = details
             results.setdefault(identity, []).append(envelope)
             result_refs.setdefault(identity, []).append(_source_ref(event))
+
     seen: set[str] = set()
     for event in events:
         if not _is_assistant_record(event.data):
@@ -1735,16 +2002,27 @@ def _tool_observations(events: Sequence[_Event]) -> Tuple[Dict[str, Any], List[s
             input_data = block.get("input") if isinstance(block.get("input"), Mapping) else {}
             matched = results.get(identity, []) if identity else []
             state = paired_status(block, matched)
-            command = _shell_command(input_data) if lowered in shell_tools else ""
-            label = command or name
-            checks.append(f"{label}: {state}")
+            raw_command = _shell_command_raw(input_data) if lowered in shell_tools else ""
+            display_command = raw_command[:_MAX_COMMAND_LENGTH] if raw_command else ""
+            label = display_command or name
+            full_label = raw_command or name
+            checks.append((f"{label}: {state}", bool(raw_command), f"{full_label}: {state}"))
             refs.extend([_source_ref(event), *result_refs.get(identity, [])])
             if state == "passed":
-                if command:
-                    successful_commands.append(f"{command}: passed")
+                if raw_command:
+                    successful_commands.append(f"{raw_command}: passed")
+                else:
+                    unverified_tools.append(name)
                 if lowered in edit_tools:
-                    changed.extend(_summary_values(input_data, ("changed_targets", "changed_files", "files", "paths", "file_path", "path", "file", "filename", "target")))
+                    changed.extend(_summary_values(input_data, edit_path_keys))
                 changed.extend(_summary_values(input_data, ("changed_targets", "changed_files")))
+            elif state in {"unknown", "pending"}:
+                if raw_command:
+                    unverified_commands.append(f"{raw_command}: {state}")
+                else:
+                    unverified_tools.append(name)
+                if lowered in edit_tools:
+                    other.extend(_summary_values(input_data, edit_path_keys))
             if state in {"failed", "interrupted"}:
                 result = next((r for r in matched if paired_status(r, []) == state), matched[-1] if matched else block)
                 failures.append(f"{label}: {state}: {failure_text(result)}")
@@ -1755,15 +2033,22 @@ def _tool_observations(events: Sequence[_Event]) -> Tuple[Dict[str, Any], List[s
                 failures.append(f"unmatched tool result {identity}: {failure_text(values[-1])}")
                 refs.extend(result_refs[identity])
 
-    changed_values, changed_omitted = _bounded_summary_values(changed)
-    check_values, check_omitted = _bounded_summary_values(checks)
+    clean_changed, non_path_changed, dropped_changed = partition_targets(changed)
+    other.extend(non_path_changed)
+    changed_values, changed_omitted = _bounded_summary_values(clean_changed)
+    other_values, other_omitted = _bounded_summary_values(other)
+    checks.sort(key=lambda item: evidence_priority(item[2], command=item[1]))
+    check_values, check_omitted = _bounded_summary_values(item[0] for item in checks)
     failure_values, failure_omitted = _bounded_summary_values(failures)
     summary = {
         "changed_targets": changed_values,
+        "other_targets": other_values,
         "checks": check_values,
         "failures": failure_values,
         "successful_commands": list(dict.fromkeys(successful_commands)),
-        "omitted_count": omitted + changed_omitted + check_omitted + failure_omitted,
+        "unverified_commands": list(dict.fromkeys(unverified_commands)),
+        "unverified_tools": list(dict.fromkeys(unverified_tools)),
+        "omitted_count": omitted + dropped_changed + changed_omitted + other_omitted + check_omitted + failure_omitted,
     }
     return summary, list(dict.fromkeys(refs))
 
@@ -1801,7 +2086,7 @@ def _ask_question_tools(data: Mapping[str, Any]) -> Dict[str, List[str]]:
 def _ask_answer_blocks(
     event: _Event,
     pending: Mapping[str, Sequence[str]],
-    window: Tuple[int, int],
+    warnings: List[str],
 ) -> List[Dict[str, Any]]:
     data = event.data
     if str(data.get("type") or "").lower() != "user":
@@ -1827,16 +2112,11 @@ def _ask_answer_blocks(
     for tool_id, value in candidates:
         if tool_id is not None and tool_id not in pending:
             continue
-        # Claude also emits a top-level ``toolUseResult`` object for Bash and
-        # other tools.  Only an object carrying an answer-like field (or a
-        # textual "answered:" result) is eligible for AskUserQuestion
-        # promotion; stdout/stderr wrappers must never become human text.
         if tool_id is None and not _looks_like_ask_answer(value):
             continue
         answers = _extract_answers(value)
         if not answers:
             continue
-        questions = list(pending.get(tool_id or "", ()))
         lines: List[str] = []
         if isinstance(answers, Mapping):
             for key, answer in answers.items():
@@ -1851,14 +2131,15 @@ def _ask_answer_blocks(
             lines.append(_clean_text(answers))
         if not lines:
             continue
-        text = "\n".join(lines)
+        bounded, dropped = bound_block_text("\n".join(lines), MAX_BLOCK_TEXT)
+        if dropped:
+            warnings.append(f"block_text_omitted chars={dropped}")
         blocks.append(
             _block(
                 kind="message",
                 author_role="self",
                 at_ms=event.timestamp_ms,
-                text=text,
-                context=not _in_window(event.timestamp_ms, window),
+                text=bounded,
                 source_ref=_source_ref(event),
             )
         )
@@ -1881,7 +2162,6 @@ def _extract_answers(value: Any) -> Any:
         for key in ("answers", "answer", "responses", "response", "selected"):
             if key in value:
                 return value[key]
-        # Some exports put the answer under a nested result object.
         for key in ("result", "data", "output"):
             if key in value:
                 nested = _extract_answers(value[key])
@@ -1901,7 +2181,6 @@ def _extract_answers(value: Any) -> Any:
         text = value.strip()
         if not text:
             return None
-        # Prefer a JSON object embedded in known tool-result prose.
         candidates = [text]
         match = re.search(r"(\{.*\})", text, flags=re.DOTALL)
         if match:
@@ -1914,8 +2193,6 @@ def _extract_answers(value: Any) -> Any:
             extracted = _extract_answers(decoded)
             if extracted not in (None, "", {}, []):
                 return extracted
-        # Claude has emitted strings such as ``User answered: Choice A``;
-        # preserve the answer while dropping the wrapper label.
         match = re.match(r"(?:user\s+)?answered(?:\s+the\s+questions?)?\s*:\s*(.*)$", text, re.I | re.S)
         if match:
             return match.group(1).strip()
@@ -1929,12 +2206,23 @@ def _flatten_tool_result(value: Any) -> str:
     if isinstance(value, str):
         return _clean_text(value)
     if isinstance(value, Mapping):
+        kind = str(value.get("type") or "").lower()
+        if kind in {"text", "output_text", "input_text"}:
+            text = value.get("text", value.get("value"))
+            if isinstance(text, str):
+                return _clean_text(text)
+        for key in ("text", "content", "result", "output", "message"):
+            if key in value:
+                flattened = _flatten_tool_result(value[key])
+                if flattened:
+                    return flattened
         answers = _extract_answers(value)
         if answers is not value:
             return _flatten_tool_result(answers)
         return ""
     if isinstance(value, list):
-        return _clean_text("\n".join(_flatten_tool_result(item) for item in value if _flatten_tool_result(item)))
+        parts = [part for part in (_flatten_tool_result(item) for item in value) if part]
+        return _clean_text("\n".join(parts))
     return _clean_text(value)
 
 
@@ -1952,14 +2240,6 @@ def _is_delegation_tool(name: str, input_data: Mapping[str, Any]) -> bool:
         input_data.get(key)
         for key in ("agentId", "agent_id", "agentID", "subagent_type", "agent_type")
     )
-
-
-def _delegation_text(delegation: Mapping[str, Any]) -> str:
-    target = _clean_text(delegation.get("task"))
-    result = _clean_text(delegation.get("result"))
-    if target and result:
-        return f"委托：{target}\n结果：{result}"
-    return target or result
 
 
 def _session_title(events: Sequence[_Event]) -> Optional[str]:
@@ -1985,11 +2265,6 @@ def _session_title(events: Sequence[_Event]) -> Optional[str]:
 def _source_ref(event: _Event) -> str:
     native = event.uuid or str(event.line_no)
     return f"{event.source}:{event.session_id}:{native}"
-
-
-def _stable_slice_id(source: str, session_id: str, native_id: str) -> str:
-    payload = f"{source}{session_id}turn{native_id}".encode("utf-8")
-    return "SLC-" + hashlib.sha256(payload).hexdigest()
 
 
 def _payload_hash(value: Any) -> str:
@@ -2022,20 +2297,18 @@ def _block(
     author_role: str,
     at_ms: Optional[int],
     text: str,
-    context: bool,
     source_ref: Optional[str],
 ) -> Dict[str, Any]:
     cleaned = _clean_text(text)
-    block: Dict[str, Any] = {
+    return {
         "kind": kind,
         "author_role": author_role,
         "origin": classify_origin(author_role, cleaned),
         "at": _iso_ms(at_ms),
         "text": cleaned,
-        "context": bool(context),
+        "context": False,
         "source_refs": [source_ref] if source_ref else [],
     }
-    return block
 
 
 __all__ = ["ClaudeAdapter"]

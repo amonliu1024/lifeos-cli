@@ -8,14 +8,11 @@ never imports Pi, invokes its CLI or reads credentials and settings.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from .evidence import record_locator
 from .core import AdapterResult, adapter_cache_generation
 from .responses import (
     SourceProfile,
@@ -25,10 +22,20 @@ from .responses import (
     normalize_sessions,
     parse_timestamp,
 )
+from .scan_io import (
+    can_skip_unchanged_file,
+    checkpoint_payload,
+    read_jsonl_records,
+    relative_locator,
+    sha256_canonical,
+    stat_fields,
+    try_reuse_checkpoint,
+    validate_scan_window,
+)
 
 
 ADAPTER_NAME = "pi"
-ADAPTER_VERSION = "1"
+ADAPTER_VERSION = "2"
 SOURCE_FORMAT = "pi-session-jsonl-v2-v3"
 _SUPPORTED_SESSION_VERSIONS = {2, 3}
 _NOISE_TYPES = frozenset(
@@ -45,7 +52,9 @@ _NOISE_TYPES = frozenset(
     }
 )
 _TOOL_TYPES = frozenset({"pi_bash_execution", "pi_tool_call", "pi_tool_result"})
-_TERMINAL_PARTIAL_REASONS = {"length", "error"}
+_TERMINAL_COMPLETE_REASONS = {"stop", "end_turn", "stop_sequence"}
+_TERMINAL_PARTIAL_REASONS = {"length", "max_tokens", "error"}
+_INTERMEDIATE_REASONS = {"", "toolUse", "tool_use"}
 
 
 @dataclass
@@ -61,22 +70,9 @@ class _FileRead:
     malformed: bool
     projection_warnings: List[str]
     turn_warnings: Dict[str, List[str]]
-
-
-def _canonical_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-def _sha(value: Any) -> str:
-    payload = value if isinstance(value, bytes) else _canonical_json(value).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
-
-
-def _relative_locator(root: Path, path: Path) -> str:
-    try:
-        return path.relative_to(root).as_posix()
-    except ValueError:
-        return path.name
+    turn_quality_flags: Dict[str, List[str]] = field(default_factory=dict)
+    turn_partial: set[str] = field(default_factory=set)
+    pruned_branches: int = 0
 
 
 def _text_blocks(value: Any) -> List[Mapping[str, str]]:
@@ -126,25 +122,74 @@ def _message_role(record: Mapping[str, Any]) -> str:
 def _changed_targets(tool_name: str, arguments: Any) -> List[str]:
     """Project only Pi built-in write targets, never edit bodies."""
 
-    if tool_name not in {"edit", "write"} or not isinstance(arguments, Mapping):
+    if tool_name.lower() not in {"edit", "write", "write_file", "edit_file", "multiedit"} or not isinstance(arguments, Mapping):
         return []
-    path = clean_text(arguments.get("path"))
+    path = clean_text(arguments.get("path") or arguments.get("file_path"))
     return [path] if path else []
+
+
+def _active_branch_ids(
+    entries: Sequence[Mapping[str, Any]],
+    by_id: Mapping[str, Mapping[str, Any]],
+    turn_for: Any,
+) -> Tuple[set[str], int]:
+    """Keep entries on the active leaf lineage (plus same-turn branch_summary links).
+
+    Rolled-back or abandoned user branches in Pi's ``/tree`` history are not
+    ancestors of the active leaf and are excluded so rolled-back prompts and
+    errors do not reappear as active turns.
+    """
+
+    if not entries:
+        return set(), 0
+    leaf = entries[-1]
+    kept: set[str] = set()
+    queue: List[str] = [clean_text(leaf.get("id"))]
+    # Walk parentId back to root; when a branch_summary on the active lineage
+    # summarises a retry under the *same* user turn, keep that branch's tool
+    # evidence as well.
+    while queue:
+        current_id = queue.pop()
+        if not current_id or current_id in kept:
+            continue
+        node = by_id.get(current_id)
+        if node is None:
+            continue
+        kept.add(current_id)
+        parent_id = clean_text(node.get("parentId"))
+        if parent_id and parent_id in by_id and parent_id not in kept:
+            queue.append(parent_id)
+        if str(node.get("type") or "").strip() == "branch_summary":
+            from_id = clean_text(node.get("fromId"))
+            if from_id and from_id in by_id and from_id not in kept:
+                if turn_for(node) and turn_for(node) == turn_for(by_id[from_id]):
+                    queue.append(from_id)
+
+    pruned_users = sum(
+        1
+        for entry in entries
+        if entry.get("type") == "message"
+        and _message_role(entry) == "user"
+        and clean_text(entry.get("id")) not in kept
+    )
+    return kept, pruned_users
 
 
 def _project_records(
     records: Sequence[Mapping[str, Any]], locator: str
-) -> Tuple[List[Mapping[str, Any]], List[str], Dict[str, List[str]]]:
+) -> Tuple[List[Mapping[str, Any]], List[str], Dict[str, List[str]], Dict[str, List[str]], set[str], int]:
     warnings: List[str] = []
     turn_warnings: Dict[str, List[str]] = {}
+    turn_quality_flags: Dict[str, List[str]] = {}
+    turn_partial: set[str] = set()
     terminal_reasons: Dict[str, str] = {}
     header = next((item for item in records if item.get("type") == "session"), None)
     if header is None:
         warnings.append(f"missing_session_header:{locator}")
-        session_id = f"file-{_sha(locator)[:24]}"
+        session_id = f"file-{sha256_canonical(locator)[:24]}"
         workspace = None
     else:
-        session_id = clean_text(header.get("id")) or f"file-{_sha(locator)[:24]}"
+        session_id = clean_text(header.get("id")) or f"file-{sha256_canonical(locator)[:24]}"
         workspace = clean_text(header.get("cwd")) or None
         version = header.get("version")
         if version not in _SUPPORTED_SESSION_VERSIONS:
@@ -209,6 +254,16 @@ def _project_records(
             turn_cache[value] = resolved
         return resolved
 
+    active_ids, pruned_branches = _active_branch_ids(entries, by_id, turn_for)
+    # Keep session_info title updates regardless of branch position, and prune
+    # abandoned message branches.
+    active_entries = [
+        entry
+        for entry in entries
+        if str(entry.get("type") or "").strip() == "session_info"
+        or clean_text(entry.get("id")) in active_ids
+    ]
+
     projected: List[Mapping[str, Any]] = [
         {
             "timestamp": iso_from_ms(_entry_timestamp(header or {})),
@@ -221,7 +276,7 @@ def _project_records(
         }
     ]
 
-    for record in entries:
+    for record in active_entries:
         entry_type = str(record.get("type") or "").strip()
         entry_id = clean_text(record.get("id"))
         timestamp = iso_from_ms(_entry_timestamp(record))
@@ -263,6 +318,7 @@ def _project_records(
             if role == "user":
                 if turn_id and _has_image_block(message.get("content")):
                     turn_warnings.setdefault(turn_id, []).append("pi_image_content_unparsed")
+                    turn_quality_flags.setdefault(turn_id, []).append("has_unparsed_media")
                 projected.append(
                     {
                         "timestamp": timestamp,
@@ -280,6 +336,7 @@ def _project_records(
                 content = message.get("content")
                 if turn_id and _has_image_block(content):
                     turn_warnings.setdefault(turn_id, []).append("pi_image_content_unparsed")
+                    turn_quality_flags.setdefault(turn_id, []).append("has_unparsed_media")
                 text = _text_blocks(content)
                 stop_reason = str(message.get("stopReason") or "").strip()
                 if text:
@@ -288,7 +345,7 @@ def _project_records(
                         "role": "assistant",
                         "content": text,
                     }
-                    if stop_reason in {"stop", "length"}:
+                    if stop_reason in _TERMINAL_COMPLETE_REASONS or stop_reason in {"length", "max_tokens"}:
                         payload["phase"] = "final"
                     projected.append(
                         {
@@ -346,22 +403,23 @@ def _project_records(
                             },
                         }
                     )
-                if turn_id and stop_reason not in {"", "toolUse"}:
+                if turn_id and stop_reason not in _INTERMEDIATE_REASONS:
                     terminal_reasons[turn_id] = stop_reason
                 continue
             if role == "toolResult":
                 details = message.get("details")
-                status = "error" if message.get("isError") is True else "complete"
+                is_error = message.get("isError") is True
                 payload = {
                     **base_payload,
                     "type": "pi_tool_result",
                     "call_id": clean_text(message.get("toolCallId")) or None,
                     "name": clean_text(message.get("toolName")) or "tool",
-                    "status": status,
+                    "isError": is_error,
                     "output": _text_blocks(message.get("content")),
                     "details": details if isinstance(details, (Mapping, list, tuple)) else None,
                 }
-                if status == "error":
+                if is_error:
+                    payload["status"] = "error"
                     payload["error"] = f"{payload['name']} failed"
                 projected.append(
                     {
@@ -448,13 +506,11 @@ def _project_records(
 
     for turn_id, reason in terminal_reasons.items():
         if reason in _TERMINAL_PARTIAL_REASONS:
-            turn_warnings.setdefault(turn_id, []).append(
-                f"pi_assistant_stop_reason:{reason}"
-            )
-        elif reason not in {"stop", "aborted"}:
-            turn_warnings.setdefault(turn_id, []).append(
-                f"pi_unknown_stop_reason:{reason}"
-            )
+            turn_warnings.setdefault(turn_id, []).append(f"pi_assistant_stop_reason:{reason}")
+            turn_partial.add(turn_id)
+        elif reason not in (_TERMINAL_COMPLETE_REASONS | {"aborted"}):
+            turn_warnings.setdefault(turn_id, []).append(f"pi_unknown_stop_reason:{reason}")
+            turn_partial.add(turn_id)
     originals = {str(record.get("id")): record.get("_evidence_record") for record in records if record.get("id")}
     for record in projected:
         identity = str(record.get("id") or "")
@@ -464,101 +520,34 @@ def _project_records(
             original = candidates[0] if len(candidates) == 1 else None
         if original:
             record["_evidence_record"] = original
-    return projected, warnings, turn_warnings
+    return projected, warnings, turn_warnings, turn_quality_flags, turn_partial, pruned_branches
 
 
 def _read_jsonl(path: Path, root: Path) -> _FileRead:
-    records: List[Mapping[str, Any]] = []
-    last_hash: Optional[str] = None
-    min_timestamp_ms: Optional[int] = None
-    max_timestamp_ms: Optional[int] = None
-    incomplete_tail = False
-    malformed = False
-    locator = _relative_locator(root, path)
-
-    with path.open("rb") as handle:
-        position = 0
-        while True:
-            raw_line = handle.readline()
-            if not raw_line:
-                break
-            start = position
-            position += len(raw_line)
-            stripped = raw_line.strip()
-            if not stripped:
-                continue
-            try:
-                decoded = json.loads(stripped.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                if handle.peek(1) == b"":
-                    incomplete_tail = True
-                else:
-                    malformed = True
-                continue
-            if not isinstance(decoded, Mapping):
-                malformed = True
-                continue
-            records.append({**decoded, "_evidence_record": record_locator(locator, raw_line, start)})
-            last_hash = _sha(decoded)
-            timestamp_ms = _entry_timestamp(decoded)
-            if timestamp_ms is not None:
-                min_timestamp_ms = min(min_timestamp_ms or timestamp_ms, timestamp_ms)
-                max_timestamp_ms = max(max_timestamp_ms or timestamp_ms, timestamp_ms)
-
-    projected, projection_warnings, turn_warnings = _project_records(records, locator)
-    if incomplete_tail:
+    locator = relative_locator(root, path)
+    scanned = read_jsonl_records(path, locator, timestamp_fn=_entry_timestamp)
+    projected, projection_warnings, turn_warnings, turn_quality_flags, turn_partial, pruned_branches = _project_records(
+        scanned.records, locator
+    )
+    if scanned.incomplete_tail:
         projection_warnings.append(f"incomplete_tail:{locator}")
-    if malformed:
+    if scanned.malformed:
         projection_warnings.append(f"malformed_record:{locator}")
     return _FileRead(
         path=path,
         locator=locator,
-        records=records,
+        records=scanned.records,
         projected=projected,
-        last_hash=last_hash,
-        min_timestamp_ms=min_timestamp_ms,
-        max_timestamp_ms=max_timestamp_ms,
-        incomplete_tail=incomplete_tail,
-        malformed=malformed,
+        last_hash=scanned.last_hash,
+        min_timestamp_ms=scanned.min_timestamp_ms,
+        max_timestamp_ms=scanned.max_timestamp_ms,
+        incomplete_tail=scanned.incomplete_tail,
+        malformed=scanned.malformed,
         projection_warnings=projection_warnings,
         turn_warnings=turn_warnings,
-    )
-
-
-def _stat_matches(path: Path, entry: Mapping[str, Any]) -> bool:
-    try:
-        current = path.stat()
-        return bool(
-            int(entry.get("size")) == current.st_size
-            and int(entry.get("mtime_ns")) == current.st_mtime_ns
-            and int(entry.get("ctime_ns")) == current.st_ctime_ns
-            and (entry.get("inode") is None or int(entry.get("inode")) == current.st_ino)
-        )
-    except (OSError, TypeError, ValueError):
-        return False
-
-
-def _checkpoint_max_event_ms(entry: Mapping[str, Any]) -> Optional[int]:
-    value = entry.get("last_event_ms", entry.get("max_event_ms"))
-    try:
-        return int(value) if value is not None else None
-    except (TypeError, ValueError):
-        return None
-
-
-def _can_skip_unchanged_file(
-    path: Path, entry: Mapping[str, Any], from_ms: int, to_ms: int
-) -> bool:
-    if entry.get("incomplete_tail") or entry.get("malformed") or not _stat_matches(path, entry):
-        return False
-    max_event_ms = _checkpoint_max_event_ms(entry)
-    try:
-        min_event_ms = int(entry.get("first_event_ms")) if entry.get("first_event_ms") is not None else None
-    except (TypeError, ValueError):
-        min_event_ms = None
-    return bool(
-        (max_event_ms is not None and max_event_ms < from_ms)
-        or (min_event_ms is not None and min_event_ms >= to_ms)
+        turn_quality_flags=turn_quality_flags,
+        turn_partial=turn_partial,
+        pruned_branches=pruned_branches,
     )
 
 
@@ -585,16 +574,12 @@ class PiAdapter:
             return []
         return sorted(
             (path for path in self.root.rglob("*.jsonl") if path.is_file()),
-            key=lambda path: _relative_locator(self.root, path),
+            key=lambda path: relative_locator(self.root, path),
         )
 
     def _checkpoint_entry(self, read: _FileRead) -> Dict[str, Any]:
-        stat = read.path.stat()
         return {
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-            "ctime_ns": stat.st_ctime_ns,
-            "inode": stat.st_ino,
+            **stat_fields(read.path),
             "last_hash": read.last_hash,
             "first_event_ms": read.min_timestamp_ms,
             "last_event_ms": read.max_timestamp_ms,
@@ -603,24 +588,12 @@ class PiAdapter:
         }
 
     def scan(self, request: Any) -> AdapterResult:
-        window = getattr(request, "window", None)
-        from_ms = getattr(window, "from_ms", None)
-        to_ms = getattr(window, "to_ms", None)
-        if from_ms is None or to_ms is None:
-            return AdapterResult(
-                source=self.name,
-                status="failed",
-                error={"code": "invalid_window", "message": "Pi scan requires a UTC TimeWindow"},
-                stats={"files_examined": 0, "records_examined": 0, "slices": 0},
-            )
-        from_ms, to_ms = int(from_ms), int(to_ms)
-        if from_ms >= to_ms:
-            return AdapterResult(
-                source=self.name,
-                status="failed",
-                error={"code": "invalid_window", "message": "from_ms must be less than to_ms"},
-                stats={"files_examined": 0, "records_examined": 0, "slices": 0},
-            )
+        bounds, invalid = validate_scan_window(
+            request, self.name, message="Pi scan requires a UTC TimeWindow"
+        )
+        if invalid is not None or bounds is None:
+            return invalid  # type: ignore[return-value]
+        from_ms, to_ms = bounds
         previous_checkpoint = getattr(request, "checkpoint", None)
         previous_checkpoint = previous_checkpoint if isinstance(previous_checkpoint, Mapping) else {}
         if not self.root.exists() or not self.root.is_dir():
@@ -638,75 +611,36 @@ class PiAdapter:
 
         includes = [str(value) for value in getattr(request, "includes", ())]
         all_paths = self._files()
+        file_map = {relative_locator(self.root, path): path for path in all_paths}
+        expected_scope = {"from_ms": from_ms, "to_ms": to_ms, "includes": sorted(includes)}
+        reused = try_reuse_checkpoint(
+            previous_checkpoint=previous_checkpoint,
+            source=self.name,
+            adapter_version=self.adapter_version,
+            cache_generation=self.cache_generation,
+            expected_scope=expected_scope,
+            file_paths=file_map,
+        )
+        if reused is not None:
+            return reused
+
         previous_files = previous_checkpoint.get("files", {})
         if not isinstance(previous_files, Mapping) or previous_checkpoint.get("cache_generation") != self.cache_generation:
             previous_files = {}
-        expected_scope = {"from_ms": from_ms, "to_ms": to_ms, "includes": sorted(includes)}
-        cached_result = previous_checkpoint.get("result")
-        if (
-            previous_checkpoint.get("version") == 2
-            and previous_checkpoint.get("source") == self.name
-            and previous_checkpoint.get("adapter_version") == self.adapter_version
-            and previous_checkpoint.get("cache_generation") == self.cache_generation
-            and previous_checkpoint.get("cacheable") is True
-            and previous_checkpoint.get("scope") == expected_scope
-            and isinstance(cached_result, Mapping)
-            and set(previous_files) == {_relative_locator(self.root, path) for path in all_paths}
-            and all(
-                isinstance(previous_files.get(_relative_locator(self.root, path)), Mapping)
-                and _stat_matches(path, previous_files[_relative_locator(self.root, path)])
-                for path in all_paths
-            )
-        ):
-            slice_ids = cached_result.get("slice_ids")
-            omission_ids = cached_result.get("omission_ids", [])
-            cached_warnings = cached_result.get("warnings", [])
-            cached_status = cached_result.get("status")
-            if (
-                cached_status in {"complete", "partial"}
-                and isinstance(slice_ids, list)
-                and all(isinstance(value, str) and value.startswith("SLC-") for value in slice_ids)
-                and isinstance(omission_ids, list)
-                and all(isinstance(value, str) and value.startswith("OMN-") for value in omission_ids)
-                and isinstance(cached_warnings, list)
-            ):
-                return AdapterResult(
-                    source=self.name,
-                    status=str(cached_status),
-                    reused_slice_ids=tuple(slice_ids),
-                    reused_omission_ids=tuple(omission_ids),
-                    checkpoint=previous_checkpoint,
-                    warnings=tuple(cached_warnings),
-                    stats={
-                        "files_examined": len(all_paths),
-                        "files_read": 0,
-                        "files_skipped": len(all_paths),
-                        "records_examined": 0,
-                        "slices": len(slice_ids),
-                        "reused_from_checkpoint": len(slice_ids),
-                    },
-                )
 
-        checkpoint: Dict[str, Any] = {
-            "files": {},
-            "source": self.name,
-            "version": 2,
-            "adapter_version": self.adapter_version,
-            "cache_generation": self.cache_generation,
-        }
+        checkpoint_files: Dict[str, Dict[str, Any]] = {}
         reads: List[_FileRead] = []
         warnings: List[str] = []
         skipped_files = 0
-        for path in all_paths:
-            locator = _relative_locator(self.root, path)
+        for locator, path in file_map.items():
             previous = previous_files.get(locator)
-            if isinstance(previous, Mapping) and _can_skip_unchanged_file(path, previous, from_ms, to_ms):
-                checkpoint["files"][locator] = dict(previous)
+            if isinstance(previous, Mapping) and can_skip_unchanged_file(path, previous, from_ms, to_ms):
+                checkpoint_files[locator] = dict(previous)
                 skipped_files += 1
                 continue
             try:
                 read = _read_jsonl(path, self.root)
-                checkpoint["files"][locator] = self._checkpoint_entry(read)
+                checkpoint_files[locator] = self._checkpoint_entry(read)
             except OSError as exc:
                 warnings.append(f"read_error:{locator}:{type(exc).__name__}")
                 continue
@@ -715,22 +649,34 @@ class PiAdapter:
 
         documents = []
         turn_warnings: Dict[Tuple[str, str], List[str]] = {}
+        turn_quality_flags: Dict[Tuple[str, str], List[str]] = {}
+        turn_partial: set[Tuple[str, str]] = set()
+        session_pruned: Dict[str, int] = {}
         for read in reads:
             header = next((item for item in read.records if item.get("type") == "session"), {})
-            conversation_id = clean_text(header.get("id")) or f"file-{_sha(read.locator)[:24]}"
+            conversation_id = clean_text(header.get("id")) or f"file-{sha256_canonical(read.locator)[:24]}"
             for turn_id, values in read.turn_warnings.items():
                 turn_warnings[(conversation_id, turn_id)] = list(values)
+            for turn_id, flags in read.turn_quality_flags.items():
+                turn_quality_flags[(conversation_id, turn_id)] = list(flags)
+            for turn_id in read.turn_partial:
+                turn_partial.add((conversation_id, turn_id))
+            if read.pruned_branches:
+                session_pruned[conversation_id] = read.pruned_branches
+            source_meta: Dict[str, Any] = {
+                "source_format": SOURCE_FORMAT,
+                "session_version": header.get("version"),
+                "has_parent_session": bool(header.get("parentSession")),
+            }
+            if header.get("parentSession"):
+                source_meta["parent_session"] = str(header["parentSession"])
             documents.append(
                 build_session_document(
                     source=self.name,
                     locator=read.locator,
                     records=read.projected,
                     workspace=clean_text(header.get("cwd")) or None,
-                    source_meta={
-                        "source_format": SOURCE_FORMAT,
-                        "session_version": header.get("version"),
-                        "has_parent_session": bool(header.get("parentSession")),
-                    },
+                    source_meta=source_meta,
                     incomplete_tail=read.incomplete_tail,
                     malformed=read.malformed,
                 )
@@ -753,13 +699,20 @@ class PiAdapter:
             item = dict(raw_slice)
             conversation = item.get("conversation") if isinstance(item.get("conversation"), Mapping) else {}
             native = item.get("native_unit") if isinstance(item.get("native_unit"), Mapping) else {}
-            extra = turn_warnings.get((str(conversation.get("id")), str(native.get("id"))), [])
+            cid = str(conversation.get("id"))
+            key = (cid, str(native.get("id")))
+            extra = turn_warnings.get(key, [])
+            extra_flags = list(turn_quality_flags.get(key, []))
+            if session_pruned.get(cid):
+                extra_flags.append(f"pi_branches_pruned:{session_pruned[cid]}")
             if extra:
                 item["warnings"] = list(dict.fromkeys([*(item.get("warnings") or []), *extra]))
-                item["quality_flags"] = list(
-                    dict.fromkeys([*(item.get("quality_flags") or []), "pi_source_content_partial"])
-                )
-                item["content_completeness"] = "partial"
+            if key in turn_partial:
+                extra_flags.append("pi_source_content_partial")
+                if item.get("content_completeness") == "complete":
+                    item["content_completeness"] = "partial"
+            if extra_flags:
+                item["quality_flags"] = list(dict.fromkeys([*(item.get("quality_flags") or []), *extra_flags]))
             slices.append(item)
         warnings.extend(normalized.warnings)
         omissions = list(normalized.omissions)
@@ -768,21 +721,21 @@ class PiAdapter:
             status = "partial"
         if not slices and any(value.startswith("read_error:") for value in warnings):
             status = "failed"
-        warnings = list(dict.fromkeys(warnings))
-        checkpoint.update(
-            {
-                "cacheable": not any(
-                    value.startswith(("read_error:", "incomplete_tail:", "malformed_record:"))
-                    for value in warnings
-                ),
-                "scope": expected_scope,
-                "result": {
-                    "status": status,
-                    "slice_ids": [str(item.get("slice_id")) for item in slices if item.get("slice_id")],
-                    "omission_ids": [str(item.get("omission_id")) for item in omissions if item.get("omission_id")],
-                    "warnings": warnings,
-                },
-            }
+        dedup_warnings = list(dict.fromkeys(warnings))
+        checkpoint = checkpoint_payload(
+            source=self.name,
+            adapter_version=self.adapter_version,
+            cache_generation=self.cache_generation,
+            files=checkpoint_files,
+            scope=expected_scope,
+            status=status,
+            slices=slices,
+            omissions=omissions,
+            warnings=dedup_warnings,
+            cacheable=not any(
+                value.startswith(("read_error:", "incomplete_tail:", "malformed_record:"))
+                for value in dedup_warnings
+            ),
         )
         return AdapterResult(
             source=self.name,
@@ -790,7 +743,7 @@ class PiAdapter:
             slices=slices,
             omissions=omissions,
             checkpoint=checkpoint,
-            warnings=warnings,
+            warnings=dedup_warnings,
             stats={
                 "files_examined": len(all_paths),
                 "files_read": len(reads),
