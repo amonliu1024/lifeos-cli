@@ -22,7 +22,7 @@ UTC = timezone.utc
 SCHEMA_VERSION = 1
 # Shared extraction and judgment changes invalidate every source checkpoint.
 # Source-specific parser changes continue to use each adapter's own revision.
-SHARED_EXTRACTION_REVISION = 4
+SHARED_EXTRACTION_REVISION = 5
 # What a slice may claim about itself.  These names describe what the value
 # proves, not where it came from; see ``semantics`` for the classification
 # rules the adapters apply when producing them.
@@ -141,15 +141,34 @@ def _canonicalise(value: Any) -> Any:
     return value
 
 
+def _json_default(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return _iso_millis(value)
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, Mapping):
+        return {str(key): value[key] for key in sorted(value, key=lambda item: str(item))}
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def canonical_json(value: Any) -> str:
     """Serialise a public object using the revision canonicalisation rules."""
 
-    return json.dumps(
-        _canonicalise(value),
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    try:
+        return json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=_json_default,
+        )
+    except TypeError:
+        return json.dumps(
+            _canonicalise(value),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
 
 
 def stable_slice_id(
@@ -174,22 +193,67 @@ def _without_revision_fields(value: Mapping[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _slice_view(value: "ConversationSlice", *, include_mutable: bool = True) -> dict[str, Any]:
+    """Shallow read-only dictionary view of a slice without deep-copying blocks."""
+
+    payload: dict[str, Any] = {
+        "schema_version": value.schema_version,
+        "slice_id": value.slice_id,
+        "source": value.source,
+        "conversation": value.conversation,
+        "native_unit": value.native_unit,
+        "started_at": value.started_at,
+        "ended_at": value.ended_at,
+        "workspace": value.workspace,
+        "blocks": value.blocks,
+        "execution_evidence": value.execution_evidence,
+        "delegations": value.delegations,
+        "content_completeness": value.content_completeness,
+        "turn_completion": value.turn_completion,
+        "provenance_trimmed": value.provenance_trimmed,
+        "quality_flags": value.quality_flags,
+        "omissions": value.omissions,
+        "warnings": value.warnings,
+        "source_refs": value.source_refs,
+        "source_meta": value.source_meta,
+        "adapter": value.adapter,
+    }
+    if include_mutable:
+        payload["revision"] = value.revision
+        payload["materialized_at"] = value.materialized_at
+    return payload
+
+
 def canonical_revision(value: Mapping[str, Any] | "ConversationSlice") -> str:
     """Hash a slice's canonical JSON, excluding mutable materialisation fields."""
 
     if isinstance(value, ConversationSlice):
-        payload = value.to_dict()
+        payload = _slice_view(value, include_mutable=False)
     elif isinstance(value, Mapping):
-        payload = dict(value)
+        payload = _without_revision_fields(value)
     else:
         raise TypeError("canonical_revision expects a mapping or ConversationSlice")
-    digest = hashlib.sha256(canonical_json(_without_revision_fields(payload)).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
     return f"sha256:{digest}"
 
 
 def _copy_json(value: Any) -> Any:
-    # Round-tripping through JSON catches accidental mutable source objects and
-    # gives dataclass instances ordinary dictionaries/lists.
+    """Fast recursive clone producing plain JSON dicts/lists without serialisation."""
+
+    if value is None or type(value) in (str, int, float, bool):
+        return value
+    if type(value) is dict:
+        if all(type(key) is str for key in value):
+            return {key: _copy_json(item) for key, item in value.items()}
+        return json.loads(json.dumps(value, ensure_ascii=False))
+    if type(value) is list:
+        return [_copy_json(item) for item in value]
+    if isinstance(value, tuple):
+        return [_copy_json(item) for item in value]
+    if isinstance(value, Mapping):
+        if all(type(key) is str for key in value):
+            return {key: _copy_json(item) for key, item in value.items()}
+        return json.loads(json.dumps(dict(value), ensure_ascii=False))
     return json.loads(json.dumps(value, ensure_ascii=False))
 
 
@@ -265,7 +329,6 @@ class SourceScanRequest:
     window: TimeWindow
     includes: tuple[str, ...] = field(default_factory=tuple)
     checkpoint: Optional[Mapping[str, Any]] = None
-    temp_dir: Optional[Path] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.window, TimeWindow):
@@ -283,15 +346,12 @@ class SourceScanRequest:
             raise SessionValidationError("request.checkpoint must be an object or null")
         if self.checkpoint is not None:
             object.__setattr__(self, "checkpoint", _copy_json(self.checkpoint))
-        if self.temp_dir is not None:
-            object.__setattr__(self, "temp_dir", Path(self.temp_dir))
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "window": self.window.to_dict(),
             "includes": list(self.includes),
             "checkpoint": _copy_json(self.checkpoint) if self.checkpoint is not None else None,
-            "temp_dir": str(self.temp_dir) if self.temp_dir is not None else None,
         }
 
 
@@ -418,7 +478,7 @@ class ConversationSlice:
         return validate_slice(self, require_identity=require_identity)
 
     def finalize(self, *, materialized_at: Optional[str] = None) -> "ConversationSlice":
-        errors = validate_slice(self, require_identity=False)
+        errors = validate_slice(self, require_identity=False, check_revision=False)
         if errors:
             raise SessionValidationError(errors)
         computed_id = stable_slice_id(
@@ -429,12 +489,36 @@ class ConversationSlice:
         )
         if self.slice_id is not None and self.slice_id != computed_id:
             raise SessionValidationError("slice_id does not match stable native identity")
-        candidate = ConversationSlice.from_dict(self.to_dict())
-        candidate.slice_id = computed_id
         if materialized_at is not None:
-            candidate.materialized_at = _iso_millis(parse_iso_datetime(materialized_at, field_name="materialized_at"))
-        elif candidate.materialized_at is None:
-            candidate.materialized_at = _iso_millis(datetime.now(UTC))
+            resolved_materialized = _iso_millis(parse_iso_datetime(materialized_at, field_name="materialized_at"))
+        elif self.materialized_at is None:
+            resolved_materialized = _iso_millis(datetime.now(UTC))
+        else:
+            resolved_materialized = self.materialized_at
+        candidate = ConversationSlice(
+            source=self.source,
+            conversation=self.conversation,
+            native_unit=self.native_unit,
+            started_at=self.started_at,
+            ended_at=self.ended_at,
+            workspace=self.workspace,
+            blocks=self.blocks,
+            execution_evidence=self.execution_evidence,
+            delegations=self.delegations,
+            content_completeness=self.content_completeness,
+            turn_completion=self.turn_completion,
+            provenance_trimmed=self.provenance_trimmed,
+            quality_flags=self.quality_flags,
+            omissions=self.omissions,
+            warnings=self.warnings,
+            source_refs=self.source_refs,
+            source_meta=self.source_meta,
+            adapter=self.adapter,
+            schema_version=self.schema_version,
+            slice_id=computed_id,
+            revision=None,
+            materialized_at=resolved_materialized,
+        )
         computed_revision = canonical_revision(candidate)
         if self.revision is not None and self.revision != computed_revision:
             raise SessionValidationError("revision does not match canonical slice content")
@@ -465,13 +549,15 @@ def validate_slice(
     value: Mapping[str, Any] | ConversationSlice,
     *,
     require_identity: bool = False,
+    check_revision: bool = True,
+    expected_revision: Optional[str] = None,
 ) -> list[str]:
     """Return schema and bounds errors without mutating the candidate."""
 
     if isinstance(value, ConversationSlice):
-        payload = value.to_dict()
+        payload = _slice_view(value, include_mutable=True)
     elif isinstance(value, Mapping):
-        payload = dict(value)
+        payload = value
     else:
         return ["slice must be an object"]
 
@@ -615,12 +701,12 @@ def validate_slice(
             expected = stable_slice_id(source, conversation_id, native_kind, native_id)
             if payload["slice_id"] != expected:
                 errors.append("slice_id does not match stable native identity")
-    if require_identity or payload.get("revision") is not None:
+    if check_revision and (require_identity or payload.get("revision") is not None):
         if not isinstance(payload.get("revision"), str) or not payload.get("revision"):
             errors.append("revision is required")
         else:
-            expected_revision = canonical_revision(payload)
-            if payload["revision"] != expected_revision:
+            computed = expected_revision if expected_revision is not None else canonical_revision(payload)
+            if payload["revision"] != computed:
                 errors.append("revision does not match canonical content")
     return errors
 
@@ -893,6 +979,9 @@ def _carry_forward(active: Any, staging: Any, window: TimeWindow) -> dict[str, A
     rescan did not produce at all, is carried over unchanged.
     """
 
+    if hasattr(staging, "copy_pruned_days_from"):
+        staging.copy_pruned_days_from(active)
+
     staged = staging.current_slice_identities()
     staged_slices = {row["slice_id"] for row in staged}
     staged_omissions = staging.list_omissions()
@@ -912,8 +1001,14 @@ def _carry_forward(active: Any, staging: Any, window: TimeWindow) -> dict[str, A
             return None
         return "source_unavailable"
 
+    use_bulk = hasattr(staging, "carry_forward_from")
+    active_rows = (
+        active.current_slice_identities(full=True)
+        if use_bulk
+        else active.current_slice_identities()
+    )
     slice_rows: dict[str, list[Mapping[str, Any]]] = {}
-    for row in active.current_slice_identities():
+    for row in active_rows:
         if row["slice_id"] in staged_slices:
             continue
         why = reason(row["source"], row["conversation_id"], window.overlaps(row["started_ms"], row["ended_ms"]))
@@ -940,24 +1035,35 @@ def _carry_forward(active: Any, staging: Any, window: TimeWindow) -> dict[str, A
             batch_omissions = omissions if index == 0 else []
             if not batch and not batch_omissions:
                 continue
-            slices = [ConversationSlice.from_dict(active.show(row["slice_id"])) for row in batch]
             moments = [int(row["started_ms"]) for row in batch] + [int(row["ended_ms"]) for row in batch]
             moments += [_epoch_from_iso(item.at) for item in batch_omissions]
             scan_id = _scan_id()
-            staging.commit_scan(
-                scan_id,
-                [AdapterResult(
-                    source=source,
-                    slices=slices,
-                    omissions=batch_omissions,
-                    stats={
-                        "examined": len(slices) + len(batch_omissions),
-                        "carried_forward": len(slices) + len(batch_omissions),
-                    },
-                )],
-                window=_window_covering(min(moments), max(moments)),
-                status="complete",
-            )
+            batch_window = _window_covering(min(moments), max(moments))
+            if use_bulk:
+                staging.carry_forward_from(
+                    active,
+                    scan_id,
+                    source,
+                    batch,
+                    batch_omissions,
+                    window=batch_window,
+                )
+            else:
+                slices = [ConversationSlice.from_dict(active.show(row["slice_id"])) for row in batch]
+                staging.commit_scan(
+                    scan_id,
+                    [AdapterResult(
+                        source=source,
+                        slices=slices,
+                        omissions=batch_omissions,
+                        stats={
+                            "examined": len(slices) + len(batch_omissions),
+                            "carried_forward": len(slices) + len(batch_omissions),
+                        },
+                    )],
+                    window=batch_window,
+                    status="complete",
+                )
             scan_ids.append(scan_id)
     return {**counts, "scan_ids": scan_ids}
 
@@ -982,7 +1088,6 @@ class SessionsService:
         window: TimeWindow,
         sources: Optional[Sequence[str]] = None,
         includes: Sequence[str] = (),
-        temp_dir: Optional[Path] = None,
         checkpoints: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> dict[str, Any]:
         if not isinstance(window, TimeWindow):
@@ -996,130 +1101,119 @@ class SessionsService:
         selected = list(dict.fromkeys(selected))
         scan_id = _scan_id()
         results: list[AdapterResult] = []
-        own_temp = None
-        try:
-            if temp_dir is None:
-                own_temp = tempfile.TemporaryDirectory(prefix="lifeos-sessions-")
-                temp_path = Path(own_temp.name)
-            else:
-                temp_path = Path(temp_dir)
-                temp_path.mkdir(parents=True, exist_ok=True)
-            for source in selected:
-                adapter = self.adapters.get(source)
-                if adapter is None:
-                    results.append(AdapterResult(
+        for source in selected:
+            adapter = self.adapters.get(source)
+            if adapter is None:
+                results.append(AdapterResult(
+                    source=source,
+                    status="failed",
+                    error={"code": "source_unavailable", "message": "adapter is not installed"},
+                    stats={"examined": 0, "matched": 0},
+                ))
+                continue
+            checkpoint = None
+            if checkpoints and source in checkpoints:
+                checkpoint = checkpoints[source]
+            elif self.store is not None and hasattr(self.store, "load_checkpoint"):
+                checkpoint = self.store.load_checkpoint(source)
+            request = SourceScanRequest(window, tuple(includes), checkpoint)
+            try:
+                raw_result = adapter.scan(request)
+                result = raw_result if isinstance(raw_result, AdapterResult) else AdapterResult(**raw_result)
+                if result.source != source:
+                    result = AdapterResult(
                         source=source,
                         status="failed",
-                        error={"code": "source_unavailable", "message": "adapter is not installed"},
+                        error={"code": "source_mismatch", "message": "adapter returned a different source name"},
                         stats={"examined": 0, "matched": 0},
-                    ))
-                    continue
-                checkpoint = None
-                if checkpoints and source in checkpoints:
-                    checkpoint = checkpoints[source]
-                elif self.store is not None and hasattr(self.store, "load_checkpoint"):
-                    checkpoint = self.store.load_checkpoint(source)
-                request = SourceScanRequest(window, tuple(includes), checkpoint, temp_path)
+                    )
+            except Exception as exc:  # one source must not poison other sources
+                result = AdapterResult(
+                    source=source,
+                    status="failed",
+                    error={"code": "adapter_exception", "message": str(exc)[:MAX_WARNING_LENGTH]},
+                    stats={"examined": 0, "matched": 0},
+                )
+            valid_slices: list[ConversationSlice] = []
+            invalid_errors: list[str] = []
+            for candidate in result.slices:
                 try:
-                    raw_result = adapter.scan(request)
-                    result = raw_result if isinstance(raw_result, AdapterResult) else AdapterResult(**raw_result)
-                    if result.source != source:
-                        result = AdapterResult(
-                            source=source,
-                            status="failed",
-                            error={"code": "source_mismatch", "message": "adapter returned a different source name"},
-                            stats={"examined": 0, "matched": 0},
-                        )
-                except Exception as exc:  # one source must not poison other sources
-                    result = AdapterResult(
-                        source=source,
-                        status="failed",
-                        error={"code": "adapter_exception", "message": str(exc)[:MAX_WARNING_LENGTH]},
-                        stats={"examined": 0, "matched": 0},
-                    )
-                valid_slices: list[ConversationSlice] = []
-                invalid_errors: list[str] = []
-                for candidate in result.slices:
-                    try:
-                        finalized = candidate.finalize()
-                        started_ms = _epoch_from_iso(finalized.started_at)
-                        ended_ms = _epoch_from_iso(finalized.ended_at)
-                        if not window.overlaps(started_ms, ended_ms):
-                            raise SessionValidationError("slice is outside requested time window")
-                    except SessionValidationError as exc:
-                        invalid_errors.extend(exc.errors)
-                        continue
-                    valid_slices.append(finalized)
-                if invalid_errors:
-                    warnings = list(result.warnings)
-                    warnings.append({"code": "invalid_record", "count": len(invalid_errors), "details": invalid_errors[:10]})
-                    status = "partial" if result.status == "complete" else result.status
-                    result = AdapterResult(
-                        source=result.source,
-                        status=status,
-                        slices=valid_slices,
-                        omissions=result.omissions,
-                        reused_slice_ids=result.reused_slice_ids,
-                        reused_omission_ids=result.reused_omission_ids,
-                        checkpoint=result.checkpoint,
-                        warnings=warnings,
-                        error=result.error,
-                        stats={**result.stats, "skipped": len(invalid_errors)},
-                    )
-                else:
-                    result.slices = tuple(valid_slices)
-                valid_omissions: list[TurnOmission] = []
-                invalid_omissions: list[str] = []
-                for candidate in result.omissions:
-                    try:
-                        finalized = candidate.finalize()
-                        at_ms = _epoch_from_iso(finalized.at)
-                        if not window.contains(at_ms):
-                            raise SessionValidationError("omission is outside requested time window")
-                    except SessionValidationError as exc:
-                        invalid_omissions.extend(exc.errors)
-                        continue
-                    valid_omissions.append(finalized)
-                if invalid_omissions:
-                    warnings = list(result.warnings)
-                    warnings.append({"code": "invalid_omission", "count": len(invalid_omissions), "details": invalid_omissions[:10]})
-                    status = "partial" if result.status == "complete" else result.status
-                    result = AdapterResult(
-                        source=result.source,
-                        status=status,
-                        slices=result.slices,
-                        omissions=valid_omissions,
-                        reused_slice_ids=result.reused_slice_ids,
-                        reused_omission_ids=result.reused_omission_ids,
-                        checkpoint=result.checkpoint,
-                        warnings=warnings,
-                        error=result.error,
-                        stats={**result.stats, "skipped_omissions": len(invalid_omissions)},
-                    )
-                else:
-                    result.omissions = tuple(valid_omissions)
-                results.append(result)
-            overall = "complete" if results and all(item.status == "complete" for item in results) else "partial"
-            if results and all(item.status == "failed" for item in results):
-                overall = "failed"
-            manifest = {
-                "scan_id": scan_id,
-                "window": window.to_dict(),
-                "status": overall,
-                "sources": [item.to_dict() for item in results],
-            }
-            if self.store is not None:
-                persisted = self.store.commit_scan(scan_id, results, window=window, status=overall)
-                if isinstance(persisted, Mapping):
-                    manifest.update(dict(persisted))
-                    manifest.setdefault("scan_id", scan_id)
-                    manifest.setdefault("window", window.to_dict())
-                    manifest.setdefault("status", overall)
-                    manifest.setdefault("sources", [item.to_dict() for item in results])
-            return manifest
-        finally:
-            if own_temp is not None:
-                own_temp.cleanup()
+                    finalized = candidate.finalize()
+                    started_ms = _epoch_from_iso(finalized.started_at)
+                    ended_ms = _epoch_from_iso(finalized.ended_at)
+                    if not window.overlaps(started_ms, ended_ms):
+                        raise SessionValidationError("slice is outside requested time window")
+                except SessionValidationError as exc:
+                    invalid_errors.extend(exc.errors)
+                    continue
+                valid_slices.append(finalized)
+            if invalid_errors:
+                warnings = list(result.warnings)
+                warnings.append({"code": "invalid_record", "count": len(invalid_errors), "details": invalid_errors[:10]})
+                status = "partial" if result.status == "complete" else result.status
+                result = AdapterResult(
+                    source=result.source,
+                    status=status,
+                    slices=valid_slices,
+                    omissions=result.omissions,
+                    reused_slice_ids=result.reused_slice_ids,
+                    reused_omission_ids=result.reused_omission_ids,
+                    checkpoint=result.checkpoint,
+                    warnings=warnings,
+                    error=result.error,
+                    stats={**result.stats, "skipped": len(invalid_errors)},
+                )
+            else:
+                result.slices = tuple(valid_slices)
+            valid_omissions: list[TurnOmission] = []
+            invalid_omissions: list[str] = []
+            for candidate in result.omissions:
+                try:
+                    finalized = candidate.finalize()
+                    at_ms = _epoch_from_iso(finalized.at)
+                    if not window.contains(at_ms):
+                        raise SessionValidationError("omission is outside requested time window")
+                except SessionValidationError as exc:
+                    invalid_omissions.extend(exc.errors)
+                    continue
+                valid_omissions.append(finalized)
+            if invalid_omissions:
+                warnings = list(result.warnings)
+                warnings.append({"code": "invalid_omission", "count": len(invalid_omissions), "details": invalid_omissions[:10]})
+                status = "partial" if result.status == "complete" else result.status
+                result = AdapterResult(
+                    source=result.source,
+                    status=status,
+                    slices=result.slices,
+                    omissions=valid_omissions,
+                    reused_slice_ids=result.reused_slice_ids,
+                    reused_omission_ids=result.reused_omission_ids,
+                    checkpoint=result.checkpoint,
+                    warnings=warnings,
+                    error=result.error,
+                    stats={**result.stats, "skipped_omissions": len(invalid_omissions)},
+                )
+            else:
+                result.omissions = tuple(valid_omissions)
+            results.append(result)
+        overall = "complete" if results and all(item.status == "complete" for item in results) else "partial"
+        if results and all(item.status == "failed" for item in results):
+            overall = "failed"
+        manifest = {
+            "scan_id": scan_id,
+            "window": window.to_dict(),
+            "status": overall,
+            "sources": [item.to_dict() for item in results],
+        }
+        if self.store is not None:
+            persisted = self.store.commit_scan(scan_id, results, window=window, status=overall)
+            if isinstance(persisted, Mapping):
+                manifest.update(dict(persisted))
+                manifest.setdefault("scan_id", scan_id)
+                manifest.setdefault("window", window.to_dict())
+                manifest.setdefault("status", overall)
+                manifest.setdefault("sources", [item.to_dict() for item in results])
+        return manifest
 
     def rebuild(
         self,
@@ -1152,7 +1246,7 @@ class SessionsService:
             raise SessionError("rebuild --apply requires all registered sources and no --include")
         staging_parent = target.root.parent
         stage_directory = Path(tempfile.mkdtemp(prefix=f".{target.root.name}.rebuild-", dir=str(staging_parent)))
-        staging_store = SessionsStore(stage_directory)
+        staging_store = SessionsStore(stage_directory, staging=True)
         try:
             staging_store.ensure_initialized()
             staged_service = SessionsService(self.adapters, staging_store)
@@ -1166,6 +1260,7 @@ class SessionsService:
                 ],
             )
             carried = _carry_forward(target, staging_store, window)
+            staging_store.finalize_staging()
             validation_errors = staging_store.validate()
             result["rebuild"] = {
                 "apply_requested": bool(apply),

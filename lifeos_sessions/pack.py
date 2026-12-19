@@ -66,6 +66,7 @@ INDEX_EXCERPT_LIMIT = 120
 # to mean anything.
 _BOILERPLATE_REPEATS = 3
 _BOILERPLATE_MIN_ACTIVITIES = 6
+_BOILERPLATE_MIN_CHARS = 8
 MAX_ACTIVITY_SUMMARY_ITEMS = 8
 MAX_SUMMARY_TEXT = 400
 MAX_ACTIVITY_DELEGATIONS = 3
@@ -191,6 +192,7 @@ def _boilerplate(all_facts: Sequence[Mapping[str, Any]]) -> frozenset:
     for facts in all_facts:
         for line in dict.fromkeys(
             line for text in facts["asked"] for line in prose_lines(text)
+            if len(line) >= _BOILERPLATE_MIN_CHARS
         ):
             counts[line] = counts.get(line, 0) + 1
     return frozenset(
@@ -333,19 +335,22 @@ def _cluster_slices(
     return clusters
 
 
-def _signal_score(evidence: Mapping[str, Any], delegations: int, user_messages: int) -> int:
-    """Rank by evidence that work happened, not by how much was said.
+def _signal_score(
+    evidence: Mapping[str, Any],
+    delegations: int,
+    user_messages: int,
+    user_prose_chars: int = 0,
+) -> int:
+    """Rank by evidence that work happened, plus substantive multi-turn discussions."""
 
-    The previous formula weighted every visible agent reply, which made a
-    chatty conversation outrank one that changed files and ran tests.
-    """
-
+    discussion_bonus = 3 if user_messages >= 3 and user_prose_chars >= 300 else 0
     return (
         len(evidence["changed_targets"]) * 5
         + len(evidence["verifications"]) * 4
         + len(evidence["failures"]) * 6
         + delegations * 2
         + min(user_messages, 5)
+        + discussion_bonus
     )
 
 
@@ -375,8 +380,20 @@ def _cluster_facts(
     conversation_id = str(conversation.get("id") or "unknown")
     slice_ids = sorted(str(item.get("slice_id") or "") for item in cluster)
 
-    workspace = next((item.get("workspace") for item in cluster if item.get("workspace")), None)
-    resolution = project_map.resolve(workspace)
+    workspace = None
+    resolution = project_map.resolve(None)
+    for item in reversed(cluster):
+        candidate = item.get("workspace")
+        if not candidate:
+            continue
+        candidate_resolution = project_map.resolve(candidate)
+        if workspace is None:
+            workspace = candidate
+            resolution = candidate_resolution
+        if candidate_resolution.kind != "ad_hoc":
+            workspace = candidate
+            resolution = candidate_resolution
+            break
     title = next(
         ((item.get("conversation") or {}).get("title")
          for item in cluster if (item.get("conversation") or {}).get("title")),
@@ -432,12 +449,14 @@ def _cluster_facts(
 
     readable = [item for item in cluster if has_readable_content(item)]
     user_messages = 0
+    user_prose_chars = 0
     asked: List[Any] = []
     stated: List[Any] = []
     for item in readable:
         for block in readable_blocks(item):
             if block["origin"] == "user":
                 user_messages += 1
+                user_prose_chars += sum(len(line) for line in prose_lines(block.get("text")))
                 if len(asked) < 3:
                     asked.append(block.get("text"))
             if str(block.get("kind") or "") in _RESULT_KINDS:
@@ -498,7 +517,7 @@ def _cluster_facts(
         "omissions": omissions,
         "warning_codes": warning_codes,
         "injected_blocks": injected,
-        "signal_score": _signal_score(trimmed_evidence, len(delegations), user_messages),
+        "signal_score": _signal_score(trimmed_evidence, len(delegations), user_messages, user_prose_chars),
         "low_signal_slices": len(cluster) - len(readable),
         # Filled in by ``_assign_excerpts`` once the whole window is known.
         "asked": asked,
@@ -617,30 +636,18 @@ def build_activity_index(
         store, window, sources=sources, conversation=conversation,
         workspace=workspace, query=query,
     )
-    cleaning_summary = {
-        "explicit_abort_without_work": 0,
-        "interrupted_with_result": sum(
-            1 for item in slices if item.get("turn_completion") == "interrupted_with_result"
-        ),
-    }
-    if hasattr(store, "list_omissions"):
-        omission_filters = {"from_ms": window.from_ms, "to_ms": window.to_ms}
-        if sources:
-            # Source filtering is applied by the store so an unrelated source
-            # cannot inflate the report's cleaning summary.
-            cleaning_summary["explicit_abort_without_work"] = sum(
-                len(store.list_omissions({**omission_filters, "source": source}))
-                for source in sorted(set(sources))
-            )
-        else:
-            cleaning_summary["explicit_abort_without_work"] = len(store.list_omissions(omission_filters))
-    all_facts = [
+    cleaning_summary = _cleaning_summary(store, window, slices, sources)
+    clustered = [
         _cluster_facts(cluster, resolved_map)
         for cluster in _cluster_slices(slices, gap_ms=gap_ms)
     ]
-    all_facts = [facts for facts in all_facts if facts["readable"]]
+    unreadable_clusters = [facts for facts in clustered if not facts["readable"]]
+    all_facts = [facts for facts in clustered if facts["readable"]]
     _assign_excerpts(all_facts)
     all_facts, suppressed = _partition_suppressed(all_facts)
+    for facts in unreadable_clusters:
+        suppressed["no_quotable_text"] += 1
+        suppressed["slices"] += len(facts["cluster"])
     if project:
         all_facts = [facts for facts in all_facts if facts["resolution"].project_key == project]
     try:
@@ -710,13 +717,19 @@ def build_activity_index(
     # Degrade in the order that costs a report the least: first the title and
     # excerpt, and only then whole rows -- lowest signal first, and never the
     # last remaining row of a project.
+    last_result: Optional[Dict[str, Any]] = None
     for detail in (True, False):
         rows = [_index_row(facts, with_detail=detail) for facts in all_facts]
         result = assemble(rows, {}, detail)
         if result["byte_size"] <= max_bytes:
             return result
+        last_result = result
 
     rows_by_id = {facts["activity_id"]: _index_row(facts, with_detail=False) for facts in all_facts}
+    row_sizes = {
+        aid: len(canonical_json(row).encode("utf-8")) + 1
+        for aid, row in rows_by_id.items()
+    }
     order = sorted(
         all_facts,
         key=lambda item: (int(item["signal_score"]), str(item["ended_at"]), str(item["activity_id"])),
@@ -727,17 +740,24 @@ def build_activity_index(
         per_project[key] = per_project.get(key, 0) + 1
     dropped: Dict[str, int] = {}
     kept_ids = set(rows_by_id)
+    remaining_excess = (last_result["byte_size"] if last_result else max_bytes) - max_bytes
     for facts in order:
         key = facts["resolution"].project_key
         if per_project[key] <= 1:
             continue
-        kept_ids.discard(facts["activity_id"])
+        aid = facts["activity_id"]
+        kept_ids.discard(aid)
         per_project[key] -= 1
+        new_project = key not in dropped
         dropped[key] = dropped.get(key, 0) + 1
+        remaining_excess -= row_sizes[aid] - (64 if new_project else 0)
+        if remaining_excess > 512:
+            continue
         rows = [rows_by_id[facts_id] for facts_id in
                 (item["activity_id"] for item in all_facts) if facts_id in kept_ids]
         result = assemble(rows, dropped, False)
-        if result["byte_size"] <= max_bytes:
+        remaining_excess = result["byte_size"] - max_bytes
+        if remaining_excess <= 0:
             return result
     # Every project is down to its last row and the budget still is not met.
     # Emptying a project would defeat the point of this view, so the budget
@@ -1006,6 +1026,30 @@ def _activity(
     return activity, stats
 
 
+def _cleaning_summary(
+    store: Any,
+    window: TimeWindow,
+    slices: Sequence[Mapping[str, Any]],
+    sources: Sequence[str],
+) -> Dict[str, int]:
+    summary = {
+        "explicit_abort_without_work": 0,
+        "interrupted_with_result": sum(
+            1 for item in slices if item.get("turn_completion") == "interrupted_with_result"
+        ),
+    }
+    if hasattr(store, "list_omissions"):
+        omission_filters = {"from_ms": window.from_ms, "to_ms": window.to_ms}
+        if sources:
+            summary["explicit_abort_without_work"] = sum(
+                len(store.list_omissions({**omission_filters, "source": source}))
+                for source in sorted(set(sources))
+            )
+        else:
+            summary["explicit_abort_without_work"] = len(store.list_omissions(omission_filters))
+    return summary
+
+
 def _load_slices(
     store: Any,
     window: TimeWindow,
@@ -1026,7 +1070,10 @@ def _load_slices(
     allowed_sources = set(sources)
     if allowed_sources:
         metadata = [item for item in metadata if item.get("source") in allowed_sources]
-    slices = [store.show(item["slice_id"], item["revision"]) for item in metadata]
+    if hasattr(store, "show_many"):
+        slices = store.show_many([(item["slice_id"], item["revision"]) for item in metadata])
+    else:
+        slices = [store.show(item["slice_id"], item["revision"]) for item in metadata]
 
     source_counts: Dict[str, int] = {}
     coverage_counts = {"complete": 0, "partial": 0, "truncated": 0}
@@ -1077,21 +1124,7 @@ def build_analysis_pack(
         store, window, sources=sources, conversation=conversation,
         workspace=workspace, query=query,
     )
-    cleaning_summary = {
-        "explicit_abort_without_work": 0,
-        "interrupted_with_result": sum(
-            1 for item in slices if item.get("turn_completion") == "interrupted_with_result"
-        ),
-    }
-    if hasattr(store, "list_omissions"):
-        omission_filters = {"from_ms": window.from_ms, "to_ms": window.to_ms}
-        if sources:
-            cleaning_summary["explicit_abort_without_work"] = sum(
-                len(store.list_omissions({**omission_filters, "source": source}))
-                for source in sorted(set(sources))
-            )
-        else:
-            cleaning_summary["explicit_abort_without_work"] = len(store.list_omissions(omission_filters))
+    cleaning_summary = _cleaning_summary(store, window, slices, sources)
 
     activities: List[Dict[str, Any]] = []
     excluded = {
@@ -1177,17 +1210,40 @@ def build_analysis_pack(
 
     selected: List[Dict[str, Any]] = []
     selected_ids: set = set()
+    base_bytes = len(canonical_json(base).encode("utf-8"))
+    activity_bytes = {
+        str(item["activity_id"]): len(canonical_json(item).encode("utf-8")) + 1
+        for item in activities
+    }
+    stub_bytes = {
+        aid: len(canonical_json(stub).encode("utf-8")) + 1
+        for aid, stub in stubs.items()
+    }
+    max_omitted_stub_bytes = sum(
+        sorted(stub_bytes.values(), reverse=True)[:MAX_OMITTED_ACTIVITIES]
+    )
+    running_selected_bytes = 0
     for activity in activities:
+        aid = str(activity["activity_id"])
+        act_size = activity_bytes[aid]
+        # Fast path: skip full-pack re-serialization while comfortably below
+        # the budget, and verify exact canonical size once near the ceiling.
+        if base_bytes + running_selected_bytes + act_size + max_omitted_stub_bytes + 512 <= max_bytes:
+            selected.append(activity)
+            selected_ids.add(aid)
+            running_selected_bytes += act_size
+            continue
         candidate = dict(base)
         candidate["activities"] = [*selected, activity]
-        trial_ids = selected_ids | {str(activity["activity_id"])}
+        trial_ids = selected_ids | {aid}
         candidate["omitted_activities"] = omitted_for(trial_ids)
         candidate["excluded_summary"] = {**excluded, "budget_activities": len(activities) - len(trial_ids)}
         if len(canonical_json(candidate).encode("utf-8")) > max_bytes:
             excluded["budget_activities"] += 1
             continue
         selected.append(activity)
-        selected_ids.add(str(activity["activity_id"]))
+        selected_ids.add(aid)
+        running_selected_bytes += act_size
 
     def finalize_pack() -> Dict[str, Any]:
         result = dict(base)

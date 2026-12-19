@@ -27,6 +27,7 @@ from .core import (
     TurnOmission,
     SessionValidationError,
     TimeWindow,
+    _copy_json,
     canonical_json,
     canonical_revision,
     parse_iso_datetime,
@@ -63,14 +64,16 @@ def _json_bytes(value: Mapping[str, Any]) -> bytes:
     return (canonical_json(value) + "\n").encode("utf-8")
 
 
-def _copy_json(value: Any) -> Any:
-    return json.loads(json.dumps(value, ensure_ascii=False))
-
-
 class SessionsStore:
     """Sessions directory, SQLite index and atomic manifest writer."""
 
-    def __init__(self, root: os.PathLike[str] | str, *, create: bool = False):
+    def __init__(
+        self,
+        root: os.PathLike[str] | str,
+        *,
+        create: bool = False,
+        staging: bool = False,
+    ):
         self.root = Path(root).expanduser()
         self.slices_dir = self.root / "slices"
         self.scans_dir = self.root / "scans"
@@ -80,8 +83,25 @@ class SessionsStore:
         self.switch_lock_path = self.root.parent / f".{self.root.name}.switch.lock"
         self.db_path = self.root / "index.sqlite3"
         self.create = bool(create)
+        self._staging = bool(staging)
+        self._verified_dirs: set[Path] = set()
         if self.create:
             self.ensure_initialized()
+
+    def finalize_staging(self) -> None:
+        """Return a staging database to durable defaults before validation and activation."""
+
+        self._staging = False
+        if not self.db_path.exists():
+            return
+        connection = self._connect()
+        try:
+            connection.execute("PRAGMA journal_mode = DELETE")
+            connection.execute("PRAGMA synchronous = FULL")
+            connection.commit()
+        finally:
+            connection.close()
+        os.chmod(self.db_path, 0o600)
 
     def _ensure_layout(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -164,6 +184,11 @@ class SessionsStore:
         connection = sqlite3.connect(str(self.db_path), timeout=30)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
+        if self._staging:
+            connection.execute("PRAGMA synchronous = OFF")
+            connection.execute("PRAGMA journal_mode = MEMORY")
+            connection.execute("PRAGMA temp_store = MEMORY")
+            connection.execute("PRAGMA cache_size = -65536")
         try:
             enabled = connection.execute("PRAGMA foreign_keys").fetchone()[0]
             if enabled != 1:
@@ -209,6 +234,7 @@ class SessionsStore:
                 CREATE TABLE IF NOT EXISTS slices_current (
                     slice_id TEXT PRIMARY KEY,
                     revision TEXT NOT NULL,
+                    fts_rowid INTEGER,
                     FOREIGN KEY (slice_id, revision)
                         REFERENCES slice_revisions(slice_id, revision)
                         ON UPDATE CASCADE ON DELETE RESTRICT
@@ -276,6 +302,9 @@ class SessionsStore:
                     ON turn_omissions(at_ms DESC, omission_id ASC);
                 """
             )
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(slices_current)").fetchall()}
+            if "fts_rowid" not in columns:
+                connection.execute("ALTER TABLE slices_current ADD COLUMN fts_rowid INTEGER")
             # FTS5 is a required capability, not an optional performance hint.
             connection.execute("INSERT INTO slice_fts(slice_id, revision, text, title, label) VALUES (?, ?, ?, ?, ?)", ("__probe__", "__probe__", "", "", ""))
             connection.execute("DELETE FROM slice_fts WHERE slice_id = ?", ("__probe__",))
@@ -322,17 +351,20 @@ class SessionsStore:
             with self._root_locked():
                 yield
 
-    def _atomic_json(self, path: Path, value: Mapping[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        # ``Path.mkdir(parents=True, mode=...)`` only guarantees the requested
-        # mode for the leaf it creates.  A newly-created source directory such
-        # as ``slices/codex`` would otherwise inherit the process umask and can
-        # become 0755, exposing private conversation metadata and filenames.
-        current = path.parent
+    def _ensure_dir_mode(self, directory: Path) -> None:
+        if directory in self._verified_dirs and directory.is_dir():
+            return
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        current = directory
         while current != self.root:
             os.chmod(current, 0o700)
+            self._verified_dirs.add(current)
             current = current.parent
         os.chmod(self.root, 0o700)
+        self._verified_dirs.add(self.root)
+
+    def _atomic_json(self, path: Path, value: Mapping[str, Any]) -> None:
+        self._ensure_dir_mode(path.parent)
         fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
         try:
             os.fchmod(fd, 0o600)
@@ -351,6 +383,43 @@ class SessionsStore:
             except FileNotFoundError:
                 pass
 
+    def _write_bytes(self, path: Path, raw: bytes) -> None:
+        self._ensure_dir_mode(path.parent)
+        if self._staging:
+            fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "wb") as handle:
+                    fd = -1
+                    handle.write(raw)
+            finally:
+                if fd != -1:
+                    os.close(fd)
+            return
+        fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                fd = -1
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_name, path)
+            os.chmod(path, 0o600)
+        finally:
+            if fd != -1:
+                os.close(fd)
+            try:
+                os.unlink(temp_name)
+            except FileNotFoundError:
+                pass
+
+    def _write_json(self, path: Path, value: Mapping[str, Any]) -> None:
+        if self._staging:
+            self._write_bytes(path, _json_bytes(value))
+        else:
+            self._atomic_json(path, value)
+
     def _slice_path(self, item: ConversationSlice) -> Path:
         # ``revision`` is a validated ``sha256:<hex>`` value.  Keep the
         # canonical value in the filename rather than replacing its ``:``;
@@ -367,16 +436,39 @@ class SessionsStore:
         return str(value) if value is not None else None
 
     @staticmethod
-    def _fts_payload(item: ConversationSlice) -> tuple[str, str, str]:
+    def _fts_payload_from_dict(payload: Mapping[str, Any]) -> tuple[str, str, str]:
         texts: list[str] = []
-        for block in item.blocks:
-            if isinstance(block, Mapping) and isinstance(block.get("text"), str):
-                texts.append(block["text"])
+        for block in payload.get("blocks") or ():
+            if not isinstance(block, Mapping):
+                continue
+            if block.get("origin") == "system_injected":
+                continue
+            text = block.get("text")
+            if isinstance(text, str) and text:
+                texts.append(text)
+        for delegation in payload.get("delegations") or ():
+            if not isinstance(delegation, Mapping):
+                continue
+            for key in ("task", "result"):
+                value = delegation.get(key)
+                if isinstance(value, str) and value:
+                    texts.append(value)
         title = ""
-        if isinstance(item.conversation, Mapping) and item.conversation.get("title") is not None:
-            title = str(item.conversation.get("title"))
-        label = " ".join(value for value in (item.workspace or "", title) if value)
+        conversation = payload.get("conversation")
+        if isinstance(conversation, Mapping) and conversation.get("title") is not None:
+            title = str(conversation.get("title"))
+        workspace = payload.get("workspace")
+        label = " ".join(value for value in (str(workspace) if workspace else "", title) if value)
         return "\n".join(texts), title, label
+
+    @classmethod
+    def _fts_payload(cls, item: ConversationSlice) -> tuple[str, str, str]:
+        return cls._fts_payload_from_dict({
+            "blocks": item.blocks,
+            "delegations": item.delegations,
+            "conversation": item.conversation,
+            "workspace": item.workspace,
+        })
 
     @staticmethod
     def _normalise_results(results: Mapping[str, AdapterResult] | Sequence[AdapterResult]) -> list[AdapterResult]:
@@ -431,10 +523,11 @@ class SessionsStore:
             connection = self._connect()
             try:
                 source_manifest: list[dict[str, Any]] = []
-                # Only a slice that is already current can have an FTS row.
-                # ``slice_id`` is UNINDEXED in FTS5, so deleting by it scans
-                # the whole index; new slices skip that scan.
-                previously_current: set[str] = set()
+                # Track previous current revisions and FTS rowids so unchanged
+                # revisions skip FTS rewrites and revised slices delete old FTS
+                # rows in O(1) by integer rowid instead of scanning FTS5.
+                unchanged_current: set[str] = set()
+                revised_fts_rowids: dict[str, Optional[int]] = {}
                 prepared: list[tuple[AdapterResult, list[ConversationSlice], list[sqlite3.Row], list[TurnOmission], list[sqlite3.Row], dict[str, int]]] = []
                 for result in values:
                     slices: list[ConversationSlice] = []
@@ -456,11 +549,8 @@ class SessionsStore:
                     seen_candidates: dict[str, str] = {}
                     for candidate in result.slices:
                         item = candidate.finalize()
-                        errors = validate_slice(item, require_identity=True)
-                        if errors:
-                            counts["skipped"] += 1
-                            continue
-                        prior_revision = seen_candidates.get(item.slice_id or "")
+                        slice_id = item.slice_id or ""
+                        prior_revision = seen_candidates.get(slice_id)
                         if prior_revision is not None:
                             if prior_revision != item.revision:
                                 raise StoreError(
@@ -468,49 +558,40 @@ class SessionsStore:
                                 )
                             counts["duplicate_candidates"] += 1
                             continue
-                        seen_candidates[item.slice_id or ""] = item.revision or ""
-                        path = self._slice_path(item)
-                        payload = item.to_dict()
-                        if path.exists():
-                            try:
-                                existing = json.loads(path.read_text(encoding="utf-8"))
-                            except (OSError, json.JSONDecodeError) as exc:
-                                raise StoreError(f"immutable revision file cannot be read: {path}") from exc
-                            # ``materialized_at`` is intentionally excluded
-                            # from the revision.  A repeated scan can build
-                            # an otherwise identical object at a later wall
-                            # clock time; retain the first immutable JSON
-                            # instead of treating that mutable field as a
-                            # conflict.
-                            if canonical_revision(existing) != item.revision or existing.get("revision") != item.revision:
-                                raise StoreError(
-                                    f"immutable revision conflict for source {item.source} slice {item.slice_id}: {path}"
-                                )
-                        else:
-                            self._atomic_json(path, payload)
+                        seen_candidates[slice_id] = item.revision or ""
                         existing_row = connection.execute(
-                            "SELECT revision FROM slices_current WHERE slice_id = ?", (item.slice_id,)
+                            "SELECT revision, fts_rowid FROM slices_current WHERE slice_id = ?",
+                            (slice_id,),
                         ).fetchone()
+                        path = self._slice_path(item)
+                        if path.exists():
+                            if not self._staging:
+                                try:
+                                    existing = json.loads(path.read_text(encoding="utf-8"))
+                                except (OSError, json.JSONDecodeError) as exc:
+                                    raise StoreError(f"immutable revision file cannot be read: {path}") from exc
+                                if canonical_revision(existing) != item.revision or existing.get("revision") != item.revision:
+                                    raise StoreError(
+                                        f"immutable revision conflict for source {item.source} slice {item.slice_id}: {path}"
+                                    )
+                        else:
+                            self._write_json(path, item.to_dict())
                         if existing_row is None:
                             counts["created"] += 1
+                        elif existing_row["revision"] == item.revision:
+                            unchanged_current.add(slice_id)
+                            counts["reused"] += 1
                         else:
-                            previously_current.add(item.slice_id or "")
-                            counts["reused" if existing_row["revision"] == item.revision else "revised"] += 1
+                            revised_fts_rowids[slice_id] = existing_row["fts_rowid"]
+                            counts["revised"] += 1
                         slices.append(item)
                     seen_omissions: set[str] = set()
                     for candidate in result.omissions:
                         item = candidate.finalize()
-                        errors = item.validate(require_identity=True)
-                        if errors:
-                            counts["skipped"] += 1
-                            continue
                         omission_id = item.omission_id or ""
                         if omission_id in seen_omissions:
                             continue
                         seen_omissions.add(omission_id)
-                        existing = connection.execute(
-                            "SELECT omission_id FROM turn_omissions WHERE omission_id = ?", (omission_id,)
-                        ).fetchone()
                         omissions.append(item)
                         counts["omitted"] += 1
                     candidate_ids = {item.slice_id for item in slices}
@@ -573,8 +654,14 @@ class SessionsStore:
                 )
                 for result, slices, reused_rows, omissions, reused_omission_rows, counts in prepared:
                     for item in slices:
+                        slice_id = item.slice_id or ""
+                        if slice_id in unchanged_current:
+                            connection.execute(
+                                "INSERT OR IGNORE INTO scan_slices(scan_id, slice_id, revision) VALUES (?, ?, ?)",
+                                (scan_id, item.slice_id, item.revision),
+                            )
+                            continue
                         path = self._slice_path(item)
-                        payload = item.to_dict()
                         started_ms = _epoch(item.started_at)
                         ended_ms = _epoch(item.ended_at)
                         content_hash = item.revision or canonical_revision(item)
@@ -595,18 +682,26 @@ class SessionsStore:
                                 str(path.relative_to(self.root)), manifest["created_at"],
                             ),
                         )
+                        if slice_id in revised_fts_rowids:
+                            old_fts_rowid = revised_fts_rowids[slice_id]
+                            if old_fts_rowid is not None:
+                                connection.execute("DELETE FROM slice_fts WHERE rowid = ?", (old_fts_rowid,))
+                            else:
+                                connection.execute("DELETE FROM slice_fts WHERE slice_id = ?", (slice_id,))
+                        text, title, label = self._fts_payload(item)
+                        fts_cursor = connection.execute(
+                            "INSERT INTO slice_fts(slice_id, revision, text, title, label) VALUES (?, ?, ?, ?, ?)",
+                            (item.slice_id, item.revision, text, title, label),
+                        )
                         connection.execute(
-                            "INSERT INTO slices_current(slice_id, revision) VALUES (?, ?) ON CONFLICT(slice_id) DO UPDATE SET revision = excluded.revision",
-                            (item.slice_id, item.revision),
+                            "INSERT INTO slices_current(slice_id, revision, fts_rowid) VALUES (?, ?, ?) "
+                            "ON CONFLICT(slice_id) DO UPDATE SET revision = excluded.revision, fts_rowid = excluded.fts_rowid",
+                            (item.slice_id, item.revision, fts_cursor.lastrowid),
                         )
                         connection.execute(
                             "INSERT OR IGNORE INTO scan_slices(scan_id, slice_id, revision) VALUES (?, ?, ?)",
                             (scan_id, item.slice_id, item.revision),
                         )
-                        text, title, label = self._fts_payload(item)
-                        if item.slice_id in previously_current:
-                            connection.execute("DELETE FROM slice_fts WHERE slice_id = ?", (item.slice_id,))
-                        connection.execute("INSERT INTO slice_fts(slice_id, revision, text, title, label) VALUES (?, ?, ?, ?, ?)", (item.slice_id, item.revision, text, title, label))
                     for row in reused_rows:
                         connection.execute(
                             "INSERT OR IGNORE INTO scan_slices(scan_id, slice_id, revision) VALUES (?, ?, ?)",
@@ -664,7 +759,7 @@ class SessionsStore:
             # roll back a committed transaction; report it to the caller.
             manifest_path = self.scans_dir / f"{_safe_component(scan_id)}.json"
             try:
-                self._atomic_json(manifest_path, manifest)
+                self._write_json(manifest_path, manifest)
             except OSError as exc:
                 manifest["manifest_error"] = str(exc)
                 # The committed index remains queryable, but this scan is not
@@ -949,11 +1044,13 @@ class SessionsStore:
             try:
                 if fts_before_ms is not None:
                     rows = connection.execute(
-                        "SELECT c.slice_id, r.source, r.started_ms FROM slices_current c "
+                        "SELECT c.slice_id, c.fts_rowid, r.source, r.started_ms FROM slices_current c "
                         "JOIN slice_revisions r "
                         "  ON r.slice_id = c.slice_id AND r.revision = c.revision "
-                        "WHERE r.ended_ms < ? AND EXISTS "
-                        "  (SELECT 1 FROM slice_fts f WHERE f.slice_id = c.slice_id)",
+                        "WHERE r.ended_ms < ? AND ("
+                        "  c.fts_rowid IS NOT NULL OR EXISTS "
+                        "  (SELECT 1 FROM slice_fts f WHERE f.slice_id = c.slice_id)"
+                        ")",
                         (int(fts_before_ms),),
                     ).fetchall()
                     plan["fts_rows"] = len(rows)
@@ -963,7 +1060,14 @@ class SessionsStore:
                         fts_days[key] = fts_days.get(key, 0) + 1
                     if not dry_run:
                         for row in rows:
-                            connection.execute("DELETE FROM slice_fts WHERE slice_id = ?", (row["slice_id"],))
+                            if row["fts_rowid"] is not None:
+                                connection.execute("DELETE FROM slice_fts WHERE rowid = ?", (row["fts_rowid"],))
+                            else:
+                                connection.execute("DELETE FROM slice_fts WHERE slice_id = ?", (row["slice_id"],))
+                            connection.execute(
+                                "UPDATE slices_current SET fts_rowid = NULL WHERE slice_id = ?",
+                                (row["slice_id"],),
+                            )
                         # Recorded so ``validate`` can tell a deliberately
                         # un-indexed slice from a missing index row.
                         for (source, day), count in sorted(fts_days.items()):
@@ -977,8 +1081,10 @@ class SessionsStore:
 
                 if slices_before_ms is not None:
                     rows = connection.execute(
-                        "SELECT r.slice_id, r.revision, r.source, r.json_path, r.started_ms "
-                        "FROM slice_revisions r WHERE r.ended_ms < ?",
+                        "SELECT r.slice_id, r.revision, r.source, r.json_path, r.started_ms, c.fts_rowid "
+                        "FROM slice_revisions r "
+                        "LEFT JOIN slices_current c ON c.slice_id = r.slice_id AND c.revision = r.revision "
+                        "WHERE r.ended_ms < ?",
                         (int(slices_before_ms),),
                     ).fetchall()
                     by_day: Dict[tuple[str, str], int] = {}
@@ -1008,7 +1114,10 @@ class SessionsStore:
                                 "DELETE FROM slices_current WHERE slice_id = ? AND revision = ?",
                                 (row["slice_id"], row["revision"]),
                             )
-                            connection.execute("DELETE FROM slice_fts WHERE slice_id = ?", (row["slice_id"],))
+                            if row["fts_rowid"] is not None:
+                                connection.execute("DELETE FROM slice_fts WHERE rowid = ?", (row["fts_rowid"],))
+                            else:
+                                connection.execute("DELETE FROM slice_fts WHERE slice_id = ?", (row["slice_id"],))
                             connection.execute(
                                 "DELETE FROM slice_revisions WHERE slice_id = ? AND revision = ?",
                                 (row["slice_id"], row["revision"]),
@@ -1055,16 +1164,212 @@ class SessionsStore:
                 orphans.append(path)
         return orphans
 
-    def current_slice_identities(self) -> list[dict[str, Any]]:
+    def copy_pruned_days_from(self, active: "SessionsStore") -> int:
+        """Preserve retention tombstones from the active store across a rebuild."""
+
+        if not active.db_path.exists():
+            return 0
+        self.ensure_initialized()
+        src = active._connect()
+        try:
+            try:
+                rows = src.execute(
+                    "SELECT source, day, slice_count, scope, pruned_at FROM pruned_days"
+                ).fetchall()
+            except sqlite3.DatabaseError:
+                return 0
+        finally:
+            src.close()
+        if not rows:
+            return 0
+        with self._locked():
+            dst = self._connect()
+            try:
+                dst.executemany(
+                    "INSERT INTO pruned_days(source, day, slice_count, scope, pruned_at) "
+                    "VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(source, day, scope) DO UPDATE SET "
+                    "  slice_count = excluded.slice_count, pruned_at = excluded.pruned_at",
+                    [
+                        (row["source"], row["day"], int(row["slice_count"]), row["scope"], row["pruned_at"])
+                        for row in rows
+                    ],
+                )
+                dst.commit()
+            except Exception:
+                dst.rollback()
+                raise
+            finally:
+                dst.close()
+        return len(rows)
+
+    def carry_forward_from(
+        self,
+        active: "SessionsStore",
+        scan_id: str,
+        source: str,
+        slice_rows: Sequence[Mapping[str, Any]],
+        omissions: Sequence[TurnOmission],
+        *,
+        window: TimeWindow,
+    ) -> dict[str, Any]:
+        """Bulk-copy carried-forward revisions and omissions into this store.
+
+        Copies immutable revision files directly and inserts SQLite index + FTS
+        rows in one transaction without per-slice SQLite reconnects, JSON
+        re-serialisation or per-file fsyncs.  The subsequent ``validate()``
+        pass verifies every carried file's hash, schema and FTS parity.
+        """
+
+        self.ensure_initialized()
+        created_at = _now_iso()
+        manifest: dict[str, Any] = {
+            "schema_version": 1,
+            "scan_id": scan_id,
+            "window": window.to_dict(),
+            "status": "complete",
+            "created_at": created_at,
+            "sources": [
+                {
+                    "source": source,
+                    "status": "complete",
+                    "stats": {
+                        "examined": len(slice_rows) + len(omissions),
+                        "carried_forward": len(slice_rows) + len(omissions),
+                        "matched": len(slice_rows),
+                        "created": len(slice_rows),
+                        "reused": 0,
+                        "revised": 0,
+                        "omitted": len(omissions),
+                        "reused_omissions": 0,
+                        "duplicate_candidates": 0,
+                        "skipped": 0,
+                    },
+                    "warnings": [],
+                    "error": None,
+                }
+            ],
+        }
+        with self._locked():
+            connection = self._connect()
+            try:
+                try:
+                    fts_pruned = {
+                        (row["source"], row["day"])
+                        for row in connection.execute(
+                            "SELECT source, day FROM pruned_days WHERE scope = 'fts'"
+                        ).fetchall()
+                    }
+                except sqlite3.DatabaseError:
+                    fts_pruned = set()
+
+                connection.execute(
+                    "INSERT OR REPLACE INTO scans(scan_id, from_ms, to_ms, from_iso, to_iso, status, created_at, manifest_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (scan_id, window.from_ms, window.to_ms, window.from_iso, window.to_iso, "complete", created_at, f"scans/{_safe_component(scan_id)}.json"),
+                )
+                for row in slice_rows:
+                    rel_path = str(row["json_path"])
+                    src_path = active.root / rel_path
+                    dst_path = self.root / rel_path
+                    try:
+                        raw_bytes = src_path.read_bytes()
+                    except OSError as exc:
+                        raise StoreError(f"carried slice revision file is missing: {src_path}") from exc
+                    if not dst_path.exists():
+                        self._write_bytes(dst_path, raw_bytes)
+
+                    connection.execute(
+                        """
+                        INSERT OR IGNORE INTO slice_revisions(
+                            slice_id, revision, source, conversation_id, title, workspace,
+                            started_ms, ended_ms, content_completeness, provenance_trimmed,
+                            adapter_version, content_hash, json_path, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            row["slice_id"], row["revision"], row["source"], row["conversation_id"],
+                            row.get("title"), row.get("workspace"),
+                            int(row["started_ms"]), int(row["ended_ms"]),
+                            row["content_completeness"], int(row.get("provenance_trimmed") or 0),
+                            row.get("adapter_version"), row["content_hash"],
+                            rel_path, row.get("created_at") or created_at,
+                        ),
+                    )
+                    day_key = (str(row["source"]), _day_from_epoch(int(row["started_ms"])))
+                    fts_rowid: Optional[int] = None
+                    if day_key not in fts_pruned:
+                        try:
+                            payload = json.loads(raw_bytes.decode("utf-8"))
+                        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                            raise StoreError(f"carried slice revision file is invalid JSON: {src_path}") from exc
+                        if not isinstance(payload, Mapping):
+                            raise StoreError(f"carried slice revision file must contain an object: {src_path}")
+                        text, title, label = self._fts_payload_from_dict(payload)
+                        cursor = connection.execute(
+                            "INSERT INTO slice_fts(slice_id, revision, text, title, label) VALUES (?, ?, ?, ?, ?)",
+                            (row["slice_id"], row["revision"], text, title, label),
+                        )
+                        fts_rowid = cursor.lastrowid
+                    connection.execute(
+                        "INSERT INTO slices_current(slice_id, revision, fts_rowid) VALUES (?, ?, ?) "
+                        "ON CONFLICT(slice_id) DO UPDATE SET revision = excluded.revision, fts_rowid = excluded.fts_rowid",
+                        (row["slice_id"], row["revision"], fts_rowid),
+                    )
+                    connection.execute(
+                        "INSERT OR IGNORE INTO scan_slices(scan_id, slice_id, revision) VALUES (?, ?, ?)",
+                        (scan_id, row["slice_id"], row["revision"]),
+                    )
+
+                for raw_omission in omissions:
+                    item = raw_omission.finalize()
+                    connection.execute(
+                        """
+                        INSERT OR IGNORE INTO turn_omissions(
+                            omission_id, source, conversation_id, native_unit_kind,
+                            native_unit_id, at_ms, reason, source_ref,
+                            adapter_name, adapter_version, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            item.omission_id, item.source, item.conversation_id,
+                            item.native_unit.get("kind"), item.native_unit_id,
+                            _epoch(item.at), item.reason, item.source_ref,
+                            item.adapter.get("name") if isinstance(item.adapter, Mapping) else None,
+                            item.adapter.get("version") if isinstance(item.adapter, Mapping) else None,
+                            created_at,
+                        ),
+                    )
+                    connection.execute(
+                        "INSERT OR IGNORE INTO scan_omissions(scan_id, omission_id) VALUES (?, ?)",
+                        (scan_id, item.omission_id),
+                    )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                connection.close()
+            manifest_path = self.scans_dir / f"{_safe_component(scan_id)}.json"
+            self._write_json(manifest_path, manifest)
+        return manifest
+
+    def current_slice_identities(self, *, full: bool = False) -> list[dict[str, Any]]:
         """Identity and span of every current slice, without reading revision JSON."""
 
         if not self.db_path.exists():
             return []
+        columns = (
+            "r.slice_id, r.revision, r.source, r.conversation_id, r.title, r.workspace, "
+            "r.started_ms, r.ended_ms, r.content_completeness, r.provenance_trimmed, "
+            "r.adapter_version, r.content_hash, r.json_path, r.created_at"
+            if full
+            else "r.slice_id, r.revision, r.source, r.conversation_id, r.started_ms, r.ended_ms"
+        )
         connection = self._connect()
         try:
             rows = connection.execute(
-                """
-                SELECT r.slice_id, r.revision, r.source, r.conversation_id, r.started_ms, r.ended_ms
+                f"""
+                SELECT {columns}
                 FROM slices_current c
                 JOIN slice_revisions r ON r.slice_id = c.slice_id AND r.revision = c.revision
                 ORDER BY r.started_ms ASC, r.slice_id ASC
@@ -1179,9 +1484,6 @@ class SessionsStore:
         finally:
             connection.close()
 
-    def list(self, filters: Optional[Mapping[str, Any]] = None, **kwargs: Any) -> list[dict[str, Any]]:
-        return self.list_slices(filters, **kwargs)
-
     def list_omissions(self, filters: Optional[Mapping[str, Any]] = None, **kwargs: Any) -> list[dict[str, Any]]:
         """List contentless explicit-abort records; never joins FTS."""
 
@@ -1222,6 +1524,24 @@ class SessionsStore:
         finally:
             connection.close()
 
+    def _read_verified_slice(self, slice_id: str, revision: str, json_path: str) -> dict[str, Any]:
+        path = self.root / json_path
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise StoreError(f"slice revision file is missing: {path}") from exc
+        except json.JSONDecodeError as exc:
+            raise StoreError(f"slice revision file is invalid JSON: {path}") from exc
+        if not isinstance(payload, Mapping):
+            raise StoreError(f"slice revision file must contain an object: {path}")
+        computed = canonical_revision(payload)
+        if computed != revision or payload.get("revision") != revision:
+            raise StoreError(f"slice revision hash mismatch: {slice_id} {revision}")
+        errors = validate_slice(payload, require_identity=True, expected_revision=computed)
+        if errors:
+            raise StoreError("invalid slice revision: " + "; ".join(errors))
+        return dict(payload)
+
     def show(self, slice_id: str, revision: Optional[str] = None) -> dict[str, Any]:
         if not self.db_path.exists():
             raise SessionNotFound(f"slice or revision not found: {slice_id} {revision or ''}".strip())
@@ -1239,21 +1559,36 @@ class SessionsStore:
                 ).fetchone()
             if row is None:
                 raise SessionNotFound(f"slice or revision not found: {slice_id} {revision or ''}".strip())
-            path = self.root / row["json_path"]
-            try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-            except FileNotFoundError as exc:
-                raise StoreError(f"slice revision file is missing: {path}") from exc
-            except json.JSONDecodeError as exc:
-                raise StoreError(f"slice revision file is invalid JSON: {path}") from exc
-            if not isinstance(payload, Mapping):
-                raise StoreError(f"slice revision file must contain an object: {path}")
-            if canonical_revision(payload) != row["revision"] or payload.get("revision") != row["revision"]:
-                raise StoreError(f"slice revision hash mismatch: {slice_id} {row['revision']}")
-            errors = validate_slice(payload, require_identity=True)
-            if errors:
-                raise StoreError("invalid slice revision: " + "; ".join(errors))
-            return payload
+            return self._read_verified_slice(slice_id, str(row["revision"]), str(row["json_path"]))
+        finally:
+            connection.close()
+
+    def show_many(self, items: Sequence[tuple[str, Optional[str]]]) -> list[dict[str, Any]]:
+        """Read and verify multiple slices over one SQLite connection."""
+
+        if not items:
+            return []
+        if not self.db_path.exists():
+            first_id, first_rev = items[0]
+            raise SessionNotFound(f"slice or revision not found: {first_id} {first_rev or ''}".strip())
+        results: list[dict[str, Any]] = []
+        connection = self._connect()
+        try:
+            for slice_id, revision in items:
+                if revision is None:
+                    row = connection.execute(
+                        "SELECT r.json_path, r.revision FROM slices_current c JOIN slice_revisions r ON r.slice_id = c.slice_id AND r.revision = c.revision WHERE c.slice_id = ?",
+                        (slice_id,),
+                    ).fetchone()
+                else:
+                    row = connection.execute(
+                        "SELECT json_path, revision FROM slice_revisions WHERE slice_id = ? AND revision = ?",
+                        (slice_id, revision),
+                    ).fetchone()
+                if row is None:
+                    raise SessionNotFound(f"slice or revision not found: {slice_id} {revision or ''}".strip())
+                results.append(self._read_verified_slice(slice_id, str(row["revision"]), str(row["json_path"])))
+            return results
         finally:
             connection.close()
 
@@ -1286,8 +1621,6 @@ class SessionsStore:
             }
             for table in sorted(required - tables):
                 if table == "pruned_days":
-                    # Purely additive and empty on arrival: a store written
-                    # before retention existed is out of date, not damaged.
                     errors.append(
                         "missing SQLite table: pruned_days"
                         "（存量库尚未升级到当前 schema；执行 lab lifeos sessions compact 或下一次 scan 会创建）"
@@ -1317,38 +1650,16 @@ class SessionsStore:
                             errors.append(f"manifest scan id mismatch: {manifest_path}")
                     except (OSError, json.JSONDecodeError) as exc:
                         errors.append(f"invalid scan manifest {manifest_path}: {exc}")
-            revisions = connection.execute("SELECT * FROM slice_revisions").fetchall()
-            revision_payloads: dict[tuple[str, str], dict[str, Any]] = {}
-            for row in revisions:
-                indexed_paths.add(str(row["json_path"]))
-                path = self.root / row["json_path"]
-                if not path.exists():
-                    errors.append(f"missing revision JSON: {path}")
-                    continue
-                try:
-                    payload = json.loads(path.read_text(encoding="utf-8"))
-                    if _mode(path) != 0o600:
-                        errors.append(f"permissions for {path} are {_mode(path):04o}, expected 0600")
-                    if not isinstance(payload, Mapping):
-                        errors.append(f"invalid revision JSON {path}: expected object")
-                        continue
-                    if payload.get("slice_id") != row["slice_id"] or payload.get("revision") != row["revision"]:
-                        errors.append(f"index identity mismatch: {path}")
-                    if canonical_revision(payload) != row["revision"]:
-                        errors.append(f"revision hash mismatch: {path}")
-                    errors.extend(f"{path}: {error}" for error in validate_slice(payload, require_identity=True))
-                    if isinstance(payload, dict):
-                        revision_payloads[(row["slice_id"], row["revision"])] = payload
-                except (OSError, json.JSONDecodeError) as exc:
-                    errors.append(f"invalid revision JSON {path}: {exc}")
-            currents = connection.execute("SELECT slice_id, revision FROM slices_current").fetchall()
+
+            current_columns = {row[1] for row in connection.execute("PRAGMA table_info(slices_current)").fetchall()}
+            has_fts_rowid = "fts_rowid" in current_columns
+            if has_fts_rowid:
+                currents = connection.execute("SELECT slice_id, revision, fts_rowid FROM slices_current").fetchall()
+            else:
+                currents = connection.execute("SELECT slice_id, revision, NULL AS fts_rowid FROM slices_current").fetchall()
             current_keys = {(row["slice_id"], row["revision"]) for row in currents}
-            fts_rows = connection.execute("SELECT slice_id, revision, text, title, label FROM slice_fts").fetchall()
-            fts_by_key: dict[tuple[str, str], list[sqlite3.Row]] = {}
-            for row in fts_rows:
-                fts_by_key.setdefault((row["slice_id"], row["revision"]), []).append(row)
-            # A slice whose day was deliberately dropped from full-text search
-            # is not a missing index row.
+            current_fts_rowids = {(row["slice_id"], row["revision"]): row["fts_rowid"] for row in currents}
+
             try:
                 fts_pruned = {
                     (row["source"], row["day"])
@@ -1358,43 +1669,152 @@ class SessionsStore:
                 }
             except sqlite3.DatabaseError:
                 fts_pruned = set()
-            revision_days = {
-                (row["slice_id"], row["revision"]): (row["source"], _day_from_epoch(int(row["started_ms"])))
-                for row in revisions
-            }
-            for current in currents:
-                key = (current["slice_id"], current["revision"])
-                row = connection.execute("SELECT 1 FROM slice_revisions WHERE slice_id = ? AND revision = ?", (current["slice_id"], current["revision"])).fetchone()
-                if row is None:
-                    errors.append(f"current pointer has no revision: {current['slice_id']}")
-                matching_fts = fts_by_key.get(key, [])
-                if not matching_fts:
-                    if revision_days.get(key) in fts_pruned:
+
+            # Stream revision JSON one file at a time and look up matching FTS
+            # rows by integer rowid instead of holding every payload and every
+            # FTS text body in memory simultaneously.
+            fts_rowids_by_key: dict[tuple[str, str], list[int]] = {}
+            if scan_id is None:
+                for row in connection.execute("SELECT rowid, slice_id, revision FROM slice_fts"):
+                    fts_rowids_by_key.setdefault((row["slice_id"], row["revision"]), []).append(int(row["rowid"]))
+
+            lookup_cursor = connection.cursor()
+            seen_current_revisions: set[tuple[str, str]] = set()
+            revision_days: dict[tuple[str, str], tuple[str, str]] = {}
+
+            if scan_id is None:
+                rev_cursor = connection.execute("SELECT * FROM slice_revisions")
+            else:
+                rev_cursor = connection.execute(
+                    """
+                    SELECT r.*
+                    FROM scan_slices ss
+                    JOIN slice_revisions r
+                      ON r.slice_id = ss.slice_id AND r.revision = ss.revision
+                    WHERE ss.scan_id = ?
+                    """,
+                    (scan_id,),
+                )
+
+            for row in rev_cursor:
+                key = (row["slice_id"], row["revision"])
+                if scan_id is None:
+                    indexed_paths.add(str(row["json_path"]))
+                day_key = (row["source"], _day_from_epoch(int(row["started_ms"])))
+                if key in current_keys:
+                    seen_current_revisions.add(key)
+                    revision_days[key] = day_key
+
+                path = self.root / row["json_path"]
+                if not path.exists():
+                    errors.append(f"missing revision JSON: {path}")
+                    continue
+                payload: Any = None
+                try:
+                    payload = json.loads(path.read_text(encoding="utf-8"))
+                    if _mode(path) != 0o600:
+                        errors.append(f"permissions for {path} are {_mode(path):04o}, expected 0600")
+                    if not isinstance(payload, Mapping):
+                        errors.append(f"invalid revision JSON {path}: expected object")
                         continue
-                    errors.append(f"missing FTS row: {current['slice_id']} {current['revision']}")
-                elif len(matching_fts) != 1:
-                    errors.append(f"duplicate FTS rows: {current['slice_id']} {current['revision']}")
-                elif key in revision_payloads:
-                    try:
-                        expected = self._fts_payload(ConversationSlice.from_dict(revision_payloads[key]))
-                    except (SessionValidationError, TypeError, ValueError) as exc:
-                        errors.append(f"cannot derive FTS payload for {current['slice_id']} {current['revision']}: {exc}")
-                        continue
-                    actual = (matching_fts[0]["text"], matching_fts[0]["title"], matching_fts[0]["label"])
-                    if actual != expected:
-                        errors.append(f"FTS content mismatch: {current['slice_id']} {current['revision']}")
-            for key in sorted(set(fts_by_key) - current_keys):
-                errors.append(f"orphan FTS row: {key[0]} {key[1]}")
-            for checkpoint in connection.execute("SELECT source, checkpoint_json FROM source_checkpoints").fetchall():
+                    if payload.get("slice_id") != row["slice_id"] or payload.get("revision") != row["revision"]:
+                        errors.append(f"index identity mismatch: {path}")
+                    computed = canonical_revision(payload)
+                    if computed != row["revision"]:
+                        errors.append(f"revision hash mismatch: {path}")
+                    errors.extend(
+                        f"{path}: {error}"
+                        for error in validate_slice(payload, require_identity=True, expected_revision=computed)
+                    )
+                except (OSError, json.JSONDecodeError) as exc:
+                    errors.append(f"invalid revision JSON {path}: {exc}")
+                    continue
+
+                if key not in current_keys:
+                    continue
+
+                if scan_id is None:
+                    matching_rowids = fts_rowids_by_key.get(key, [])
+                    if len(matching_rowids) == 1:
+                        if not isinstance(payload.get("blocks"), list) or (
+                            payload.get("delegations") is not None
+                            and not isinstance(payload.get("delegations"), list)
+                        ):
+                            errors.append(
+                                f"cannot derive FTS payload for {row['slice_id']} {row['revision']}: missing or invalid blocks"
+                            )
+                            continue
+                        fts_row = lookup_cursor.execute(
+                            "SELECT text, title, label FROM slice_fts WHERE rowid = ?",
+                            (matching_rowids[0],),
+                        ).fetchone()
+                        if fts_row is not None:
+                            expected = self._fts_payload_from_dict(payload)
+                            actual = (fts_row["text"], fts_row["title"], fts_row["label"])
+                            if actual != expected:
+                                errors.append(f"FTS content mismatch: {row['slice_id']} {row['revision']}")
+                else:
+                    fts_rowid = current_fts_rowids.get(key)
+                    if fts_rowid is not None:
+                        fts_rows = lookup_cursor.execute(
+                            "SELECT text, title, label FROM slice_fts WHERE rowid = ?",
+                            (fts_rowid,),
+                        ).fetchall()
+                    else:
+                        fts_rows = lookup_cursor.execute(
+                            "SELECT text, title, label FROM slice_fts WHERE slice_id = ? AND revision = ?",
+                            (row["slice_id"], row["revision"]),
+                        ).fetchall()
+                    if not fts_rows:
+                        if day_key not in fts_pruned:
+                            errors.append(f"missing FTS row: {row['slice_id']} {row['revision']}")
+                    elif len(fts_rows) != 1:
+                        errors.append(f"duplicate FTS rows: {row['slice_id']} {row['revision']}")
+                    elif not isinstance(payload.get("blocks"), list) or (
+                        payload.get("delegations") is not None
+                        and not isinstance(payload.get("delegations"), list)
+                    ):
+                        errors.append(
+                            f"cannot derive FTS payload for {row['slice_id']} {row['revision']}: missing or invalid blocks"
+                        )
+                    else:
+                        expected = self._fts_payload_from_dict(payload)
+                        actual = (fts_rows[0]["text"], fts_rows[0]["title"], fts_rows[0]["label"])
+                        if actual != expected:
+                            errors.append(f"FTS content mismatch: {row['slice_id']} {row['revision']}")
+
+            if scan_id is None:
+                for current in currents:
+                    key = (current["slice_id"], current["revision"])
+                    if key not in seen_current_revisions:
+                        errors.append(f"current pointer has no revision: {current['slice_id']}")
+                    matching_rowids = fts_rowids_by_key.get(key, [])
+                    if not matching_rowids:
+                        if revision_days.get(key) in fts_pruned:
+                            continue
+                        errors.append(f"missing FTS row: {current['slice_id']} {current['revision']}")
+                    elif len(matching_rowids) != 1:
+                        errors.append(f"duplicate FTS rows: {current['slice_id']} {current['revision']}")
+                for key in sorted(set(fts_rowids_by_key) - current_keys):
+                    errors.append(f"orphan FTS row: {key[0]} {key[1]}")
+
+            for checkpoint in connection.execute("SELECT source, checkpoint_json FROM source_checkpoints"):
                 try:
                     value = json.loads(checkpoint["checkpoint_json"])
                     if not isinstance(value, dict):
                         errors.append(f"checkpoint is not an object: {checkpoint['source']}")
                 except json.JSONDecodeError:
                     errors.append(f"checkpoint is invalid JSON: {checkpoint['source']}")
+
             try:
-                omission_rows = connection.execute("SELECT * FROM turn_omissions").fetchall()
-                for row in omission_rows:
+                if scan_id is None:
+                    omission_cursor = connection.execute("SELECT * FROM turn_omissions")
+                else:
+                    omission_cursor = connection.execute(
+                        "SELECT o.* FROM scan_omissions so JOIN turn_omissions o ON o.omission_id = so.omission_id WHERE so.scan_id = ?",
+                        (scan_id,),
+                    )
+                for row in omission_cursor:
                     if row["reason"] != "explicit_abort_without_work":
                         errors.append(f"invalid omission reason: {row['omission_id']}")
                     if row["native_unit_kind"] != "turn":
@@ -1422,23 +1842,24 @@ class SessionsStore:
         finally:
             if connection is not None:
                 connection.close()
-        if self.slices_dir.exists():
-            for path in self.slices_dir.rglob("*"):
-                if path.is_dir() and _mode(path) != 0o700:
-                    errors.append(f"permissions for {path} are {_mode(path):04o}, expected 0700")
-            for path in self.slices_dir.rglob("*.json"):
-                try:
-                    relative = str(path.relative_to(self.root))
-                except ValueError:
-                    continue
-                if relative not in indexed_paths:
-                    errors.append(f"orphan revision JSON: {path}")
-        if self.scans_dir.exists():
-            for path in self.scans_dir.rglob("*"):
-                if path.is_dir() and _mode(path) != 0o700:
-                    errors.append(f"permissions for {path} are {_mode(path):04o}, expected 0700")
-                elif path.is_file() and _mode(path) != 0o600:
-                    errors.append(f"permissions for {path} are {_mode(path):04o}, expected 0600")
+        if scan_id is None:
+            if self.slices_dir.exists():
+                for path in self.slices_dir.rglob("*"):
+                    if path.is_dir() and _mode(path) != 0o700:
+                        errors.append(f"permissions for {path} are {_mode(path):04o}, expected 0700")
+                    elif path.is_file() and path.suffix == ".json":
+                        try:
+                            relative = str(path.relative_to(self.root))
+                        except ValueError:
+                            continue
+                        if relative not in indexed_paths:
+                            errors.append(f"orphan revision JSON: {path}")
+            if self.scans_dir.exists():
+                for path in self.scans_dir.rglob("*"):
+                    if path.is_dir() and _mode(path) != 0o700:
+                        errors.append(f"permissions for {path} are {_mode(path):04o}, expected 0700")
+                    elif path.is_file() and _mode(path) != 0o600:
+                        errors.append(f"permissions for {path} are {_mode(path):04o}, expected 0600")
         return errors
 
 

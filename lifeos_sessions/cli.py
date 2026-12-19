@@ -543,8 +543,8 @@ def register_sessions_parser(domains: Any, data_dir: Path) -> None:
         "sessions",
         help="读取 Agent 应用会话来源并维护私有派生索引",
         description=(
-            "Sessions 只读 Codex、Claude Code 与 SmartWork Agent 应用会话来源，"
-            "不写入来源日志、Work 或日报。scan 会更新私有派生存储；"
+            "Sessions 只读已启用 Agent 应用会话来源（Codex、Claude Code、SmartWork、"
+            "DeepSeek、Pi、AntiGravity），不写入来源日志、Work 或日报。scan 会更新私有派生存储；"
             "rebuild 先在临时 staging 中重建，只有 --apply 才替换 active Sessions。"
         ),
         epilog=(
@@ -814,7 +814,7 @@ def register_sessions_parser(domains: Any, data_dir: Path) -> None:
         "projects",
         help="查看由项目清单派生的 workspace→project 身份映射",
         description=(
-            "只读 Work 注册的 lifeos-project.json。项目根路径来自清单位置；"
+            "只读 Project Catalog 发现的 lifeos-project.json 项目清单。项目根路径来自清单位置；"
             "Sessions 不再维护第二份私有项目映射。"
         ),
         epilog="读取 index/pack 时按当前项目清单即时解析 project_key。",
