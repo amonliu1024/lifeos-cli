@@ -431,6 +431,10 @@ class SessionsStore:
             connection = self._connect()
             try:
                 source_manifest: list[dict[str, Any]] = []
+                # Only a slice that is already current can have an FTS row.
+                # ``slice_id`` is UNINDEXED in FTS5, so deleting by it scans
+                # the whole index; new slices skip that scan.
+                previously_current: set[str] = set()
                 prepared: list[tuple[AdapterResult, list[ConversationSlice], list[sqlite3.Row], list[TurnOmission], list[sqlite3.Row], dict[str, int]]] = []
                 for result in values:
                     slices: list[ConversationSlice] = []
@@ -489,10 +493,9 @@ class SessionsStore:
                         ).fetchone()
                         if existing_row is None:
                             counts["created"] += 1
-                        elif existing_row["revision"] == item.revision:
-                            counts["reused"] += 1
                         else:
-                            counts["revised"] += 1
+                            previously_current.add(item.slice_id or "")
+                            counts["reused" if existing_row["revision"] == item.revision else "revised"] += 1
                         slices.append(item)
                     seen_omissions: set[str] = set()
                     for candidate in result.omissions:
@@ -601,7 +604,8 @@ class SessionsStore:
                             (scan_id, item.slice_id, item.revision),
                         )
                         text, title, label = self._fts_payload(item)
-                        connection.execute("DELETE FROM slice_fts WHERE slice_id = ?", (item.slice_id,))
+                        if item.slice_id in previously_current:
+                            connection.execute("DELETE FROM slice_fts WHERE slice_id = ?", (item.slice_id,))
                         connection.execute("INSERT INTO slice_fts(slice_id, revision, text, title, label) VALUES (?, ?, ?, ?, ?)", (item.slice_id, item.revision, text, title, label))
                     for row in reused_rows:
                         connection.execute(
