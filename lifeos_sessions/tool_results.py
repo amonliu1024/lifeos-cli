@@ -135,6 +135,12 @@ def paired_status(payload: Mapping[str, Any], results: Sequence[Mapping[str, Any
     return "unknown"
 
 
+_ERROR_LINE_RE = re.compile(
+    r"(?:^|\b)(?:[A-Za-z0-9_]+(?:Error|Exception)|FAILED|FAIL|fatal|panic|error)\s*[:!]|^E\s+",
+    re.IGNORECASE,
+)
+
+
 def _extract_failure_excerpt(raw: str, limit: int = 160) -> str:
     text = raw.strip()
     marker = _CODEX_OUTPUT_MARKER_RE.search(text)
@@ -148,9 +154,12 @@ def _extract_failure_excerpt(raw: str, limit: int = 160) -> str:
     flat = " ".join(lines)
     if len(flat) <= limit:
         return flat
-    # For long compiler/test outputs whose head is a banner or preamble,
-    # prefer the tail where the actual error summary sits.
-    if _BANNER_HEAD_RE.match(lines[0]):
+    # For long compiler/test outputs whose head is a banner or progress noise
+    # while the actual error summary sits at the tail, prefer the tail.
+    if _BANNER_HEAD_RE.match(lines[0]) or (
+        not _ERROR_LINE_RE.search(lines[0])
+        and any(_ERROR_LINE_RE.search(line) for line in lines[-5:])
+    ):
         tail = " ".join(lines[-3:])
         if len(tail) > limit:
             return "…" + tail[-(limit - 1):]

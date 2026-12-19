@@ -366,9 +366,21 @@ class ClaudeAdapter:
                 continue
             parsed, warnings, order = self._read_file(path, order, sidechain=False)
             files_read += 1
+            entry_map = self._checkpoint_entry(parsed)
+            checkpoint_files.update(entry_map)
+            # Release events immediately for files completely outside this
+            # window; if a later file shares a session_id, skipped_main pulls
+            # it back in.
+            if (
+                parsed.first_event_ms is not None
+                and parsed.max_ended_ms is not None
+                and (parsed.max_ended_ms < window[0] or parsed.first_event_ms >= window[1])
+            ):
+                parsed.events.clear()
+                skipped_main[path] = entry_map[key]
+                continue
             parsed_main.append(parsed)
             read_warnings[key] = list(warnings)
-            checkpoint_files.update(self._checkpoint_entry(parsed))
 
         # If a session spans multiple main files and one of its files overlapped
         # this window, pull in any sibling files of that session so its parent
@@ -1011,6 +1023,11 @@ class ClaudeAdapter:
                 sidechain_lookup=sidechain_lookup,
                 initial_warnings=scoped_warnings,
             )
+            turn_start = parse_timestamp_ms(payload.get("started_at"))
+            turn_end = parse_timestamp_ms(payload.get("ended_at"))
+            if turn_start is not None and turn_end is not None:
+                if not (turn_start < window[1] and turn_end >= window[0]):
+                    continue
             warnings.extend(turn_warnings)
             try:
                 is_empty_abort = bool(payload.pop("_explicit_abort_without_work", False))
@@ -1022,19 +1039,22 @@ class ClaudeAdapter:
                         None,
                     )
                     if abort_record is not None:
+                        abort_ms = (
+                            abort_record.timestamp_ms
+                            or user.timestamp_ms
+                            or max(
+                                (event.timestamp_ms for event in effective_events if event.timestamp_ms is not None),
+                                default=0,
+                            )
+                        )
+                        if not _in_window(abort_ms, window):
+                            continue
                         native_id = str(payload.get("native_unit", {}).get("id") or user.uuid)
                         omission = {
                             "source": self.name,
                             "conversation": {"id": session_id},
                             "native_unit": {"kind": "turn", "id": native_id},
-                            "at": _iso_ms(
-                                abort_record.timestamp_ms
-                                or user.timestamp_ms
-                                or max(
-                                    (event.timestamp_ms for event in effective_events if event.timestamp_ms is not None),
-                                    default=0,
-                                )
-                            ),
+                            "at": _iso_ms(abort_ms),
                             "reason": "explicit_abort_without_work",
                             "source_ref": _source_ref(abort_record),
                             "adapter": {"name": self.name, "version": ADAPTER_VERSION},

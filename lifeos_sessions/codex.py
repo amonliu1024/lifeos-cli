@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -82,9 +83,201 @@ def _relative_locator(root: Path, path: Path) -> str:
     return locator[: -len(".zst")] if locator.endswith(".jsonl.zst") else locator
 
 
+# Pure noise records that can contain tens of megabytes (e.g. ``compacted``
+# snapshots or ``reasoning`` traces) and are never read beyond counting noise.
+# ``task_started`` is deliberately excluded because it carries ``turn_id``.
+_SLIM_NOISE_TYPES = frozenset(
+    {
+        "compacted",
+        "compaction",
+        "context_compacted",
+        "reasoning",
+        "agent_reasoning",
+        "token_count",
+        "token_usage_record",
+        "world_state",
+        "thread_settings_applied",
+        "sub_agent_activity",
+        "rate_limits",
+    }
+)
+_MEDIA_BLOCK_TYPES = frozenset({"input_image", "image", "image_url", "audio", "video", "file"})
+_TOOL_OUTPUT_TYPES = frozenset(
+    {
+        "custom_tool_call_output",
+        "function_call_output",
+        "tool_result",
+        "tool_output",
+        "exec_command_output",
+        "exec_command_end",
+        "shell_output",
+        "command_execution_output",
+    }
+)
+_TRACKED_COMPLETED_ITEMS = frozenset({"CommandExecution", "FileChange", "McpToolCall"})
+_SLIM_TEXT_LIMIT = 16_384
+_SLIM_EDGE_CHARS = 4_096
+_FAST_SKIP_MIN_BYTES = 65_536
+_FAST_COMPACTED_TYPE_RE = re.compile(rb'"type"\s*:\s*"(compacted|compaction|context_compacted)"')
+_FAST_TIMESTAMP_RE = re.compile(rb'"timestamp"\s*:\s*"([^"]+)"')
+
+
+def _fast_skip_codex_line(stripped: bytes) -> Optional[Mapping[str, Any]]:
+    """Skip JSON-decoding multi-megabyte ``compacted`` snapshot lines."""
+
+    if len(stripped) < _FAST_SKIP_MIN_BYTES:
+        return None
+    head = stripped[:512]
+    payload_pos = head.find(b'"payload"')
+    header = head if payload_pos < 0 else head[:payload_pos]
+    type_match = _FAST_COMPACTED_TYPE_RE.search(header)
+    if type_match is None:
+        return None
+    ts_match = _FAST_TIMESTAMP_RE.search(header)
+    record_type = type_match.group(1).decode("ascii")
+    out: Dict[str, Any] = {
+        "type": record_type,
+        "payload": {"type": record_type, "trimmed_bytes": len(stripped)},
+    }
+    if ts_match is not None:
+        out["timestamp"] = ts_match.group(1).decode("ascii", errors="ignore")
+    return out
+
+
+def _slim_large_str(text: str) -> str:
+    if len(text) <= _SLIM_TEXT_LIMIT:
+        return text
+    stripped = text.lstrip()
+    if stripped.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, Mapping):
+            slimmed = _slim_mapping_blobs(parsed)
+            return json.dumps(slimmed, ensure_ascii=False, separators=(",", ":"))
+    return text[:_SLIM_EDGE_CHARS] + "\n...[trimmed]...\n" + text[-_SLIM_EDGE_CHARS:]
+
+
+def _slim_content_blocks(value: Any) -> Any:
+    if isinstance(value, str):
+        return _slim_large_str(value)
+    if not isinstance(value, list):
+        return value
+    out: List[Any] = []
+    for block in value:
+        if isinstance(block, Mapping):
+            btype = str(block.get("type") or "").lower()
+            if btype in _MEDIA_BLOCK_TYPES:
+                out.append({"type": block.get("type")})
+                continue
+            if any(isinstance(v, str) and len(v) > _SLIM_TEXT_LIMIT for v in block.values()):
+                out.append({k: _slim_large_str(v) if isinstance(v, str) else v for k, v in block.items()})
+                continue
+        out.append(block)
+    return out
+
+
+def _slim_mapping_blobs(mapping: Mapping[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for key, value in mapping.items():
+        if key == "changes" and isinstance(value, list):
+            # FileChange diffs can be tens of megabytes; only path & kind are read.
+            slim_changes: List[Any] = []
+            for change in value:
+                if isinstance(change, Mapping):
+                    slim_change = {k: v for k, v in change.items() if k != "diff"}
+                    slim_changes.append(slim_change)
+                else:
+                    slim_changes.append(change)
+            out[key] = slim_changes
+        elif isinstance(value, str) and len(value) > _SLIM_TEXT_LIMIT:
+            out[key] = _slim_large_str(value)
+        elif isinstance(value, list) and key in {"content", "output", "result"}:
+            out[key] = _slim_content_blocks(value)
+        elif isinstance(value, Mapping) and key in {"output", "result", "details", "metadata", "arguments"}:
+            out[key] = _slim_mapping_blobs(value)
+        else:
+            out[key] = value
+    return out
+
+
+def _codex_needs_evidence(decoded: Mapping[str, Any]) -> bool:
+    outer = str(decoded.get("type") or "").lower()
+    if outer in _SLIM_NOISE_TYPES:
+        return False
+    payload = decoded.get("payload")
+    inner = str(payload.get("type") or "").lower() if isinstance(payload, Mapping) else ""
+    if inner in _SLIM_NOISE_TYPES:
+        return False
+    if inner == "item_completed" and isinstance(payload, Mapping):
+        item = payload.get("item")
+        if not isinstance(item, Mapping) or str(item.get("type") or "") not in _TRACKED_COMPLETED_ITEMS:
+            return False
+    return True
+
+
+def _slim_codex_record(decoded: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Drop multi-megabyte noise/media/stdout blobs during streaming read.
+
+    Evidence offsets and SHA-256 digests are computed from the untouched raw
+    line before slimming, so ``sessions show --evidence-ref`` stays exact.
+    """
+
+    outer = str(decoded.get("type") or "").lower()
+    payload = decoded.get("payload")
+    inner = str(payload.get("type") or "").lower() if isinstance(payload, Mapping) else ""
+    if outer in _SLIM_NOISE_TYPES or inner in _SLIM_NOISE_TYPES:
+        slim: Dict[str, Any] = {"timestamp": decoded.get("timestamp"), "type": decoded.get("type")}
+        if decoded.get("id") is not None:
+            slim["id"] = decoded["id"]
+        if isinstance(payload, Mapping):
+            slim_pl: Dict[str, Any] = {}
+            for keep_key in ("type", "id", "turn_id"):
+                if payload.get(keep_key) is not None:
+                    slim_pl[keep_key] = payload[keep_key]
+            if slim_pl:
+                slim["payload"] = slim_pl
+        return slim
+    if not isinstance(payload, Mapping):
+        return decoded
+    if inner == "item_completed":
+        item = payload.get("item")
+        item_type = str(item.get("type") or "") if isinstance(item, Mapping) else ""
+        if item_type not in _TRACKED_COMPLETED_ITEMS:
+            slim_item_stub: Dict[str, Any] = {"type": item_type}
+            if isinstance(item, Mapping) and item.get("id") is not None:
+                slim_item_stub["id"] = item["id"]
+            slim_payload: Dict[str, Any] = {"type": "item_completed", "item": slim_item_stub}
+            if payload.get("turn_id") is not None:
+                slim_payload["turn_id"] = payload.get("turn_id")
+            if payload.get("id") is not None:
+                slim_payload["id"] = payload.get("id")
+            return {"timestamp": decoded.get("timestamp"), "type": decoded.get("type"), "payload": slim_payload}
+        slim_item = _slim_mapping_blobs(item)  # type: ignore[arg-type]
+        return {**decoded, "payload": {**payload, "item": slim_item}}
+    if inner == "message" and isinstance(payload.get("content"), list):
+        content = payload["content"]
+        if any(
+            isinstance(block, Mapping) and str(block.get("type") or "").lower() in _MEDIA_BLOCK_TYPES
+            for block in content
+        ):
+            return {**decoded, "payload": {**payload, "content": _slim_content_blocks(content)}}
+    if inner in _TOOL_OUTPUT_TYPES or outer in _TOOL_OUTPUT_TYPES:
+        return {**decoded, "payload": _slim_mapping_blobs(payload)}
+    return decoded
+
+
 def _read_jsonl(path: Path, root: Path) -> _FileRead:
     locator = _relative_locator(root, path)
-    scanned = read_jsonl_records(path, locator, allow_zstd=True)
+    scanned = read_jsonl_records(
+        path,
+        locator,
+        allow_zstd=True,
+        slim_record=_slim_codex_record,
+        evidence_filter=_codex_needs_evidence,
+        fast_skip_line=_fast_skip_codex_line,
+    )
     thread_ids: List[str] = []
     for decoded in scanned.records:
         thread = thread_from_record(decoded, payload_of(decoded), "")

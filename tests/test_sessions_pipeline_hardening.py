@@ -264,6 +264,37 @@ class ResponsesAndCodexHardeningTest(unittest.TestCase):
         self.assertEqual(1, len(by_turn["turn-1"]["delegations"]))
         self.assertEqual([], by_turn["turn-2"]["delegations"])
 
+    def test_codex_streaming_slim_preserves_evidence_hash_exit_code_and_tail_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            big_stdout = "Chunk ID: 1\nProcess exited with code 1\nOutput:\n" + ("noise line\n" * 4000) + "AssertionError: real tail error"
+            big_image = "data:image/png;base64," + ("A" * 100_000)
+            _write_jsonl(
+                root / "sessions" / "2026" / "08" / "08" / "rollout-2026-08-08T01-00-00-slim.jsonl",
+                [
+                    {"timestamp": "2026-08-08T01:00:00Z", "type": "session_meta", "payload": {"id": "t-slim", "session_id": "s-slim"}},
+                    {"timestamp": "2026-08-08T01:00:01Z", "type": "compacted", "payload": {"blob": "X" * 200_000}},
+                    {"timestamp": "2026-08-08T01:00:02Z", "type": "turn_context", "payload": {"turn_id": "turn-slim"}},
+                    {
+                        "timestamp": "2026-08-08T01:00:03Z", "type": "response_item",
+                        "payload": {"type": "message", "role": "user", "content": [{"type": "input_image", "image_url": big_image}, {"type": "input_text", "text": "查一下失败原因"}]},
+                    },
+                    {"timestamp": "2026-08-08T01:00:04Z", "type": "response_item", "payload": {"type": "function_call", "call_id": "c-big", "name": "exec_command", "arguments": json.dumps({"cmd": "pytest -q"})}},
+                    {"timestamp": "2026-08-08T01:00:05Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c-big", "output": big_stdout}},
+                    {"timestamp": "2026-08-08T01:00:06Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "phase": "final", "content": [{"type": "output_text", "text": "定位到断言失败"}]}},
+                ],
+            )
+            res = CodexAdapter(root).scan(SourceScanRequest(_window("2026-08-08T00:00:00Z", "2026-08-09T00:00:00Z")))
+            self.assertEqual("complete", res.status, res.warnings)
+            item = _as_dict(res.slices[0])
+            self.assertEqual("查一下失败原因", item["blocks"][0]["text"])
+            self.assertEqual(["pytest -q: failed"], item["execution_evidence"]["verifications"])
+            self.assertTrue(any("AssertionError: real tail error" in f for f in item["execution_evidence"]["failures"]))
+            # Evidence readback against untouched raw file on disk still verifies SHA-256!
+            ev_ref = item["source_meta"]["evidence_records"][-1]["ref"]
+            page = read_evidence(item, ev_ref, root)
+            self.assertTrue(page["source_verified"])
+
 
 class ClaudeHardeningTest(unittest.TestCase):
     def test_delegation_list_content_agent_id_no_hijack_and_user_text_rules(self):
@@ -372,6 +403,21 @@ class ClaudeHardeningTest(unittest.TestCase):
             s2 = _as_dict(r2.slices[0])
             self.assertEqual("complete", s2["content_completeness"])
             self.assertLessEqual(len(s2["blocks"][0]["text"]), MAX_BLOCK_TEXT)
+
+    def test_trailing_noise_in_next_day_does_not_emit_out_of_window_turn(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_jsonl(
+                root / "projects" / "-proj" / "midnight-noise.jsonl",
+                [
+                    {"type": "user", "sessionId": "s-noise", "uuid": "u-prev", "timestamp": "2026-08-08T23:50:00Z", "message": {"role": "user", "content": "前一天提问"}},
+                    {"type": "assistant", "sessionId": "s-noise", "uuid": "a-prev", "parentUuid": "u-prev", "timestamp": "2026-08-08T23:55:00Z", "message": {"role": "assistant", "content": "前一天答复", "stop_reason": "end_turn"}},
+                    {"type": "file-history-snapshot", "sessionId": "s-noise", "uuid": "snap-next", "parentUuid": "a-prev", "timestamp": "2026-08-09T00:05:00Z", "snapshot": {}},
+                ],
+            )
+            res = ClaudeAdapter(root).scan(SourceScanRequest(_window("2026-08-09T00:00:00Z", "2026-08-10T00:00:00Z")))
+            self.assertEqual("complete", res.status, res.warnings)
+            self.assertEqual(0, len(res.slices))
 
 
 class OtherAdaptersHardeningTest(unittest.TestCase):

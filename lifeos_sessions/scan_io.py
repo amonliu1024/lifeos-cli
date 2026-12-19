@@ -324,12 +324,16 @@ def read_jsonl_records(
     *,
     timestamp_fn: Callable[[Mapping[str, Any]], Optional[int]] = lambda item: parse_timestamp_ms(item.get("timestamp")),
     allow_zstd: bool = False,
+    slim_record: Optional[Callable[[Mapping[str, Any]], Mapping[str, Any]]] = None,
+    evidence_filter: Optional[Callable[[Mapping[str, Any]], bool]] = None,
+    fast_skip_line: Optional[Callable[[bytes], Optional[Mapping[str, Any]]]] = None,
 ) -> JsonlScanResult:
     """Stream-read a JSONL (or zstd-compressed JSONL) file with exact byte offsets."""
 
     records: List[Dict[str, Any]] = []
     complete_offset = 0
     last_raw: Optional[bytes] = None
+    last_hash: Optional[str] = None
     min_ts: Optional[int] = None
     max_ts: Optional[int] = None
     incomplete_tail = False
@@ -351,6 +355,22 @@ def read_jsonl_records(
             if not stripped:
                 complete_offset = offset
                 continue
+            if fast_skip_line is not None and raw_line.endswith(b"\n") and stripped.endswith(b"}"):
+                fast = fast_skip_line(stripped)
+                if fast is not None:
+                    ts = timestamp_fn(fast)
+                    if ts is not None:
+                        min_ts = ts if min_ts is None else min(min_ts, ts)
+                        max_ts = ts if max_ts is None else max(max_ts, ts)
+                    records.append(dict(fast))
+                    complete_offset = offset
+                    if len(raw_line) > 1_048_576:
+                        last_hash = hashlib.sha256(raw_line).hexdigest()
+                        last_raw = None
+                    else:
+                        last_raw = raw_line
+                        last_hash = None
+                    continue
             try:
                 decoded = json.loads(stripped.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
@@ -364,15 +384,26 @@ def read_jsonl_records(
                 malformed = True
                 complete_offset = offset
                 continue
-            records.append({**decoded, "_evidence_record": record_locator(locator, raw_line, start)})
-            complete_offset = offset
-            last_raw = raw_line
             ts = timestamp_fn(decoded)
             if ts is not None:
                 min_ts = ts if min_ts is None else min(min_ts, ts)
                 max_ts = ts if max_ts is None else max(max_ts, ts)
+            include_evidence = evidence_filter is None or evidence_filter(decoded)
+            kept = slim_record(decoded) if slim_record is not None else decoded
+            entry = dict(kept)
+            if include_evidence:
+                entry["_evidence_record"] = record_locator(locator, raw_line, start)
+            records.append(entry)
+            complete_offset = offset
+            if len(raw_line) > 1_048_576:
+                last_hash = hashlib.sha256(raw_line).hexdigest()
+                last_raw = None
+            else:
+                last_raw = raw_line
+                last_hash = None
 
-    last_hash = hashlib.sha256(last_raw).hexdigest() if last_raw is not None else None
+    if last_raw is not None:
+        last_hash = hashlib.sha256(last_raw).hexdigest()
     return JsonlScanResult(
         records=records,
         complete_offset=complete_offset,

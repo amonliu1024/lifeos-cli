@@ -406,6 +406,8 @@ class DeepseekAdapter:
         checkpoint_files: Dict[str, Dict[str, Any]] = {}
         file_reads: List[_FileRead] = []
         skipped_files = 0
+        files_read = 0
+        dropped_noise_total = 0
         for locator, path in file_map.items():
             previous_entry = previous_files.get(locator)
             if isinstance(previous_entry, Mapping) and can_skip_unchanged_file(
@@ -421,6 +423,14 @@ class DeepseekAdapter:
                 checkpoint_files[locator] = self._checkpoint_entry(read)
             except OSError as exc:
                 global_warnings.append(f"stat_error:{locator}:{type(exc).__name__}")
+                continue
+            files_read += 1
+            dropped_noise_total += read.dropped_noise
+            if (
+                read.min_timestamp_ms is not None
+                and read.max_timestamp_ms is not None
+                and (read.max_timestamp_ms < from_ms or read.min_timestamp_ms >= to_ms)
+            ):
                 continue
             file_reads.append(read)
 
@@ -469,10 +479,9 @@ class DeepseekAdapter:
                 for value in dedup_warnings
             ),
         )
-        dropped_noise_total = sum(read.dropped_noise for read in file_reads)
         stats = {
             "files_examined": len(all_paths),
-            "files_read": len(file_reads),
+            "files_read": files_read,
             "files_skipped": skipped_files,
             **normalized.stats,
             "slices": len(slices),

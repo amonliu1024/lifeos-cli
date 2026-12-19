@@ -632,6 +632,7 @@ class PiAdapter:
         reads: List[_FileRead] = []
         warnings: List[str] = []
         skipped_files = 0
+        files_read = 0
         for locator, path in file_map.items():
             previous = previous_files.get(locator)
             if isinstance(previous, Mapping) and can_skip_unchanged_file(path, previous, from_ms, to_ms):
@@ -641,8 +642,15 @@ class PiAdapter:
             try:
                 read = _read_jsonl(path, self.root)
                 checkpoint_files[locator] = self._checkpoint_entry(read)
+                files_read += 1
             except OSError as exc:
                 warnings.append(f"read_error:{locator}:{type(exc).__name__}")
+                continue
+            if (
+                read.min_timestamp_ms is not None
+                and read.max_timestamp_ms is not None
+                and (read.max_timestamp_ms < from_ms or read.min_timestamp_ms >= to_ms)
+            ):
                 continue
             reads.append(read)
             warnings.extend(read.projection_warnings)
@@ -746,7 +754,7 @@ class PiAdapter:
             warnings=dedup_warnings,
             stats={
                 "files_examined": len(all_paths),
-                "files_read": len(reads),
+                "files_read": files_read,
                 "files_skipped": skipped_files,
                 **normalized.stats,
                 "slices": len(slices),
