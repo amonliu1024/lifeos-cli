@@ -1,4 +1,4 @@
-"""Private calendar evidence: immutable event snapshots, scan manifests, series rules."""
+"""Private calendar evidence: immutable event snapshots, scan manifests, attendance rules."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
 import uuid
@@ -23,6 +24,7 @@ DIR_MODE = 0o700
 FILE_MODE = 0o600
 IGNORED_RUNTIME_NAMES = {".DS_Store"}
 SERIES_RULES = ("attend", "skip")
+INSTANCE_ID = re.compile(r"^CAL-[0-9a-f]{12}$")
 
 
 class CalendarStoreError(RuntimeError):
@@ -52,13 +54,19 @@ def _managed_files(root: Path) -> List[Path]:
 
 
 class CalendarStore:
-    """Own scan manifests, content-addressed event snapshots and the series rule log."""
+    """Own scan manifests, content-addressed event snapshots and the two attendance logs.
+
+    Both logs are append-only and the last entry per key wins: ``series.jsonl``
+    holds the default for a recurring series, ``attendance.jsonl`` one meeting
+    instance; an instance entry overrides its series default.
+    """
 
     def __init__(self, root: os.PathLike[str] | str):
         self.root = Path(root).expanduser()
         self.scans_dir = self.root / "scans"
         self.events_dir = self.root / "events"
         self.series_path = self.root / "series.jsonl"
+        self.attendance_path = self.root / "attendance.jsonl"
         self.lock_path = self.root.parent / ".lifeos-calendar.lock"
 
     @contextlib.contextmanager
@@ -192,51 +200,89 @@ class CalendarStore:
             raise CalendarStoreError(f"calendar event schema_version 必须为 {CALENDAR_SCHEMA_VERSION}：{relative_path}")
         return payload
 
-    # ---- series rules ----------------------------------------------------
+    # ---- attendance rules ------------------------------------------------
 
-    def _series_events(self) -> List[Dict[str, Any]]:
-        if not self.series_path.is_file():
+    def _log_entries(self, path: Path, key: str) -> List[Dict[str, Any]]:
+        if not path.is_file():
             return []
-        events: List[Dict[str, Any]] = []
-        for number, line in enumerate(self.series_path.read_text(encoding="utf-8").splitlines(), start=1):
+        entries: List[Dict[str, Any]] = []
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
             if not line.strip():
                 continue
             try:
                 item = json.loads(line)
             except json.JSONDecodeError as exc:
-                raise CalendarStoreError(f"series.jsonl 第 {number} 行不是 JSON：{exc}") from exc
-            if not isinstance(item, dict) or not item.get("series_key"):
-                raise CalendarStoreError(f"series.jsonl 第 {number} 行缺少 series_key")
-            events.append(item)
-        return events
+                raise CalendarStoreError(f"{path.name} 第 {number} 行不是 JSON：{exc}") from exc
+            if not isinstance(item, dict) or not item.get(key):
+                raise CalendarStoreError(f"{path.name} 第 {number} 行缺少 {key}")
+            entries.append(item)
+        return entries
 
-    def series_rules(self) -> Dict[str, Dict[str, Any]]:
-        """Current rule per series: the last logged event wins; a cleared rule disappears."""
+    def _current_rules(self, path: Path, key: str) -> Dict[str, Dict[str, Any]]:
+        """Current rule per key: the last logged entry wins; a cleared rule disappears."""
 
         current: Dict[str, Dict[str, Any]] = {}
-        for item in self._series_events():
-            key = str(item["series_key"])
+        for item in self._log_entries(path, key):
+            identity = str(item[key])
             if item.get("rule") in SERIES_RULES:
-                current[key] = {"rule": item["rule"], "title": item.get("title") or "", "at": item.get("at")}
+                current[identity] = {
+                    "rule": item["rule"],
+                    "project": item.get("project") or None,
+                    "title": item.get("title") or "",
+                    "at": item.get("at"),
+                }
             else:
-                current.pop(key, None)
+                current.pop(identity, None)
         return current
 
-    def set_series(self, series_key: str, rule: Optional[str], title: str = "") -> Dict[str, Any]:
-        key = str(series_key or "").strip()
-        if not key:
-            raise CalendarStoreError("series_key 不能为空")
-        if rule is not None and rule not in SERIES_RULES:
-            raise CalendarStoreError("rule 只能是 attend、skip 或清除")
-        entry = {"at": _now_iso(), "series_key": key, "rule": rule, "title": str(title or "").strip()}
+    def _append_rule(self, path: Path, entry: Dict[str, Any]) -> None:
         with self.locked():
             self._ensure_layout()
-            self.series_path.touch(exist_ok=True, mode=FILE_MODE)
-            os.chmod(self.series_path, FILE_MODE)
-            with self.series_path.open("a", encoding="utf-8") as handle:
+            path.touch(exist_ok=True, mode=FILE_MODE)
+            os.chmod(path, FILE_MODE)
+            with path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
                 handle.flush()
                 os.fsync(handle.fileno())
+
+    @staticmethod
+    def _rule_entry(rule: Optional[str], project: Optional[str], title: str) -> Dict[str, Any]:
+        if rule is not None and rule not in SERIES_RULES:
+            raise CalendarStoreError("rule 只能是 attend、skip 或清除")
+        project_key = str(project or "").strip() or None
+        if project_key and rule != "attend":
+            raise CalendarStoreError("只有 attend 才能指定所属项目")
+        entry: Dict[str, Any] = {"at": _now_iso(), "rule": rule, "title": str(title or "").strip()}
+        if project_key:
+            entry["project"] = project_key
+        return entry
+
+    def series_rules(self) -> Dict[str, Dict[str, Any]]:
+        return self._current_rules(self.series_path, "series_key")
+
+    def set_series(
+        self, series_key: str, rule: Optional[str], title: str = "", project: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        key = str(series_key or "").strip()
+        if not key:
+            raise CalendarStoreError("series_key 不能为空")
+        entry = {"series_key": key, **self._rule_entry(rule, project, title)}
+        self._append_rule(self.series_path, entry)
+        return entry
+
+    def attendance(self) -> Dict[str, Dict[str, Any]]:
+        return self._current_rules(self.attendance_path, "instance_id")
+
+    def set_attendance(
+        self, instance: str, rule: Optional[str], title: str = "", project: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        key = str(instance or "").strip()
+        if not INSTANCE_ID.fullmatch(key):
+            raise CalendarStoreError("instance_id 必须形如 CAL- 加 12 位十六进制")
+        if not (self.events_dir / key).is_dir():
+            raise CalendarStoreError(f"日历里没有这场会议：{key}；先 scan 它所在的日期")
+        entry = {"instance_id": key, **self._rule_entry(rule, project, title)}
+        self._append_rule(self.attendance_path, entry)
         return entry
 
     # ---- housekeeping ----------------------------------------------------
@@ -283,8 +329,9 @@ class CalendarStore:
             for path in self.events_dir.rglob("*.json"):
                 if str(path.resolve()) not in referenced:
                     findings.append({"scope": str(path), "problem": "孤儿 event 快照"})
-        try:
-            self.series_rules()
-        except CalendarStoreError as exc:
-            findings.append({"scope": "series", "problem": str(exc)})
+        for scope, read in (("series", self.series_rules), ("attendance", self.attendance)):
+            try:
+                read()
+            except CalendarStoreError as exc:
+                findings.append({"scope": scope, "problem": str(exc)})
         return findings

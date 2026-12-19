@@ -6,9 +6,10 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, Sequence
+from typing import Any, Dict, List, Sequence
 
 from lifeos_config.core import ConfigError, configure_calendar, load_config
+from lifeos_projects.catalog import discover_projects
 
 from .client import DwsCalendarAdapter
 from .core import CalendarError, CalendarService, TimeWindow
@@ -95,7 +96,10 @@ def command_index(args: Any) -> None:
         f"日历 supporting evidence · {payload['source_status']} · 日程 {payload['summary']['events']}"
     ]
     for event in payload["events"]:
-        rule = f" · {event['series_rule']}" if event.get("series_rule") else ""
+        attendance = event["attendance"]
+        rule = f" · {attendance['rule']}" if attendance["rule"] else ""
+        if attendance["project"]:
+            rule += f"（{attendance['project']}）"
         overlap = " · 时间重叠" if event.get("overlaps") else ""
         lines.append(
             f"  {event['instance_id']} {event['dtstart'][11:16]}-{event['dtend'][11:16]} "
@@ -111,17 +115,58 @@ def command_series_list(args: Any) -> None:
         _fail(str(exc))
     rows = [{"series_key": key, **value} for key, value in sorted(rules.items())]
     _emit(args, {"series": rows, "total": len(rows)}, [
-        f"{row['rule']} · {row['title'] or row['series_key']}" for row in rows
+        f"{row['rule']} · {row['title'] or row['series_key']}" + (f"（{row['project']}）" if row["project"] else "")
+        for row in rows
     ] or ["还没有循环会议的出席名单。"])
+
+
+def _checked_project(args: Any) -> str | None:
+    """A meeting may only be filed under a project the Project Catalog knows."""
+
+    if not args.project:
+        return None
+    catalog = discover_projects(load_config(allow_missing=False))
+    if args.project not in catalog.by_key:
+        raise ConfigError(f"项目清单里没有 {args.project}")
+    return args.project
+
+
+def _set_action(args: Any, entry: Dict[str, Any], identity: str) -> List[str]:
+    action = "已清除" if args.clear else f"已记为 {args.rule}"
+    project = f"，归入 {entry['project']}" if entry.get("project") else ""
+    return [f"{entry['title'] or identity} {action}{project}。"]
 
 
 def command_series_set(args: Any) -> None:
     try:
-        entry = _store(args).set_series(args.series_key, None if args.clear else args.rule, args.title or "")
+        entry = _store(args).set_series(
+            args.series_key, None if args.clear else args.rule, args.title or "", _checked_project(args),
+        )
+    except (ConfigError, CalendarStoreError) as exc:
+        _fail(str(exc))
+    _emit(args, entry, _set_action(args, entry, entry["series_key"]))
+
+
+def command_attendance_list(args: Any) -> None:
+    try:
+        rules = _store(args).attendance()
     except CalendarStoreError as exc:
         _fail(str(exc))
-    action = "已清除" if args.clear else f"已记为 {args.rule}"
-    _emit(args, entry, [f"{entry['title'] or entry['series_key']} {action}。"])
+    rows = [{"instance_id": key, **value} for key, value in sorted(rules.items())]
+    _emit(args, {"attendance": rows, "total": len(rows)}, [
+        f"{row['rule']} · {row['title'] or row['instance_id']}" + (f"（{row['project']}）" if row["project"] else "")
+        for row in rows
+    ] or ["还没有单场会议的出席记录。"])
+
+
+def command_attendance_set(args: Any) -> None:
+    try:
+        entry = _store(args).set_attendance(
+            args.instance_id, None if args.clear else args.rule, args.title or "", _checked_project(args),
+        )
+    except (ConfigError, CalendarStoreError) as exc:
+        _fail(str(exc))
+    _emit(args, entry, _set_action(args, entry, entry["instance_id"]))
 
 
 def command_usage(args: Any) -> None:
@@ -165,7 +210,7 @@ def register_calendar_parser(domains: Any, data_dir: Path) -> None:
         description=(
             "按显式窗口只读 D-Chat 日历，把与窗口有交集的日程存成不可变快照；"
             "每条只保留标题、起止时间、类型和参会人姓名。"
-            "去没去、算不算工作由 Daily 提议并经本人确认，CLI 不判断。"
+            "去没去、算哪个项目由 Daily 提议并经本人确认，记在单场出席或系列名单里，CLI 不判断。"
         ),
         epilog=(
             "日历始终是 supporting evidence。命令不创建、修改或回复任何日程，"
@@ -206,8 +251,24 @@ def register_calendar_parser(domains: Any, data_dir: Path) -> None:
     group.add_argument("--rule", choices=SERIES_RULES, help="attend 默认去，skip 默认不去")
     group.add_argument("--clear", action="store_true", help="清除名单，恢复为每次列出")
     command.add_argument("--title", help="便于阅读的系列标题（可选）")
+    command.add_argument("--project", help="去的话计入哪个项目（project_key，可选，仅 attend）")
     _json(command)
     command.set_defaults(handler=command_series_set)
+
+    attendance = commands.add_parser("attendance", help="单场会议的出席记录：优先于系列名单")
+    attendance_commands = attendance.add_subparsers(dest="attendance_command", required=True)
+    command = attendance_commands.add_parser("list", help="列出单场记录（只读）")
+    _json(command)
+    command.set_defaults(handler=command_attendance_list)
+    command = attendance_commands.add_parser("set", help="写入或清除一场会议的出席（写入，留审计记录）")
+    command.add_argument("--instance", dest="instance_id", required=True, help="会议实例（index 输出的 instance_id）")
+    group = command.add_mutually_exclusive_group(required=True)
+    group.add_argument("--rule", choices=SERIES_RULES, help="attend 去了，skip 没去")
+    group.add_argument("--clear", action="store_true", help="清除单场记录，回到系列名单或未定")
+    command.add_argument("--title", help="便于阅读的会议标题（可选）")
+    command.add_argument("--project", help="计入哪个项目（project_key，可选，仅 attend）")
+    _json(command)
+    command.set_defaults(handler=command_attendance_set)
 
     command = commands.add_parser("usage", help="查看日历私有归档占用（只读）")
     _json(command)

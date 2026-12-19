@@ -521,7 +521,7 @@ h1, h2, h3, p { margin-top: 0; }
   box-shadow: 0 12px 32px rgba(28, 32, 39, .04);
 }
 
-.report-header, .report-body {
+.report-header, .report-body, .report-time {
   max-width: 720px;
   margin-inline: auto;
 }
@@ -563,6 +563,31 @@ h1, h2, h3, p { margin-top: 0; }
 .report-body > p + :is(h1, h2, h3) { margin-top: var(--space-12); }
 .report-body ul, .report-body ol { padding-left: var(--space-6); }
 .report-body code { padding: 2px var(--space-1); background: var(--fill); border-radius: 4px; font: var(--text-meta)/var(--line-meta) var(--font-ui); }
+
+.report-time { margin-top: var(--space-12); padding-top: var(--space-6); border-top: 1px solid var(--hairline); }
+.report-time-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  color: var(--muted);
+  font: var(--text-meta)/var(--line-meta) var(--font-ui);
+}
+.report-time-title { margin: 0; color: var(--ink); font: var(--weight-title) var(--text-title)/var(--line-title) var(--font-ui); }
+.report-time-table { width: 100%; border-spacing: 0; font-size: var(--text-meta); line-height: var(--line-meta); }
+.report-time-table th, .report-time-table td {
+  height: var(--space-8);
+  padding: 0 var(--space-2) 0 0;
+  text-align: left;
+  vertical-align: middle;
+  font-weight: var(--weight-body);
+  white-space: nowrap;
+}
+.report-time-table thead th { height: var(--space-6); color: var(--muted); border-bottom: 1px solid var(--hairline); }
+.report-time-table .report-time-name { width: 100%; white-space: normal; }
+.report-time-table .report-time-num { text-align: right; }
 
 .empty-state, .error-state {
   display: grid;

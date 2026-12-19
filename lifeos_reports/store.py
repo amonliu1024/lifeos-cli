@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import json
 import os
 import re
 import stat
@@ -81,6 +82,8 @@ REQUIRED_KEYS = (
 
 DAY_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})\.md$")
 SUPERSEDED_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})\.superseded-[^/]+\.md$")
+TIME_LEDGER_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})\.time\.json$")
+TIME_LEDGER_SCHEMA_VERSION = 1
 PERIOD_NAME = re.compile(
     r"^(\d{4}(?:-W\d{2}|-\d{2}|-Q[1-4]|-H[12])?)\.md$"
 )
@@ -113,6 +116,10 @@ def periodic_dir(reports_root: Path) -> Path:
 
 def report_path(reports_root: Path, day: date) -> Path:
     return daily_dir(reports_root) / f"{day.isoformat()}.md"
+
+
+def time_ledger_path(reports_root: Path, day: date) -> Path:
+    return daily_dir(reports_root) / f"{day.isoformat()}.time.json"
 
 
 def periodic_report_path(reports_root: Path, period: str) -> Path:
@@ -361,12 +368,15 @@ def write_report(path: Path, meta: Dict[str, Any], body: str) -> None:
     world-readable between write and rename.
     """
 
-    content = render_report(meta, body)
+    _atomic_write(path, render_report(meta, body).encode("utf-8"))
+
+
+def _atomic_write(path: Path, content: bytes) -> None:
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{path.name}.", dir=str(path.parent)
     )
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        with os.fdopen(descriptor, "wb") as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
@@ -375,6 +385,44 @@ def write_report(path: Path, meta: Dict[str, Any], body: str) -> None:
     finally:
         if os.path.exists(temporary_name):
             os.unlink(temporary_name)
+
+
+def write_time_ledger(reports_root: Path, day: date, content: bytes) -> bool:
+    """Replace one day's derived time ledger; ``False`` when the bytes are unchanged.
+
+    The ledger is recomputed from evidence whenever attendance answers change,
+    so the previous version is not kept as a superseded snapshot.
+    """
+
+    with locked(reports_root):
+        ensure_daily_dir(reports_root)
+        path = time_ledger_path(reports_root, day)
+        if path.is_file() and path.read_bytes() == content:
+            return False
+        _atomic_write(path, content)
+    return True
+
+
+def read_time_ledger(path: Path) -> Dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ReportError(f"时间账无法读取：{path.name}（{exc}）") from exc
+    if not isinstance(payload, dict):
+        raise ReportError(f"时间账必须是 JSON 对象：{path.name}")
+    return payload
+
+
+def time_ledgers(reports_root: Path) -> List[Tuple[str, Path]]:
+    directory = daily_dir(reports_root)
+    if not directory.is_dir():
+        return []
+    rows = []
+    for path in directory.iterdir():
+        matched = TIME_LEDGER_NAME.fullmatch(path.name)
+        if matched and path.is_file():
+            rows.append((matched.group(1), path))
+    return sorted(rows)
 
 
 def prepare_report_draft(
@@ -684,6 +732,37 @@ def check_report(path: Path, *, canonical: bool = True) -> List[str]:
     return problems
 
 
+def check_time_ledger(path: Path) -> List[str]:
+    """Shape checks a reader relies on; the numbers themselves are recomputable."""
+
+    matched = TIME_LEDGER_NAME.fullmatch(path.name)
+    if not matched:
+        return [f"文件名不符合时间账命名：{path.name}"]
+    problems: List[str] = []
+    if _mode(path) != FILE_MODE:
+        problems.append(f"文件权限应为 {oct(FILE_MODE)}，实际 {oct(_mode(path))}")
+    try:
+        payload = read_time_ledger(path)
+    except ReportError as exc:
+        return problems + [str(exc)]
+    if payload.get("schema_version") != TIME_LEDGER_SCHEMA_VERSION:
+        problems.append(f"schema_version 必须为 {TIME_LEDGER_SCHEMA_VERSION}")
+    if payload.get("day") != matched.group(1):
+        problems.append("day 必须与文件名日期一致")
+    projects = payload.get("projects")
+    total = payload.get("total_minutes")
+    if not isinstance(projects, list) or not all(
+        isinstance(row, dict) and isinstance(row.get("minutes"), int) and row["minutes"] >= 0
+        for row in projects
+    ):
+        problems.append("projects 必须是带非负整数 minutes 的对象列表")
+    elif not isinstance(total, int) or total != sum(row["minutes"] for row in projects):
+        problems.append("total_minutes 必须等于各项目 minutes 之和")
+    elif not 0 <= total <= 24 * 60:
+        problems.append("total_minutes 超出一天")
+    return problems
+
+
 def check_periodic_report(
     path: Path, *, canonical: bool = True, allow_skeleton: bool = False
 ) -> List[str]:
@@ -764,6 +843,8 @@ def check_directory(reports_root: Path) -> List[Tuple[Path, str]]:
                 findings.extend(
                     (path, problem) for problem in check_report(path, canonical=False)
                 )
+            elif is_daily and TIME_LEDGER_NAME.match(path.name):
+                findings.extend((path, problem) for problem in check_time_ledger(path))
             elif not is_daily and PERIOD_NAME.match(path.name):
                 findings.extend((path, problem) for problem in check_periodic_report(path))
             elif not is_daily and PERIOD_SUPERSEDED_NAME.match(path.name):
@@ -773,7 +854,7 @@ def check_directory(reports_root: Path) -> List[Tuple[Path, str]]:
                 )
             else:
                 findings.append(
-                    (path, f"文件名既不是{'日报' if is_daily else '周期报'}也不是 superseded 快照")
+                    (path, f"文件名既不是{'日报、时间账' if is_daily else '周期报'}也不是 superseded 快照")
                 )
     return findings
 

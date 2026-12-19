@@ -15,6 +15,8 @@
 ### 新增
 
 - 上班簿可用 `lifeos company-time set` 记录上下班时间与全天、半天假，用 `show` 按天查看。工作台区分休息、请假与未记录，半天假以「假」角标标在上班时间旁，随 `lifeos push` 镜像。
+- `lifeos reports time --day YYYY-MM-DD [--write] [--json]` 计算当天按项目的本人时间账：已出席会议按实际时长计入所属项目，会话按本人消息所在的 15 分钟格计入，并行工作不重复计时，上下班外的分钟单独标出，每项注明来源与可信度；`--write` 存为日报旁的 `<日期>.time.json`，随 `lifeos push` 镜像，工作台日报页底部显示。
+- `lifeos calendar attendance set|list` 记单场会议去没去，优先于循环会议名单；`attendance set` 与 `series set` 都可用 `--project` 指定会议计入的项目。日历索引每场会多一个 `attendance` 字段，`summary` 的 attend/skip/unlisted 按生效出席统计。
 - `lifeos reports prepare --day YYYY-MM-DD [--json]` 只读汇总目标自然日的日报状态、前序已确认日报、项目清单摘要、四路证据 scan 就绪状态与当日 Work 动态。
 - `lifeos reports write --sessions-scan-id SCAN_ID` 从已校验的完整 Sessions scan 自动吸纳全部唯一 Activity ID 与清洗计数；传 `--calendar-scan-id` 且未显式指定 `--calendar-event-id` 时自动吸纳该日历 scan 的全部日程 ID。
 - `lifeos reports lint [--day YYYY-MM-DD] [--strict] [--json]` 只读检查日报正文卫生；`reports write` 同步拦截正文中泄漏的内部 ID、40 位 commit SHA、本机路径与超限「还做了」条目，`reports validate` 保持兼容历史日报。

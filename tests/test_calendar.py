@@ -279,7 +279,7 @@ class CalendarCLITest(unittest.TestCase):
 
         self.run_lifeos("calendar", "series", "set", "--series", weekly["series_key"], "--rule", "skip")
         listed = json.loads(self.run_lifeos("calendar", "series", "list", "--json").stdout)
-        self.assertEqual([{"series_key": "uid-weekly", "rule": "skip", "title": "", "at": listed["series"][0]["at"]}], listed["series"])
+        self.assertEqual([{"series_key": "uid-weekly", "rule": "skip", "project": None, "title": "", "at": listed["series"][0]["at"]}], listed["series"])
         indexed = json.loads(self.run_lifeos(
             "calendar", "index", "--from", "2026-08-24", "--to", "2026-08-25", "--json",
         ).stdout)
