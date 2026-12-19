@@ -131,6 +131,30 @@ class AbortSemanticsTest(unittest.TestCase):
             self.assertEqual(["interrupted_with_result"], [item["turn_completion"] for item in result.slices], label)
             self.assertEqual((), result.omissions, label)
 
+        # A wrapper that reports success does not prove its nested command
+        # ran; unless that command is provably read-only, the turn is kept.
+        for label, command, kept in (
+            ("wrapper-mutation", "ego-browser nodejs delete.js", True),
+            ("wrapper-read", "cat file && sed -n 1p file", False),
+        ):
+            result = _normalize(
+                label,
+                [
+                    _record(label, "user_message", 1, text="删掉测试数据"),
+                    _record(label, "custom_tool_call", 2, name="exec", call_id=f"call-{label}",
+                            input=f'await tools.exec_command({{cmd: "{command}"}});'),
+                    _record(label, "custom_tool_call_output", 3, call_id=f"call-{label}",
+                            output="Exit code: 0"),
+                    _record(label, "turn_aborted", 4),
+                ],
+            )
+            if kept:
+                self.assertEqual(["interrupted_with_result"], [item["turn_completion"] for item in result.slices], label)
+                self.assertEqual((), result.omissions, label)
+            else:
+                self.assertEqual(0, len(result.slices), label)
+                self.assertEqual(["explicit_abort_without_work"], [item["reason"] for item in result.omissions], label)
+
         verification = _normalize(
             "verification",
             [
@@ -180,6 +204,8 @@ class AbortSemanticsTest(unittest.TestCase):
         )
         self.assertFalse(has_substantive_result(evidence, successful_commands=["cat a && sed -n 1p b: passed"]))
         self.assertTrue(has_substantive_result(evidence, successful_commands=["cat a && touch b: passed"]))
+        self.assertFalse(has_substantive_result(evidence, unverified_commands=["cat a && sed -n 1p b: unknown"]))
+        self.assertTrue(has_substantive_result(evidence, unverified_commands=["rm -rf build: unknown"]))
 
 
 class _FakeAdapter:

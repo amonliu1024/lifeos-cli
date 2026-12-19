@@ -1154,8 +1154,9 @@ def _tool_summary(records: Sequence[_Record], warnings: List[str]) -> Dict[str, 
     checks: List[Tuple[str, bool]] = []
     failures: List[str] = []
     successful_commands: List[str] = []
+    unverified_commands: List[str] = []
     omitted = 0
-    tool_records = [record for record in records if record.kind == "tool" and not record.explicit_abort]
+    tool_records =[record for record in records if record.kind == "tool" and not record.explicit_abort]
     typed_actions = any(
         str(record.payload.get("type") or "") in _COMPLETED_ITEM_TYPES.values() for record in tool_records
     )
@@ -1209,6 +1210,8 @@ def _tool_summary(records: Sequence[_Record], warnings: List[str]) -> Dict[str, 
             checks.append((f"{clean_text(check_name) or event_type or 'tool'}: {state}", False))
         if state == "passed":
             successful_commands.extend(f"{command}: passed" for command in commands)
+        elif state == "unknown":
+            unverified_commands.extend(f"{command}: unknown" for command in commands)
         if state in {"failed", "interrupted"}:
             if matched:
                 detail = next((failure_text(result) for result in matched
@@ -1243,6 +1246,7 @@ def _tool_summary(records: Sequence[_Record], warnings: List[str]) -> Dict[str, 
         "checks": check_values,
         "failures": failure_values,
         "successful_commands": list(dict.fromkeys(successful_commands)),
+        "unverified_commands": list(dict.fromkeys(unverified_commands)),
         "omitted_count": omitted + changed_omitted + other_omitted + check_omitted + failure_omitted,
     }
 
@@ -1653,6 +1657,7 @@ def normalize_sessions(
             if not has_substantive_result(
                 execution_evidence,
                 successful_commands=tool_observations.get("successful_commands", []),
+                unverified_commands=tool_observations.get("unverified_commands", []),
             ):
                 pending_abort_without_work[id(item)] = {
                     "source": profile.name,

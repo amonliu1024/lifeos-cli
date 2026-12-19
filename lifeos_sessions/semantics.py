@@ -529,13 +529,16 @@ def has_substantive_result(
     evidence: Mapping[str, Any],
     *,
     successful_commands: Iterable[Any] = (),
+    unverified_commands: Iterable[Any] = (),
     completed_delegations: Iterable[Mapping[str, Any]] = (),
 ) -> bool:
     """Return whether a turn contains observable work worth retaining.
 
     User prose, abort markers and pure reads do not qualify.  Unknown command
     syntax is retained as substantive evidence because absence of proof is not
-    proof of a read-only operation.
+    proof of a read-only operation.  The same holds for a command whose outcome
+    is unknown, such as one nested in a wrapper that reported success: it may
+    have run, so only a provably read-only one is dropped.
     """
 
     if any(str(value).strip() for value in evidence.get("changed_targets") or []):
@@ -545,7 +548,7 @@ def has_substantive_result(
         return True
     if any(str(value).strip() for value in evidence.get("failures") or []):
         return True
-    for value in successful_commands:
+    for value in [*successful_commands, *unverified_commands]:
         text = str(value).strip()
         if text and not is_read_only_check(text):
             return True
