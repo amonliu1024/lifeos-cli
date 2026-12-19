@@ -176,7 +176,7 @@ def command_rebuild(args: Any) -> None:
     else:
         rebuild = result.get("rebuild") or {}
         mode = "已原子切换" if rebuild.get("applied") else "预演/未切换"
-        print(f"{result.get('scan_id', 'unknown')} 全量重建 {mode} · 扫描 {result.get('status', 'unknown')}")
+        print(f"全量重建 {mode} · 按天 {len(result.get('scan_ids') or [])} 段扫描 · 扫描 {result.get('status', 'unknown')}")
         carried = rebuild.get("carried_forward") or {}
         for kind, label in (("slices", "Slice"), ("omissions", "空 Turn 记录")):
             counts = carried.get(kind) or {}

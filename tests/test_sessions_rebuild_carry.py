@@ -82,6 +82,90 @@ class RebuildCarryForwardTest(unittest.TestCase):
         self.assertEqual(before, self._current_ids())
 
 
+class _DayAdapter:
+    """Emits the fixture slices inside each requested window and records the requests."""
+
+    def __init__(self, source, slices=(), failing_day=None):
+        self.name = source
+        self.adapter_version = "fixture"
+        self._slices = [item.finalize() for item in slices]
+        self._failing_day = failing_day
+        self.requests = []
+
+    def scan(self, request):
+        self.requests.append(request)
+        window = request.window
+        if self._failing_day is not None and window.from_iso.startswith(self._failing_day):
+            return AdapterResult(source=self.name, status="failed", error={"code": "fixture_failed"})
+        inside = [
+            item for item in self._slices
+            if window.from_iso <= item.started_at < window.to_iso
+        ]
+        return AdapterResult(
+            source=self.name,
+            slices=inside,
+            checkpoint={"through": window.to_iso},
+            warnings=("format_drift types=fixture:1",),
+        )
+
+
+class DayByDayRebuildTest(unittest.TestCase):
+    WINDOW = TimeWindow.from_values("2026-08-06T00:00:00+08:00", "2026-08-08T12:00:00+08:00")
+
+    def _run(self, codex, apply=True):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        active = SessionsStore(Path(temporary.name) / "sessions", create=True)
+        adapters = {source: _DayAdapter(source) for source in SOURCES}
+        adapters["codex"] = codex
+        result = SessionsService(adapters, active).rebuild(self.WINDOW, sources=list(SOURCES), apply=apply)
+        return active, result
+
+    def test_scans_each_local_day_resuming_from_the_previous_checkpoint(self):
+        # UTC times; the second turn runs across local (+08:00) midnight.
+        first = _slice("c1", "turn-1", "2026-08-06T01:00:00Z", "2026-08-06T01:10:00Z")
+        second = _slice("c1", "turn-2", "2026-08-07T15:50:00Z", "2026-08-07T16:20:00Z")
+        third = _slice("c2", "turn-1", "2026-08-08T02:00:00Z", "2026-08-08T02:05:00Z")
+        codex = _DayAdapter("codex", [first, second, third])
+
+        active, result = self._run(codex)
+
+        self.assertTrue(result["rebuild"]["applied"])
+        self.assertEqual(
+            [
+                ("2026-08-05T16:00:00Z", "2026-08-06T16:00:00Z"),
+                ("2026-08-06T16:00:00Z", "2026-08-07T16:00:00Z"),
+                ("2026-08-07T16:00:00Z", "2026-08-08T04:00:00Z"),
+            ],
+            [(request.window.from_iso, request.window.to_iso) for request in codex.requests],
+        )
+        self.assertEqual(
+            [None, {"through": "2026-08-06T16:00:00Z"}, {"through": "2026-08-07T16:00:00Z"}],
+            [request.checkpoint for request in codex.requests],
+        )
+        self.assertEqual(3, len(result["scan_ids"]))
+        self.assertEqual("complete", result["status"])
+        codex_result = next(item for item in result["sources"] if item["source"] == "codex")
+        self.assertEqual(3, codex_result["stats"]["created"])
+        self.assertEqual(["format_drift types=fixture:1"], codex_result["warnings"])
+        self.assertEqual(
+            {item.finalize().slice_id for item in (first, second, third)},
+            {row["slice_id"] for row in active.current_slice_identities()},
+        )
+        self.assertEqual([], active.validate())
+
+    def test_one_failed_day_refuses_the_switch(self):
+        codex = _DayAdapter("codex", failing_day="2026-08-06T16")
+        active, result = self._run(codex)
+
+        self.assertFalse(result["rebuild"]["applied"])
+        self.assertEqual(["codex"], result["rebuild"]["failed_sources"])
+        codex_result = next(item for item in result["sources"] if item["source"] == "codex")
+        self.assertEqual("failed", codex_result["status"])
+        self.assertEqual("2026-08-06T16:00:00Z", codex_result["errors"][0]["window"]["from_iso"])
+        self.assertEqual([], list(active.current_slice_identities()))
+
+
 class RotatedEvidenceTest(unittest.TestCase):
     def test_missing_source_file_is_reported_as_rotated(self):
         with tempfile.TemporaryDirectory() as temporary:

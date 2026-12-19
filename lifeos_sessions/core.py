@@ -813,14 +813,71 @@ def _scan_id() -> str:
 _CARRY_BATCH = 1_000
 
 
+def _window_between(from_ms: int, to_ms: int) -> TimeWindow:
+    def at(value: int) -> datetime:
+        return datetime.fromtimestamp(value // 1000, UTC).replace(microsecond=(value % 1000) * 1000)
+
+    return TimeWindow(from_ms, to_ms, _iso_millis(at(from_ms)), _iso_millis(at(to_ms)))
+
+
 def _window_covering(first_ms: int, last_ms: int) -> TimeWindow:
     """Smallest whole-second window containing ``[first_ms, last_ms]``."""
 
-    from_ms = (int(first_ms) // 1000) * 1000
-    to_ms = ((int(last_ms) // 1000) + 1) * 1000
-    from_dt = datetime.fromtimestamp(from_ms // 1000, UTC)
-    to_dt = datetime.fromtimestamp(to_ms // 1000, UTC)
-    return TimeWindow(from_ms, to_ms, _iso_millis(from_dt), _iso_millis(to_dt))
+    return _window_between((int(first_ms) // 1000) * 1000, ((int(last_ms) // 1000) + 1) * 1000)
+
+
+# A rebuild rescans its window one day at a time: a whole-history scan would
+# hold every slice of the busiest source in memory at once.
+_REBUILD_STEP_MS = 86_400_000
+_STATUS_RANK = {"complete": 0, "partial": 1, "failed": 2}
+
+
+def _day_windows(window: TimeWindow) -> list[TimeWindow]:
+    """Consecutive 24-hour windows from ``window``'s start; the last ends at its end."""
+
+    windows = []
+    start = window.from_ms
+    while start < window.to_ms:
+        end = min(start + _REBUILD_STEP_MS, window.to_ms)
+        windows.append(_window_between(start, end))
+        start = end
+    return windows
+
+
+def _merge_scans(window: TimeWindow, manifests: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """One result for the per-day scans of a rebuild.
+
+    A source takes its worst day's status; numeric stats are summed over the
+    days, warnings are de-duplicated and errors keep the day they occurred in.
+    """
+
+    sources: dict[str, dict[str, Any]] = {}
+    for manifest in manifests:
+        for item in manifest.get("sources") or []:
+            name = str(item.get("source"))
+            merged = sources.setdefault(
+                name, {"source": name, "status": "complete", "stats": {}, "warnings": {}, "errors": []}
+            )
+            status = item.get("status") if item.get("status") in _STATUS_RANK else "failed"
+            if _STATUS_RANK[status] > _STATUS_RANK[merged["status"]]:
+                merged["status"] = status
+            for key, value in (item.get("stats") or {}).items():
+                if isinstance(value, int) and not isinstance(value, bool):
+                    merged["stats"][key] = merged["stats"].get(key, 0) + value
+            merged["warnings"].update(dict.fromkeys(item.get("warnings") or []))
+            if item.get("error") is not None:
+                merged["errors"].append({"window": manifest.get("window"), "error": item["error"]})
+    statuses = {manifest.get("status") for manifest in manifests}
+    if not manifests or "failed" in statuses:
+        overall = "failed"
+    else:
+        overall = "complete" if statuses == {"complete"} else "partial"
+    return {
+        "window": window.to_dict(),
+        "status": overall,
+        "scan_ids": [manifest.get("scan_id") for manifest in manifests],
+        "sources": [{**item, "warnings": list(item["warnings"])} for item in sources.values()],
+    }
 
 
 def _carry_forward(active: Any, staging: Any, window: TimeWindow) -> dict[str, Any]:
@@ -1073,7 +1130,7 @@ class SessionsService:
         """Full-rescan into a staging Store, optionally activating it.
 
         No current rows are reconciled in place: the staging tree is built
-        from source files, receives the history the rescan cannot regenerate
+        from source files one day at a time, receives the history the rescan cannot regenerate
         (see ``_carry_forward``), is validated, and is then switched as one
         directory.  A failed scan or validation leaves the active tree
         untouched.
@@ -1097,14 +1154,17 @@ class SessionsService:
         try:
             staging_store.ensure_initialized()
             staged_service = SessionsService(self.adapters, staging_store)
-            result = staged_service.scan(
+            # Each day's scan resumes from the checkpoints the previous day
+            # committed to staging, so unchanged files are not re-read.
+            result = _merge_scans(
                 window,
-                sources=sources,
-                includes=includes,
+                [
+                    staged_service.scan(day, sources=sources, includes=includes)
+                    for day in _day_windows(window)
+                ],
             )
             carried = _carry_forward(target, staging_store, window)
             validation_errors = staging_store.validate()
-            result = dict(result)
             result["rebuild"] = {
                 "apply_requested": bool(apply),
                 "staging": str(stage_directory),
