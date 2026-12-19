@@ -864,7 +864,9 @@ def _merge_scans(window: TimeWindow, manifests: Sequence[Mapping[str, Any]]) -> 
             for key, value in (item.get("stats") or {}).items():
                 if isinstance(value, int) and not isinstance(value, bool):
                     merged["stats"][key] = merged["stats"].get(key, 0) + value
-            merged["warnings"].update(dict.fromkeys(item.get("warnings") or []))
+            for warning in item.get("warnings") or []:
+                # Warnings are strings or JSON objects such as ``invalid_record``.
+                merged["warnings"].setdefault(canonical_json(warning), warning)
             if item.get("error") is not None:
                 merged["errors"].append({"window": manifest.get("window"), "error": item["error"]})
     statuses = {manifest.get("status") for manifest in manifests}
@@ -876,7 +878,7 @@ def _merge_scans(window: TimeWindow, manifests: Sequence[Mapping[str, Any]]) -> 
         "window": window.to_dict(),
         "status": overall,
         "scan_ids": [manifest.get("scan_id") for manifest in manifests],
-        "sources": [{**item, "warnings": list(item["warnings"])} for item in sources.values()],
+        "sources": [{**item, "warnings": list(item["warnings"].values())} for item in sources.values()],
     }
 
 

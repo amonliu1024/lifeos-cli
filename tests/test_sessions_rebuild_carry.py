@@ -105,7 +105,7 @@ class _DayAdapter:
             source=self.name,
             slices=inside,
             checkpoint={"through": window.to_iso},
-            warnings=("format_drift types=fixture:1",),
+            warnings=("format_drift types=fixture:1", {"code": "fixture_object", "count": 1}),
         )
 
 
@@ -147,7 +147,9 @@ class DayByDayRebuildTest(unittest.TestCase):
         self.assertEqual("complete", result["status"])
         codex_result = next(item for item in result["sources"] if item["source"] == "codex")
         self.assertEqual(3, codex_result["stats"]["created"])
-        self.assertEqual(["format_drift types=fixture:1"], codex_result["warnings"])
+        self.assertEqual(
+            ["format_drift types=fixture:1", {"code": "fixture_object", "count": 1}], codex_result["warnings"]
+        )
         self.assertEqual(
             {item.finalize().slice_id for item in (first, second, third)},
             {row["slice_id"] for row in active.current_slice_identities()},
