@@ -1,18 +1,33 @@
-# Daily 只读问答
+# 只读查询：单日回顾与跨日记忆回查
 
-用户只是询问「某天做了什么」「昨天忙了啥」「上周三那场会定了什么」时走本分支，**不创建、修改或覆盖任何日报，也不触发更新建议或会议确认**。
+用户询问「某天做了什么」「上周三那场会定了什么」，或跨日回查「某项目怎么走到今天」「之前怎么定的」「什么时候和谁聊过 X」时走本分支。**零写入：不调用 `reports begin/write`，不触发更新建议或会议确认，不写 Work。**
 
-## 执行顺序
+## 一、问某一天做了什么（单日）
 
-1. **先查日报现状**：运行 `lab lifeos reports path --day <YYYY-MM-DD> --json`（确定「今天/昨天」前如存在 `~/.local/share/amon-lab/config/lifeos/agent-profile.md` 需按其中 `Asia/Shanghai` 口径换算）。
-   - 若目标日已是 `recorded` 或 `confirmed`：直接读取正文回答，说明「依据 <YYYY-MM-DD> 的日报」，通常到此即可停止。`recorded` 是自动记录、本人没有逐句看过，对外使用前请本人确认。
-   - 若目标是 `draft`：先说明这是来源没读齐的草稿，再按需补充来源核对。
-2. **没有已落定日报时的只读补充**：
-   - 运行 `lab lifeos reports prepare --day <YYYY-MM-DD> --json` 查看四路来源就绪状态和当日 `work` 记录。
-   - 只按回答问题所需的最小范围只读读取：`sessions transcript`（必要时 `show`）、`dchat index` / `pack`、`calendar index`、`work changes`。
-   - 遇到未扫描或缺失的来源，如实说明缺失范围，**不运行 `reports begin` / `write`**。
+1. 按 `Asia/Shanghai` 换算目标日期，运行 `lab lifeos reports path --day <YYYY-MM-DD> --json`。
+   - **已落定（`recorded` 或 `confirmed`）**：直接读正文回答并注明「依据 `<YYYY-MM-DD>` 的日报」，通常到此即可停止。`recorded` 为自动记录，如要对外引用（周报、工时、外发）提醒本人核对。
+   - **草稿（`draft`）**：先说明这是来源未齐的草稿，再按需补读缺失来源。
+2. **无已落定日报时的最小补充**：
+   - 运行 `lab lifeos reports prepare --day <YYYY-MM-DD> --json` 查看四路来源就绪状态、上班簿与当日 Work 动态。
+   - 只按回答问题所需的最小范围读取：`sessions transcript --day <day>`（必要时 `sessions show <slice-id>`）、`dchat index` / `pack`、`calendar index`、`git list`、`work changes`。
+   - 来源未扫描或缺失时如实说明空白窗口，不把空索引当成当天没有工作。
+
+## 二、跨日回查某件事 / 某项目 / 某人
+
+按成本从低到高逐层检索，能回答即停，不整库倾倒：
+
+1. **查已落定日报（首选，结论密度最高）**：
+   - 用 `lab lifeos reports list [--from YYYY-MM-DD --to YYYY-MM-DD] --json` 确定范围与日报目录，再用 `grep -rn "<关键词/项目名/人名>" <日报目录>` 定位命中日期，只读命中几篇的正文。
+2. **查 Work 账本与成果**：
+   - 搜记录：`lab lifeos work entries [--project <key>] [--kind task|note|question|insight] [--query <词>] --json`
+   - 查单笔完整演变：`lab lifeos work show <ID>`
+   - 查周期完成与复盘：`lab lifeos work history` / `lab lifeos work review`
+3. **补原始证据（日报未覆盖或需核对原话/提交时）**：
+   - 会话全文检索：`lab lifeos sessions list --query <词> [--from <ISO> --to <ISO>] --json`，定位后 `sessions show <slice-id> --json`。
+   - 本地提交：`lab lifeos git list [--from <ISO> --to <ISO>] [--project <key>] --json`。
+   - DChat / 日历：按缩小后的时间窗查 `dchat index` / `pack` 或 `calendar index`。
 
 ## 回答边界
 
-- 区分开「日报记录」「草稿线索」「会话/聊天原始证据」与「尚未扫描的空白窗口」，不把空索引说成当天没有工作。
-- 不替用户写入或修改 Work 记录；如果对话中顺带发现值得记下的事，只口头建议，等明确授权再转 Work 分支。
+- 明确区分「已落定日报」「草稿线索」「原始会话/聊天/提交证据」与「未扫描空白窗口」，每条关键结论带出处日期。
+- 对话中若发现值得记下的事，只口头建议，等本人明确授权再转 Work 分支。
