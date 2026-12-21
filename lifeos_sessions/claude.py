@@ -47,12 +47,14 @@ from .scan_io import (
     stat_matches,
 )
 from .semantics import (
+    INTERRUPTED_FLAG,
     CONTENT_LOSS_CODES,
     build_execution_evidence,
     classify_origin,
     classify_warnings,
     evidence_priority,
     format_drift_warning,
+    has_own_words,
     has_substantive_result,
     is_injected_text,
     normalize_title,
@@ -1230,7 +1232,7 @@ class ClaudeAdapter:
         ended_ms = last_ms or started_ms
         if duration_ms is not None:
             ended_ms = max(ended_ms, started_ms + duration_ms)
-        elif not terminal and next_user_ts is not None:
+        elif not terminal and not explicit_cancels and next_user_ts is not None:
             ended_ms = max(ended_ms, next_user_ts)
         if ended_ms <= started_ms:
             ended_ms = started_ms + 1
@@ -1337,7 +1339,10 @@ class ClaudeAdapter:
             "materialized_at": _iso_ms(int(datetime.now(tz=_UTC).timestamp() * 1000)),
         }
         if explicit_cancels and not terminal and turn_completion == "incomplete":
-            payload["_explicit_abort_without_work"] = True
+            if has_own_words(payload):
+                payload["quality_flags"] = [INTERRUPTED_FLAG]
+            else:
+                payload["_explicit_abort_without_work"] = True
         return payload, turn_warnings
 
     # ------------------------------------------------------------------

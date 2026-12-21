@@ -22,6 +22,7 @@ from .core import TimeWindow
 from .pack import LOCAL_TIMEZONE, _epoch_ms, _is_mechanism_delegation, _load_slices, _local_iso
 from .projects import ProjectMap
 from .semantics import (
+    INTERRUPTED_FLAG,
     action_labels,
     is_allow_approval_verdict,
     is_program_thread,
@@ -168,6 +169,8 @@ def _turn(item: Mapping[str, Any], project_map: ProjectMap) -> Dict[str, Any]:
         "reply": reply,
         "actions": _actions(item),
         "turn_completion": item.get("turn_completion"),
+        "interrupted": INTERRUPTED_FLAG in (item.get("quality_flags") or [])
+        or item.get("turn_completion") == "interrupted_with_result",
         "content_completeness": item.get("content_completeness"),
     }
 
@@ -283,7 +286,7 @@ def _render_turn(day: date, turn: Mapping[str, Any], previous: Optional[Mapping[
         ]
     flags = []
     if turn["turn_completion"] != "completed":
-        flags.append("被中断" if turn["turn_completion"] == "interrupted_with_result" else "未完成")
+        flags.append("被中断" if turn["interrupted"] else "未完成")
     if turn["content_completeness"] != "complete":
         flags.append(f"内容 {turn['content_completeness']}")
     # The id is long and only needed to fetch what this turn left out.

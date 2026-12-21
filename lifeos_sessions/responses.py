@@ -29,11 +29,13 @@ from .core import (
 from .scan_io import bound_block_text, iso_from_ms, parse_timestamp_ms, sha256_canonical
 from .tool_results import call_id, is_result, paired_status, failure_text
 from .semantics import (
+    INTERRUPTED_FLAG,
     build_execution_evidence,
     classify_origin,
     classify_warnings,
     evidence_priority,
     format_drift_warning,
+    has_own_words,
     has_substantive_result,
     is_allow_approval_verdict,
     is_injected_text,
@@ -1848,9 +1850,9 @@ def normalize_sessions(
         parent["content_completeness"] = restated["content_completeness"]
         parent["provenance_trimmed"] = restated["provenance_trimmed"]
 
-    # Explicit aborts with no observable work become contentless omission
-    # records.  A completed delegation linked in the pass above rescues the
-    # parent turn as an interrupted result.
+    # Explicit aborts with no observable work and no words of the person's own
+    # become contentless omission records.  A completed delegation linked in
+    # the pass above rescues the parent turn as an interrupted result.
     retained: List[Dict[str, Any]] = []
     for item in slices:
         omission = pending_abort_without_work.get(id(item))
@@ -1863,6 +1865,10 @@ def normalize_sessions(
                 ),
             ):
                 item["turn_completion"] = "interrupted_with_result"
+                retained.append(item)
+            elif has_own_words(item):
+                item["turn_completion"] = "incomplete"
+                item["quality_flags"] = [*item["quality_flags"], INTERRUPTED_FLAG]
                 retained.append(item)
             else:
                 omission_records.append(omission)

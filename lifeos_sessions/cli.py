@@ -593,8 +593,9 @@ def register_sessions_parser(domains: Any, data_dir: Path) -> None:
             "--include 仅限制本次窄扫描，不建立持久 scope。"
         ),
         epilog=(
-            "结果是 scan manifest 和每个来源的状态/计数；explicit_abort_without_work"
-            " 不生成 Slice，只计入 omission，带结果的中断保留为 interrupted_with_result。"
+            "结果是 scan manifest 和每个来源的状态/计数；带结果的中断保留为 interrupted_with_result，"
+            "没有结果但有本人原话的中断照样保留；两者都没有的 explicit_abort_without_work"
+            " 不生成 Slice，只计入 omission。"
             "来源 partial/failed 时仍保留其他有效结果并以非零状态返回。"
         ),
     )

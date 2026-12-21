@@ -314,7 +314,7 @@ class AntigravityAdapterTest(unittest.TestCase):
         self.assertEqual("子任务调研", parent["delegations"][0]["task"])
         self.assertEqual("子任务结论已返回。", parent["delegations"][0]["result"])
 
-    def test_cancelled_turn_without_work_becomes_omission(self):
+    def test_cancelled_turn_without_work_keeps_the_request(self):
         write_transcript(
             self.root,
             "conv-abort",
@@ -338,11 +338,11 @@ class AntigravityAdapterTest(unittest.TestCase):
             ],
         )
         result = self.scan()
-        self.assertEqual([], list(result.slices))
-        self.assertEqual(1, len(result.omissions))
-        omission = as_dict(result.omissions[0])
-        self.assertEqual("antigravity", omission["source"])
-        self.assertEqual("step-0", omission["native_unit"]["id"])
+        self.assertEqual([], list(result.omissions))
+        [item] = map(as_dict, result.slices)
+        self.assertEqual("step-0", item["native_unit"]["id"])
+        self.assertEqual(["先查一下"], [block["text"] for block in item["blocks"]])
+        self.assertIn("interrupted_without_result", item["quality_flags"])
 
     def test_compact_fallback_with_truncated_fields_and_unknown_step_are_partial(self):
         write_transcript(

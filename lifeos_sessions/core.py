@@ -22,7 +22,7 @@ UTC = timezone.utc
 SCHEMA_VERSION = 1
 # Shared extraction and judgment changes invalidate every source checkpoint.
 # Source-specific parser changes continue to use each adapter's own revision.
-SHARED_EXTRACTION_REVISION = 7
+SHARED_EXTRACTION_REVISION = 8
 # What a slice may claim about itself.  These names describe what the value
 # proves, not where it came from; see ``semantics`` for the classification
 # rules the adapters apply when producing them.
@@ -722,6 +722,9 @@ class SourceAdapter(Protocol):
 @dataclass
 class TurnOmission:
     """A stable, contentless record for an explicitly aborted empty turn.
+
+    Empty means nothing was done *and* the person said nothing: a turn that
+    carries their own words stays a slice even when it was stopped at once.
 
     Omission rows intentionally contain no blocks, workspace or title.  They
     are useful for audit/rebuild accounting but are never inserted into FTS.

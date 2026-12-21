@@ -99,10 +99,28 @@ class AbortSemanticsTest(unittest.TestCase):
             elif tool:
                 records.append(_record(label, "exec_command", 2, **tool))
             records.append(_record(label, "turn_aborted", 3, reason="用户取消"))
+            # Nothing was done, but the person's request is still theirs.
             result = _normalize(label, records)
-            self.assertEqual(0, len(result.slices), label)
-            self.assertEqual(1, len(result.omissions), label)
-            self.assertEqual("explicit_abort_without_work", result.omissions[0]["reason"])
+            self.assertEqual((), result.omissions, label)
+            [item] = result.slices
+            self.assertEqual("incomplete", item["turn_completion"], label)
+            self.assertEqual(["interrupted_without_result"], item["quality_flags"], label)
+            self.assertEqual(
+                ["停止", *(["半截说明"] if tool == "prose" else [])],
+                [block["text"] for block in item["blocks"]], label,
+            )
+
+        # A prompt a program sent is nobody's words, so an empty stop leaves
+        # only a contentless record.
+        relayed = _normalize(
+            "relayed",
+            [
+                _record("relayed", "user_message", 1, text="Continue where you left off."),
+                _record("relayed", "turn_aborted", 2, reason="用户取消"),
+            ],
+        )
+        self.assertEqual((), relayed.slices)
+        self.assertEqual(["explicit_abort_without_work"], [item["reason"] for item in relayed.omissions])
 
         mutation = _normalize(
             "mutation",
@@ -132,10 +150,10 @@ class AbortSemanticsTest(unittest.TestCase):
             self.assertEqual((), result.omissions, label)
 
         # A wrapper that reports success does not prove its nested command
-        # ran; unless that command is provably read-only, the turn is kept.
-        for label, command, kept in (
-            ("wrapper-mutation", "ego-browser nodejs delete.js", True),
-            ("wrapper-read", "cat file && sed -n 1p file", False),
+        # ran; unless that command is provably read-only, it counts as work.
+        for label, command, completion in (
+            ("wrapper-mutation", "ego-browser nodejs delete.js", "interrupted_with_result"),
+            ("wrapper-read", "cat file && sed -n 1p file", "incomplete"),
         ):
             result = _normalize(
                 label,
@@ -148,12 +166,8 @@ class AbortSemanticsTest(unittest.TestCase):
                     _record(label, "turn_aborted", 4),
                 ],
             )
-            if kept:
-                self.assertEqual(["interrupted_with_result"], [item["turn_completion"] for item in result.slices], label)
-                self.assertEqual((), result.omissions, label)
-            else:
-                self.assertEqual(0, len(result.slices), label)
-                self.assertEqual(["explicit_abort_without_work"], [item["reason"] for item in result.omissions], label)
+            self.assertEqual([completion], [item["turn_completion"] for item in result.slices], label)
+            self.assertEqual((), result.omissions, label)
 
         verification = _normalize(
             "verification",

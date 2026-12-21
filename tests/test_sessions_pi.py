@@ -195,7 +195,7 @@ class PiAdapterTest(unittest.TestCase):
         self.assertTrue(any(value.startswith("pytest -q") for value in checks), checks)
         self.assertIn("/synthetic/file.md", item["execution_evidence"]["changed_targets"])
 
-    def test_structured_abort_without_work_becomes_omission(self):
+    def test_structured_abort_without_work_keeps_the_request(self):
         write_session(
             self.root / "--synthetic--" / "aborted.jsonl",
             [
@@ -222,11 +222,11 @@ class PiAdapterTest(unittest.TestCase):
             ],
         )
         result = self.scan()
-        self.assertEqual([], list(result.slices))
-        self.assertEqual(1, len(result.omissions))
-        omission = as_dict(result.omissions[0])
-        self.assertEqual("pi", omission["source"])
-        self.assertEqual("user-abort", omission["native_unit"]["id"])
+        self.assertEqual([], list(result.omissions))
+        [item] = map(as_dict, result.slices)
+        self.assertEqual("user-abort", item["native_unit"]["id"])
+        self.assertEqual(["先看看"], [block["text"] for block in item["blocks"]])
+        self.assertIn("interrupted_without_result", item["quality_flags"])
 
     def test_pre_turn_shell_is_not_materialized_and_recovered_error_is_complete(self):
         write_session(

@@ -781,6 +781,19 @@ def action_labels(value: Any) -> Tuple[List[str], str]:
     return list(dict.fromkeys(item for item in labels if item)), status
 
 
+# The person stopped the turn before it did anything; their request is kept.
+INTERRUPTED_FLAG = "interrupted_without_result"
+
+
+def has_own_words(slice_value: Mapping[str, Any]) -> bool:
+    """True when the person said something in this turn, not a program for them."""
+
+    return not is_program_thread(slice_value) and any(
+        block.get("origin") == "user" and str(block.get("text") or "").strip()
+        for block in slice_value.get("blocks") or []
+    )
+
+
 def is_program_thread(slice_value: Mapping[str, Any]) -> bool:
     """True for sub-agent, reviewer and automation threads.
 

@@ -587,16 +587,13 @@ class CodexAdapterTest(unittest.TestCase):
             from_time="2026-08-08T04:39:00Z",
             to_time="2026-08-08T04:41:00Z",
         )
-        self.assertFalse(
-            any(
-                as_dict(value)["native_unit"]["id"] == "turn-aborted"
-                for value in result.slices
-            )
-        )
-        self.assertEqual(1, len(result.omissions))
-        omission = result.omissions[0]
-        omission = omission.to_dict() if hasattr(omission, "to_dict") else omission
-        self.assertEqual("explicit_abort_without_work", omission["reason"])
+        self.assertEqual([], list(result.omissions))
+        [item] = [
+            value for value in map(as_dict, result.slices)
+            if value["native_unit"]["id"] == "turn-aborted"
+        ]
+        self.assertEqual(["触发合成中止"], [block["text"] for block in item["blocks"]])
+        self.assertIn("interrupted_without_result", item["quality_flags"])
         self.assertFalse(
             any("unknown_record_type" in warning for warning in result.warnings)
         )
