@@ -9,7 +9,13 @@ from typing import Any
 
 from lifeos_config.core import LifeOSConfig, load_config
 
-from .manifest import MANIFEST_NAME, ProjectManifestError, load_manifest
+from .manifest import (
+    MANIFEST_NAME,
+    SCHEMA_VERSION,
+    ProjectManifestError,
+    create_manifest,
+    load_manifest,
+)
 
 
 HARD_FINDING_CODES = {
@@ -241,10 +247,57 @@ def discover_projects(config: LifeOSConfig | None = None) -> ProjectCatalog:
     )
 
 
+def init_project(
+    catalog: ProjectCatalog,
+    root: str | Path,
+    *,
+    name: str,
+    project_key: str | None = None,
+    aliases: list[str] | None = None,
+    scope: str = "project",
+) -> Path:
+    """Create an active project's manifest with no sources and return its path.
+
+    The key and names must be free across the catalog, archived projects included,
+    because Work entries and evidence keep referring to them.
+    """
+
+    directory = Path(os.path.abspath(Path(root).expanduser()))
+    if not directory.is_dir():
+        raise ProjectManifestError(f"项目目录不存在：{directory}")
+    if not catalog.complete:
+        reasons = "；".join(item.message for item in catalog.hard_findings)
+        raise ProjectManifestError(f"现有项目没有扫描完整，无法确认是否重复：{reasons}")
+    key = project_key or directory.name
+    names = [name, *(aliases or [])]
+    for finding in catalog.findings:
+        if finding.project_key == key:
+            raise ProjectManifestError(f"{finding.message}（{'、'.join(finding.paths)}）")
+    wanted = {item.strip().casefold() for item in names}
+    for project in catalog.projects:
+        if project.project_key == key:
+            raise ProjectManifestError(f"project_key 已被使用：{key}（{project.root}）")
+        for used in (project.name, *project.aliases):
+            if used.casefold() in wanted:
+                raise ProjectManifestError(
+                    f"名称或别名已被 {project.project_key} 使用：{used}（{project.root}）"
+                )
+    return create_manifest(directory, {
+        "schema_version": SCHEMA_VERSION,
+        "project_key": key,
+        "name": name,
+        "aliases": aliases or [],
+        "scope": scope,
+        "status": "active",
+        "sources": {"dchat": {"groups": []}, "cooper": {"resources": []}},
+    })
+
+
 __all__ = [
     "CatalogFinding",
     "CatalogProject",
     "HARD_FINDING_CODES",
     "ProjectCatalog",
     "discover_projects",
+    "init_project",
 ]

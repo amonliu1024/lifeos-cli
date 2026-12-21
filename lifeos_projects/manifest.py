@@ -89,6 +89,26 @@ def load_manifest(value: str | Path) -> dict[str, Any]:
     return normalize_manifest(payload)
 
 
+def create_manifest(value: str | Path, payload: dict[str, Any]) -> Path:
+    """Validate ``payload`` and write it as a new manifest, never replacing one."""
+
+    path = resolve_manifest_path(value)
+    content = json.dumps(normalize_manifest(payload), ensure_ascii=False, indent=2) + "\n"
+    try:
+        handle = path.open("x", encoding="utf-8")
+    except FileExistsError as exc:
+        raise ProjectManifestError(f"项目清单已存在，未改动：{path}") from exc
+    except OSError as exc:
+        raise ProjectManifestError(f"项目清单写入失败：{path}（{exc}）") from exc
+    try:
+        with handle:
+            handle.write(content)
+    except OSError as exc:
+        path.unlink(missing_ok=True)
+        raise ProjectManifestError(f"项目清单写入失败：{path}（{exc}）") from exc
+    return path
+
+
 @contextlib.contextmanager
 def _locked_directory(directory: Path) -> Iterator[None]:
     """Serialize writers on the project root; replacing the file would drop a lock on it."""
@@ -135,6 +155,7 @@ __all__ = [
     "MANIFEST_NAME",
     "SCHEMA_VERSION",
     "ProjectManifestError",
+    "create_manifest",
     "load_manifest",
     "normalize_manifest",
     "resolve_manifest_path",

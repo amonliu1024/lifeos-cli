@@ -46,7 +46,7 @@ $LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
 | 数据 | 唯一 Owner | 写入路径 |
 | --- | --- | --- |
 | 当前发布行为与 Schema | 仓库代码和文档 | 经审查的 Git 变更 |
-| 项目身份、在用状态与来源链接 | 项目根 `lifeos-project.json` | 群聊用 `lab lifeos dchat groups add/delete`，其余由项目维护者写入，再执行 `lab lifeos project validate` |
+| 项目身份、在用状态与来源链接 | 项目根 `lifeos-project.json` | 用 `lab lifeos project init` 创建，群聊用 `lab lifeos dchat groups add/delete`，其余由项目维护者写入，再执行 `lab lifeos project validate` |
 | 项目发现范围 | 私有配置 `modules.projects` | `lab lifeos config project-root` |
 | 当前项目与 Git 仓库目录 | 动态 Project Catalog | 只读完整扫描；不持久化为第二事实源 |
 | 已启用模块与本机路径 | 私有配置 | `lab lifeos config` 或模块配置命令 |

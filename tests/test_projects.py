@@ -10,7 +10,7 @@ from typing import Optional
 from lifeos_projects.groups import add_group, delete_group, list_groups
 from lifeos_projects.manifest import ProjectManifestError, load_manifest, normalize_manifest
 from lifeos_config.core import default_payload, normalize_config
-from lifeos_projects.catalog import discover_projects
+from lifeos_projects.catalog import discover_projects, init_project
 
 
 def manifest(**overrides):
@@ -161,6 +161,59 @@ class ProjectCatalogTest(unittest.TestCase):
             catalog = discover_projects(config)
             self.assertEqual(["one"], list(catalog.by_key))
             self.assertFalse(catalog.findings)
+
+
+class ProjectInitTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.existing = self.root / "existing"
+        self.existing.mkdir()
+        (self.existing / "lifeos-project.json").write_text(
+            json.dumps(manifest(project_key="existing", status="archived")), encoding="utf-8"
+        )
+        self.target = self.root / "new-project"
+        self.target.mkdir()
+
+    def catalog(self, *roots):
+        payload = default_payload()
+        payload["modules"]["projects"]["roots"] = [str(item) for item in roots or (self.root,)]
+        return discover_projects(normalize_config(payload, self.root / "config.json", exists=True))
+
+    def test_created_manifest_defaults_to_the_directory_name_and_is_discovered(self):
+        init_project(self.catalog(), self.target, name="新项目", aliases=["New"])
+        project = self.catalog().by_key["new-project"]
+        self.assertEqual(
+            ("新项目", ("New",), "project", "active"),
+            (project.name, project.aliases, project.scope, project.status),
+        )
+        self.assertEqual({"dchat": {"groups": []}, "cooper": {"resources": []}}, project.sources)
+
+    def test_existing_manifest_is_never_replaced(self):
+        path = self.existing / "lifeos-project.json"
+        before = path.read_bytes()
+        with self.assertRaisesRegex(ProjectManifestError, "已存在"):
+            init_project(self.catalog(), self.existing, name="另一个", project_key="another")
+        self.assertEqual(before, path.read_bytes())
+
+    def test_refused_input_leaves_no_file(self):
+        missing = self.root / "missing"
+        cases = (
+            ("project_key 已被使用", self.catalog(), {"name": "新项目", "project_key": "existing"}),
+            ("已被 existing 使用", self.catalog(), {"name": "合成项目"}),
+            ("已被 existing 使用", self.catalog(), {"name": "新项目", "aliases": ["synthetic"]}),
+            ("kebab-case", self.catalog(), {"name": "新项目", "project_key": "New_Project"}),
+            ("没有扫描完整", self.catalog(self.root, missing), {"name": "新项目"}),
+        )
+        for message, catalog, arguments in cases:
+            with self.subTest(message=message, arguments=arguments):
+                with self.assertRaisesRegex(ProjectManifestError, message):
+                    init_project(catalog, self.target, **arguments)
+                self.assertEqual([], os.listdir(self.target))
+        with self.assertRaisesRegex(ProjectManifestError, "目录不存在"):
+            init_project(self.catalog(), missing, name="新项目")
+        self.assertFalse(missing.exists())
 
 
 class ProjectGroupsTest(unittest.TestCase):

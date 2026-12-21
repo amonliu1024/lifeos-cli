@@ -6,7 +6,7 @@
 
 只有本人明确要求为项目创建、更新或校验 LifeOS 清单时才写项目工作区。先读取目标目录适用的 `AGENTS.md` 和现有清单；`scope` 使用该项目治理口径中的 `project` 或 `project-group`，但不增加自动同步或额外读取链路。
 
-清单只允许以下精确结构：
+新建清单一律用 `lab lifeos project init`，不手写 JSON。清单只允许以下精确结构：
 
 ```json
 {
@@ -54,9 +54,16 @@
 
 1. 确认项目根、当前 `AGENTS.md` scope、规范名称、别名和稳定 `project_key`。
 2. 只读核实候选 DChat 群与 Cooper 核心入口；删除单聊、普通材料和整库枚举。
-3. 群聊用 `dchat groups add/delete`，其余字段创建或最小更新项目根 `lifeos-project.json`，不顺手改项目状态文档。
-4. 运行 `lab lifeos project validate <项目根>`；失败时只修清单，不绕过 Schema。
-5. 运行 `lab lifeos project discover --json`，确认该 `project_key` 在已配置发现根中唯一有效；未覆盖项目根时，只有本人明确授权维护本机发现范围后才运行 `lab lifeos config project-root add <稳定上级目录>`。
-6. 项目搬迁时保持键不变并重新发现即可，不需要改账本。用 `lab lifeos git repos list` 确认它的代码仓归属正确，用 `lab lifeos dchat groups list --project <project_key> --json` 确认群聊。
+3. 没有清单时用命令创建，项目目录须已存在：
+
+   ```bash
+   lab lifeos project init <项目根> --name "项目规范名称" [--key KEY] [--alias 别名]... [--scope project-group]
+   ```
+
+   `--key` 省略时取目录名，`--scope` 省略时为 `project`。名称、标识和范围拿不准时先问本人。命令报清单已存在、标识或名称重复时停下来核对，不删旧清单、不改名绕过。它只建清单；README、AGENTS 等项目文档由 `$project-governance` 负责。
+4. 群聊用 `dchat groups add/delete`；Cooper 入口、名称、别名和归档状态没有命令，最小更新清单里的对应字段。不顺手改项目状态文档。
+5. 运行 `lab lifeos project validate <项目根>`；失败时只修清单，不绕过 Schema。
+6. 运行 `lab lifeos project discover --json`，确认该 `project_key` 在已配置发现根中唯一有效；未覆盖项目根时，只有本人明确授权维护本机发现范围后才运行 `lab lifeos config project-root add <稳定上级目录>`。
+7. 项目搬迁时保持键不变并重新发现即可，不需要改账本。用 `lab lifeos git repos list` 确认它的代码仓归属正确，用 `lab lifeos dchat groups list --project <project_key> --json` 确认群聊。
 
 完成标准：清单位于正确项目根、精确通过校验并在 Catalog 中唯一可见；只含已核实的身份与状态、核心群聊和核心 Cooper 入口；LifeOS 没有第二份项目内容需要维护。
