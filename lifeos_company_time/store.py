@@ -110,8 +110,12 @@ def set_record(
 
     started_at = _timestamp(start, day) if start is not None else None
     ended_at = _timestamp(end, day) if end is not None else None
-    data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    descriptor = os.open(data_dir / ".lifeos-company-time.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    state_dir = data_dir / ".state"
+    locks_dir = state_dir / "locks"
+    for directory in (data_dir, state_dir, locks_dir):
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(directory, 0o700)
+    descriptor = os.open(locks_dir / "company-time.lock", os.O_CREAT | os.O_RDWR, 0o600)
     with os.fdopen(descriptor, "r+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         records = read_records(data_dir)

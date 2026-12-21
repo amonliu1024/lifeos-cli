@@ -318,7 +318,7 @@ def command_task_reschedule(args):
 
 
 def command_task_schedule_history(args):
-    _projects, entries_data, _glossary = read_current_data()
+    _projects, entries_data = read_current_data()
     find_entry(entries_data["entries"], args.id, {"task"})
     selected = []
     for event in read_events():
@@ -446,7 +446,7 @@ def command_entry_keep(args):
 
 
 def command_entries(args):
-    projects_data, entries_data, _glossary = read_current_data()
+    projects_data, entries_data = read_current_data()
     projects_by_key = {item.get("project_key"): item for item in projects_data["projects"]}
     entries = entries_data["entries"]
     if args.kind:

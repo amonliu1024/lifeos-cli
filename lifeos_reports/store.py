@@ -104,8 +104,13 @@ def periodic_report_path(reports_root: Path, period: str) -> Path:
 def locked(reports_root: Path) -> Iterator[None]:
     """Serialize report mutations without placing the lock in a replaceable tree."""
 
-    reports_root.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = reports_root.parent / ".lifeos-reports.lock"
+    data_dir = reports_root.parent
+    state_dir = data_dir / ".state"
+    locks_dir = state_dir / "locks"
+    for directory in (data_dir, state_dir, locks_dir):
+        directory.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
+        os.chmod(directory, DIR_MODE)
+    lock_path = locks_dir / "reports.lock"
     lock_path.touch(exist_ok=True, mode=FILE_MODE)
     os.chmod(lock_path, FILE_MODE)
     with lock_path.open("a+b") as handle:

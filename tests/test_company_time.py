@@ -46,7 +46,7 @@ class CompanyTimeCLITest(unittest.TestCase):
             self.read_ledger(),
         )
         self.assertEqual(0o600, self.ledger.stat().st_mode & 0o777)
-        self.assertFalse((self.ledger.parent / "entries.json").exists())
+        self.assertFalse((self.ledger.parent / "work" / "entries.json").exists())
 
     def test_full_leave_can_be_read_and_cancelled_without_inventing_times(self):
         day = "2026-08-19"

@@ -64,11 +64,12 @@ class MirrorCLITest(unittest.TestCase):
     def write_runtime(self):
         shutil.copytree(FIXTURE_DIR, self.runtime)
         os.chmod(self.runtime, 0o700)
+        os.chmod(self.runtime / "work", 0o700)
         write_report(self.runtime / "reports")
         (self.runtime / "reports" / ".DS_Store").write_text("finder\n")
-        for private in ("dchat", "sessions", "git", "backups"):
-            (self.runtime / private).mkdir()
-            (self.runtime / private / "evidence.json").write_text("private\n")
+        (self.runtime / "evidence.sqlite").write_text("private\n")
+        (self.runtime / ".state" / "backups").mkdir(parents=True)
+        (self.runtime / ".state" / "backups" / "snap.json").write_text("private\n")
 
     def test_push_sends_necessary_data_and_published_site(self):
         self.write_runtime()
@@ -87,8 +88,12 @@ class MirrorCLITest(unittest.TestCase):
 
         data = self.capture / "data"
         self.assertEqual(
-            {"projects.json", "entries.json", "events.jsonl", "glossary.json", "reports"},
+            {"work", "reports"},
             {path.name for path in data.iterdir()},
+        )
+        self.assertEqual(
+            {"projects.json", "entries.json", "events.jsonl"},
+            {path.name for path in (data / "work").iterdir()},
         )
         self.assertEqual(
             ["2026-08-29.md"],
@@ -112,8 +117,8 @@ class MirrorCLITest(unittest.TestCase):
         captured = [path.relative_to(self.capture).as_posix() for path in self.capture.rglob("*")]
         self.assertFalse(
             [item for item in captured if any(
-                part in item for part in ("dchat", "sessions", "git", "backups", "config", ".md.")
-            ) or item.endswith(("now.md", "projects.md", "insights.md"))]
+                part in item for part in ("evidence.sqlite", ".state", "backups", "config", ".md.")
+            )]
         )
         modes = {oct(path.stat().st_mode & 0o777) for path in data.rglob("*") if path.is_file()}
         self.assertEqual({"0o600"}, modes)
@@ -130,7 +135,7 @@ class MirrorCLITest(unittest.TestCase):
     def test_push_refuses_a_ledger_with_an_interrupted_work_transaction(self):
         self.write_runtime()
         self.run_cli("config", "mirror", "--target", "lab:mirror")
-        (self.runtime / ".work-transaction-interrupted").mkdir()
+        (self.runtime / ".state" / ".work-transaction-interrupted").mkdir(parents=True)
 
         result = self.run_cli("push", "--json", check=False)
 
@@ -157,7 +162,7 @@ class MirrorCLITest(unittest.TestCase):
         )
         self.assertEqual(records, json.loads(snapshot.read_text(encoding="utf-8"))["company_time"])
         self.assertEqual(0o600, backup.stat().st_mode & 0o777)
-        self.assertFalse((self.capture / "data" / ".lifeos-company-time.lock").exists())
+        self.assertFalse((self.capture / "data" / ".state").exists())
 
     def test_push_requires_configured_target(self):
         self.write_runtime()

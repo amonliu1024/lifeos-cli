@@ -1,20 +1,13 @@
-"""Pure presentation helpers for the LifeOS Work domain.
+"""Pure terminal presentation helpers for the LifeOS Work domain.
 
-The functions in this module render a supplied current snapshot.  They do not
-read or write Runtime files; ``current_view_contents`` only assembles the
-deterministic path-to-content mapping consumed by the Runtime layer.  Views
-written to disk never depend on today's date, so ``validate`` can compare them
-with the facts on any day; only ``render_brief`` takes a reference date.
+The functions in this module render a supplied current snapshot to Markdown
+for CLI output (``brief``, ``now``, ``entries``, ``projects``). They do not
+read or write Runtime files.
 """
 
 from datetime import date
 
 from .config import (
-    ENTITY_KIND_LABELS,
-    GLOSSARY_VIEW_PATH,
-    INSIGHTS_VIEW_PATH,
-    NOW_PATH,
-    PROJECTS_VIEW_PATH,
     STALE_DAYS,
     URGENT_WINDOW_DAYS,
     status_label,
@@ -42,19 +35,6 @@ from .model import (
 
 
 QUADRANT_TITLES = ("★ 重要且紧急", "★ 重要不紧急", "⏰ 紧急", "· 其余")
-
-
-def generated_view(source_name, content):
-    """给派生视图加自述头。
-
-    这些 .md 是从 JSON 事实源渲染出来的，直接编辑会在下次 refresh 被覆盖。
-    渲染函数本身还用于终端输出，所以自述头只加在写文件这一层。
-    """
-    return (
-        f"<!-- 本文件由 lifeos.py 从 {source_name} 生成，不要直接编辑。\n"
-        f"     改事实源后运行 lab lifeos work refresh 重新生成。 -->\n"
-        f"{content}"
-    )
 
 
 def append_horizontal_rule(lines):
@@ -420,39 +400,6 @@ def render_now(projects_data, entries_data):
     return "\n".join(lines)
 
 
-def render_insights(projects_data, entries_data):
-    projects_by_key = _projects_by_key(projects_data)
-    insights = [
-        item for item in entries_data.get("entries", [])
-        if item.get("kind") == "insight" and item.get("status") == "open"
-    ]
-    lines = [
-        "# 洞见",
-        "",
-        f"> 更新：{display_iso_time(entries_data.get('updated_at'))}",
-        "> 只收本人认过有用的判断；反复出现时写成规则，并写明写进了哪里。",
-        "",
-    ]
-    if not insights:
-        append_horizontal_rule(lines)
-        lines += ["还没有留下的洞见。", ""]
-        return "\n".join(lines)
-    by_project = {}
-    for item in insights:
-        by_project.setdefault(_project_part(item, projects_by_key) or "无项目", []).append(item)
-    for group in sorted(by_project, key=lambda name: (name == "无项目", name)):
-        append_horizontal_rule(lines)
-        lines += [f"## {group}", ""]
-        for item in sorted(by_project[group], key=lambda value: value.get("id", "")):
-            lines.append(f"### {item['id']} · {item['text']}")
-            lines.append("")
-            lines.append(f"- **来由**：{item['context']}")
-            if item.get("note"):
-                lines.append(f"- **写进了哪里**：{item['note']}")
-            lines.append("")
-    return "\n".join(lines)
-
-
 def render_projects(projects_data):
     projects = projects_data.get("projects", [])
     lines = [
@@ -482,53 +429,3 @@ def render_projects(projects_data):
             "",
         ]
     return "\n".join(lines)
-
-
-def render_glossary(glossary_data):
-    lines = [
-        "# 实体名词表",
-        "",
-        f"> 更新：{display_iso_time(glossary_data.get('updated_at'))}",
-        "> 作用：帮助不同 Agent 和会话识别人员、组织、项目、系统及专有概念。",
-        "",
-        "---",
-        "",
-        "| ID | 名称 | 类型 | 已确认关系或含义 |",
-        "| --- | --- | --- | --- |",
-    ]
-    for term in sorted(
-        glossary_data.get("terms", []), key=lambda item: item["id"]
-    ):
-        description = term.get("description", "未记录").replace("|", "\\|")
-        lines.append(
-            f"| {term['id']} | {term['name']} | "
-            f"{ENTITY_KIND_LABELS.get(term.get('kind'), term.get('kind'))} | "
-            f"{description} |"
-        )
-    append_horizontal_rule(lines)
-    lines += [
-        "## 使用规则",
-        "",
-        "- 只记录已确认的身份、当前关系和来源；不猜测职位、组织归属或敏感履历。",
-        "- 内部使用 kind=self，面向用户显示为“我”。",
-        "- 用 `lab lifeos work glossary <名称或别名>` 查询；用 `term-add`、`term-update` 维护。",
-        "",
-    ]
-    return "\n".join(lines)
-
-
-def current_view_contents(projects_data, entries_data, glossary_data):
-    return {
-        NOW_PATH: generated_view(
-            "entries.json + projects.json", render_now(projects_data, entries_data)
-        ),
-        PROJECTS_VIEW_PATH: generated_view(
-            "projects.json + Project Catalog", render_projects(projects_data)
-        ),
-        INSIGHTS_VIEW_PATH: generated_view(
-            "entries.json", render_insights(projects_data, entries_data)
-        ),
-        GLOSSARY_VIEW_PATH: generated_view(
-            "glossary.json", render_glossary(glossary_data)
-        ),
-    }

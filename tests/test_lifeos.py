@@ -45,12 +45,13 @@ class CLITestCase(unittest.TestCase):
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.data_dir = Path(self.temporary_directory.name)
-        for path in FIXTURE_DIR.iterdir():
+        self.work_dir = self.data_dir / "work"
+        self.work_dir.mkdir(mode=0o700)
+        for path in (FIXTURE_DIR / "work").iterdir():
             if path.is_file():
-                shutil.copy2(path, self.data_dir / path.name)
-                (self.data_dir / path.name).chmod(0o600)
+                shutil.copy2(path, self.work_dir / path.name)
+                (self.work_dir / path.name).chmod(0o600)
         self.data_dir.chmod(0o700)
-        (self.data_dir / "backups").mkdir(mode=0o700)
         self.environment = os.environ.copy()
         self.environment["LIFEOS_HOME"] = str(self.data_dir)
         config_path = self.data_dir / "config.json"
@@ -79,7 +80,7 @@ class CLITestCase(unittest.TestCase):
         )
 
     def load_json(self, name):
-        return json.loads((self.data_dir / name).read_text(encoding="utf-8"))
+        return json.loads((self.work_dir / name).read_text(encoding="utf-8"))
 
     def entry(self, entry_id):
         return next(
@@ -90,7 +91,7 @@ class CLITestCase(unittest.TestCase):
     def events(self):
         return [
             json.loads(line)
-            for line in (self.data_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
+            for line in (self.work_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
 
@@ -102,8 +103,8 @@ class CLITestCase(unittest.TestCase):
 
     def snapshot_state(self):
         return {
-            name: (self.data_dir / name).read_bytes()
-            for name in ("entries.json", "events.jsonl", "now.md", "insights.md")
+            name: (self.work_dir / name).read_bytes()
+            for name in ("entries.json", "events.jsonl")
         }
 
 
@@ -127,78 +128,57 @@ class WorkRuntimeInitTest(unittest.TestCase):
         )
 
     def test_init_creates_current_runtime_and_never_overwrites(self):
-        for arguments in (
-            ("--self-name", "   ", "--source", "本人确认"),
-            ("--self-name", "测试用户", "--self-alias", "", "--source", "本人确认"),
-        ):
-            invalid = self.run_cli("init", *arguments, check=False)
-            self.assertEqual(2, invalid.returncode)
-            self.assertIn("内容不能为空", invalid.stderr)
-            self.assertFalse(self.data_dir.exists())
-
-        created = self.run_cli(
-            "init",
-            "--self-name", "测试用户",
-            "--self-alias", "sample-user",
-            "--source", "本人确认",
-        )
+        created = self.run_cli("init", "--source", "本人确认")
         self.assertIn("已初始化", created.stdout)
+        work_dir = self.data_dir / "work"
         for name, collection in (("projects.json", "projects"), ("entries.json", "entries")):
-            payload = json.loads((self.data_dir / name).read_text(encoding="utf-8"))
+            payload = json.loads((work_dir / name).read_text(encoding="utf-8"))
             self.assertEqual({"updated_at", collection}, set(payload))
             self.assertEqual([], payload[collection])
-        for retired in ("tasks.json", "work-items.json", "ideas.json", "achievements.json"):
+        for retired in (
+            "tasks.json", "work-items.json", "ideas.json", "achievements.json",
+            "glossary.json", "now.md", "projects.md", "insights.md", "glossary.md",
+        ):
             self.assertFalse((self.data_dir / retired).exists())
-        glossary = json.loads((self.data_dir / "glossary.json").read_text(encoding="utf-8"))
-        self.assertNotIn("schema_version", glossary)
-        self.assertEqual("ENT-SELF", glossary["terms"][0]["id"])
-        self.assertEqual(["sample-user"], glossary["terms"][0]["aliases"])
+            self.assertFalse((work_dir / retired).exists())
         self.run_cli("validate")
         self.assertEqual(0o700, self.data_dir.stat().st_mode & 0o777)
-        for path in self.data_dir.iterdir():
+        self.assertEqual(0o700, work_dir.stat().st_mode & 0o777)
+        for path in work_dir.iterdir():
             if path.is_file():
                 self.assertEqual(0o600, path.stat().st_mode & 0o777, path.name)
 
         self.assertNotIn("--idempotency-key", self.run_cli("init", "--help").stdout)
-        before = (self.data_dir / "glossary.json").read_bytes()
-        repeated = self.run_cli(
-            "init", "--self-name", "另一用户", "--source", "重复初始化", check=False,
-        )
+        before = (work_dir / "entries.json").read_bytes()
+        repeated = self.run_cli("init", "--source", "重复初始化", check=False)
         self.assertNotEqual(0, repeated.returncode)
         self.assertIn("不会覆盖", repeated.stderr)
-        self.assertEqual(before, (self.data_dir / "glossary.json").read_bytes())
+        self.assertEqual(before, (work_dir / "entries.json").read_bytes())
 
-    def test_validate_rejects_blank_persisted_self_identity(self):
-        self.run_cli("init", "--self-name", "测试用户", "--source", "本人确认")
-        glossary_path = self.data_dir / "glossary.json"
-        payload = json.loads(glossary_path.read_text(encoding="utf-8"))
-        payload["terms"][0]["name"] = "   "
-        glossary_path.write_text(json.dumps(payload), encoding="utf-8")
-        invalid = self.run_cli("validate", check=False)
-        self.assertNotEqual(0, invalid.returncode)
-        self.assertIn("ENT-SELF 必须是具备规范名称的本人实体", invalid.stderr)
-
-    def test_validate_detects_and_refresh_repairs_permission_drift(self):
-        self.run_cli("init", "--self-name", "测试用户", "--source", "本人确认")
-        lock_path = self.data_dir / ".lifeos.lock"
-        facts_path = self.data_dir / "entries.json"
+    def test_validate_detects_and_write_repairs_permission_drift(self):
+        self.run_cli("init", "--source", "本人确认")
+        work_dir = self.data_dir / "work"
+        lock_path = self.data_dir / ".state" / "locks" / "work.lock"
+        facts_path = work_dir / "entries.json"
         self.data_dir.chmod(0o755)
+        work_dir.chmod(0o755)
         lock_path.chmod(0o644)
         facts_path.chmod(0o644)
 
         invalid = self.run_cli("validate", check=False)
         self.assertEqual(1, invalid.returncode)
         self.assertIn("Runtime 目录权限必须为 0700", invalid.stderr)
+        self.assertIn("Work 目录权限必须为 0700", invalid.stderr)
         self.assertIn("Work 锁文件权限必须为 0600", invalid.stderr)
         self.assertIn("entries.json", invalid.stderr)
 
-        self.run_cli("refresh")
+        self.run_cli("note-add", "--text", "权限恢复")
         self.run_cli("validate")
         self.assertEqual(0o600, facts_path.stat().st_mode & 0o777)
 
     def test_validate_rejects_unfinished_transaction_marker(self):
-        self.run_cli("init", "--self-name", "测试用户", "--source", "本人确认")
-        (self.data_dir / ".work-transaction-synthetic").mkdir(mode=0o700)
+        self.run_cli("init", "--source", "本人确认")
+        (self.data_dir / ".state" / ".work-transaction-synthetic").mkdir(mode=0o700)
         invalid = self.run_cli("validate", check=False)
         self.assertEqual(1, invalid.returncode)
         self.assertIn("发现未完成的 Work 事务", invalid.stderr)
@@ -206,18 +186,23 @@ class WorkRuntimeInitTest(unittest.TestCase):
 
 class WorkTransactionFailureTest(unittest.TestCase):
     def _commit_with_failure(self, data_dir, targets, *, failing_path=None, failing_event=False):
-        entries_path = data_dir / "entries.json"
-        glossary_path = data_dir / "glossary.json"
-        events_path = data_dir / "events.jsonl"
-        view_path = data_dir / "now.md"
+        work_dir = data_dir / "work"
+        state_dir = data_dir / ".state"
+        backups_dir = state_dir / "backups"
+        work_dir.mkdir(mode=0o700)
+        projects_path = work_dir / "projects.json"
+        entries_path = work_dir / "entries.json"
+        events_path = work_dir / "events.jsonl"
+        projects_path.write_text("old projects\n", encoding="utf-8")
         entries_path.write_text("old entries\n", encoding="utf-8")
-        glossary_path.write_text("old glossary\n", encoding="utf-8")
         events_path.write_text("old event\n", encoding="utf-8")
-        view_path.write_text("old view\n", encoding="utf-8")
-        current = [{}, {"changed": True}, {"changed": "glossary" in targets}]
+        current = [
+            {"changed": "projects" in targets},
+            {"changed": "entries" in targets},
+        ]
         transaction = WorkTransaction(SimpleNamespace(), current, [])
+        transaction.original[0] = {"changed": False}
         transaction.original[1] = {"changed": False}
-        transaction.original[2] = {"changed": False}
         writes = []
 
         from lifeos_work import runtime as work_runtime
@@ -234,18 +219,19 @@ class WorkTransactionFailureTest(unittest.TestCase):
         with (
             patch(
                 "lifeos_work.runtime.CURRENT_TARGETS",
-                {"entries": (entries_path, 1), "glossary": (glossary_path, 2)},
+                {"projects": (projects_path, 0), "entries": (entries_path, 1)},
             ),
             patch("lifeos_work.runtime.DATA_DIR", data_dir),
-            patch("lifeos_work.runtime.LOCK_PATH", data_dir / ".lock"),
+            patch("lifeos_work.runtime.WORK_DIR", work_dir),
+            patch("lifeos_work.runtime.STATE_DIR", state_dir),
+            patch("lifeos_work.runtime.BACKUPS_DIR", backups_dir),
+            patch("lifeos_work.runtime.PROJECTS_PATH", projects_path),
+            patch("lifeos_work.runtime.ENTRIES_PATH", entries_path),
             patch("lifeos_work.runtime.EVENTS_PATH", events_path),
+            patch("lifeos_work.runtime.compact_projects_data", side_effect=lambda x: x),
             patch("lifeos_work.runtime.current_data_errors", return_value=[]),
             patch("lifeos_work.runtime.project_registry_errors", return_value=[]),
             patch("lifeos_work.runtime.atomic_write_json", side_effect=failing_write),
-            patch(
-                "lifeos_work.runtime.current_view_contents",
-                return_value={view_path: "new view\n"},
-            ),
             patch(
                 "lifeos_work.runtime.append_event",
                 side_effect=OSError("synthetic event failure") if failing_event else None,
@@ -253,13 +239,12 @@ class WorkTransactionFailureTest(unittest.TestCase):
             redirect_stderr(stderr),
             self.assertRaises(SystemExit),
         ):
-            transaction.commit(targets, {"event_id": "EVT-TEST", "summary": "synthetic"})
+            transaction.commit(targets, {"event_id": "EVT-TEST", "kind": "test", "summary": "synthetic"})
         self.assertIn("已恢复事务前状态", stderr.getvalue())
+        self.assertEqual(b"old projects\n", projects_path.read_bytes())
         self.assertEqual(b"old entries\n", entries_path.read_bytes())
-        self.assertEqual(b"old glossary\n", glossary_path.read_bytes())
         self.assertEqual(b"old event\n", events_path.read_bytes())
-        self.assertEqual(b"old view\n", view_path.read_bytes())
-        self.assertFalse(list(data_dir.glob(".work-transaction-*")))
+        self.assertFalse(list(state_dir.glob(".work-transaction-*")))
         return writes
 
     def test_multi_target_failure_restores_runtime_and_keeps_audit_backup(self):
@@ -267,13 +252,13 @@ class WorkTransactionFailureTest(unittest.TestCase):
             data_dir = Path(temporary_directory)
             writes = self._commit_with_failure(
                 data_dir,
-                ("entries", "glossary"),
-                failing_path=data_dir / "glossary.json",
+                ("projects", "entries"),
+                failing_path=data_dir / "work" / "entries.json",
             )
-            self.assertIn(data_dir / "entries.json", writes)
-            self.assertTrue(any((data_dir / "backups").iterdir()))
+            self.assertIn(data_dir / "work" / "projects.json", writes)
+            self.assertTrue(any((data_dir / ".state" / "backups").iterdir()))
 
-    def test_single_target_event_failure_restores_fact_view_and_event_log(self):
+    def test_single_target_event_failure_restores_fact_and_event_log(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             self._commit_with_failure(
                 Path(temporary_directory), "entries", failing_event=True
@@ -514,7 +499,7 @@ class EntryWorkflowTest(CLITestCase):
         ongoing, scheduled = data["entries"]
         ongoing["month"] = None
         scheduled.update(status="scheduled", month="2026-12", owner="林晓", note="等试运行")
-        entries_path = self.data_dir / "entries.json"
+        entries_path = self.work_dir / "entries.json"
         entries_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         original = self.snapshot_state()
 
@@ -531,8 +516,8 @@ class EntryWorkflowTest(CLITestCase):
             migrated,
         )
         self.assertIn("原排期：2026-12", self.run_cli("show", scheduled["id"]).stdout)
-        self.assertTrue((self.data_dir / "events.jsonl").read_bytes().startswith(original["events.jsonl"]))
-        backup, = (self.data_dir / "backups").glob("transaction-*")
+        self.assertTrue((self.work_dir / "events.jsonl").read_bytes().startswith(original["events.jsonl"]))
+        backup, = (self.data_dir / ".state" / "backups").glob("transaction-*")
         self.assertEqual(original["entries.json"], (backup / "entries.json").read_bytes())
         migrated_state = self.snapshot_state()
         self.assertIn("无需迁移", self.run_cli("migrate-task-status", "--source", "迁移测试").stdout)
@@ -593,10 +578,10 @@ class EntryWorkflowTest(CLITestCase):
         self.assertIn("改变待办状态必须提供 --source", refused.stderr)
         self.assertEqual(before, self.snapshot_state())
 
-        entries = json.loads((self.data_dir / "entries.json").read_text(encoding="utf-8"))
+        entries = json.loads((self.work_dir / "entries.json").read_text(encoding="utf-8"))
         target = next(item for item in entries["entries"] if item["id"] == task_id)
         target["status"] = "done"
-        (self.data_dir / "entries.json").write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+        (self.work_dir / "entries.json").write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
         invalid = self.run_cli("validate", check=False)
         self.assertIn("当前状态必须写 note", invalid.stderr)
 
@@ -636,7 +621,7 @@ class EntryWorkflowTest(CLITestCase):
 
         entries = self.load_json("entries.json")
         next(item for item in entries["entries"] if item["id"] == task_id)["updated_at"] = "2026-01-05T18:00:00+08:00"
-        (self.data_dir / "entries.json").write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+        (self.work_dir / "entries.json").write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
         self.run_cli("entry-update", task_id, "--context", "客户要的", "--note", "已交付给客户", "--source", "x")
         task = self.entry(task_id)
         self.assertEqual(
@@ -687,9 +672,9 @@ class EntryWorkflowTest(CLITestCase):
         self.validate_runtime()
 
     def test_first_edit_of_an_older_entry_keeps_what_it_replaced(self):
-        older_events = (self.data_dir / "events.jsonl").read_bytes()
+        older_events = (self.work_dir / "events.jsonl").read_bytes()
         self.run_cli("entry-update", "TASK-20260725-001", "--context", "只留来由", "--source", "x")
-        self.assertTrue((self.data_dir / "events.jsonl").read_bytes().startswith(older_events))
+        self.assertTrue((self.work_dir / "events.jsonl").read_bytes().startswith(older_events))
         self.assertEqual(
             {"context": {"from": "合成测试用的背景。", "to": "只留来由"}},
             self.events()[-1]["field_changes"],
@@ -702,11 +687,11 @@ class EntryWorkflowTest(CLITestCase):
     def test_backfill_adds_earlier_progress_without_touching_the_entry(self):
         entry_id = "TASK-20260725-001"
         self.run_cli("entry-update", entry_id, "--note", "现在卡在评审", "--source", "x")
-        entries_before = (self.data_dir / "entries.json").read_bytes()
+        entries_before = (self.work_dir / "entries.json").read_bytes()
         self.run_cli(
             "entry-backfill", entry_id, "--as-of", "2026-08-01", "--note", "等对方给材料", "--source", "8/1 日报"
         )
-        self.assertEqual(entries_before, (self.data_dir / "entries.json").read_bytes())
+        self.assertEqual(entries_before, (self.work_dir / "entries.json").read_bytes())
         event = self.events()[-1]
         self.assertEqual(
             ("progress_backfilled", "2026-08-01", "等对方给材料", ["8/1 日报"]),
@@ -752,9 +737,10 @@ class EntryWorkflowTest(CLITestCase):
         self.run_cli("entry-drop", insight_id, "--note", "被新判断取代", "--by", newer, "--source", "x")
         old = self.entry(insight_id)
         self.assertEqual(("dropped", newer, "被新判断取代"), (old["status"], old["ref"], old["note"]))
-        insights_view = (self.data_dir / "insights.md").read_text(encoding="utf-8")
-        self.assertIn("新判断", insights_view)
-        self.assertNotIn("不为管理员开例外", insights_view)
+        live_insights = json.loads(
+            self.run_cli("entries", "--kind", "insight", "--live", "--json").stdout
+        )
+        self.assertEqual(["新判断"], [item["text"] for item in live_insights])
         refused = self.run_cli("entry-drop", question_id, "--note", "x", "--by", newer, "--source", "x", check=False)
         self.assertIn("已经了结", refused.stderr)
 
@@ -764,7 +750,7 @@ class EntryWorkflowTest(CLITestCase):
         self.assertIn("今天已经动过", same_day.stderr)
         entries = self.load_json("entries.json")
         next(item for item in entries["entries"] if item["id"] == task_id)["updated_at"] = "2026-08-01T10:00:00+08:00"
-        (self.data_dir / "entries.json").write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+        (self.work_dir / "entries.json").write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
         self.run_cli("entry-keep", task_id)
         self.assertEqual(datetime.now(TIMEZONE).date().isoformat(), self.entry(task_id)["updated_at"][:10])
         self.assertEqual("entry_kept", self.events()[-1]["kind"])
@@ -780,7 +766,7 @@ class EntryWorkflowTest(CLITestCase):
             {"project_key": "sample", "tracking_state": "active", "status_reason": None,
              "updated_at": "2026-09-01T10:00:00+08:00"}
         )
-        (self.data_dir / "projects.json").write_text(json.dumps(projects), encoding="utf-8")
+        (self.work_dir / "projects.json").write_text(json.dumps(projects), encoding="utf-8")
         task_id = self.add("task-add", "--text", "挂对项目", "--project", "sample", "--source", "x")
         self.assertEqual("sample", self.entry(task_id)["project"])
         found = json.loads(self.run_cli("entries", "--project", "sample", "--json").stdout)
@@ -801,22 +787,6 @@ class EntryWorkflowTest(CLITestCase):
         self.assertNotEqual(0, refused.returncode)
         self.assertIn("已用于另一条写入", refused.stderr)
         self.assertEqual(before, self.snapshot_state())
-
-    def test_term_rename_updates_owner_names(self):
-        term_id = self.add(
-            "term-add", "--name", "凯健", "--kind", "person", "--description", "合成人员", "--source", "x"
-        )
-        task_id = self.add("task-add", "--text", "他负责", "--owner", "凯健", "--source", "x")
-        done_id = self.add("task-add", "--text", "他交付过的", "--owner", "凯健", "--source", "x")
-        self.run_cli("task-done", done_id, "--note", "已交付", "--source", "x")
-        entries = self.load_json("entries.json")
-        next(item for item in entries["entries"] if item["id"] == done_id)["updated_at"] = "2026-01-05T18:00:00+08:00"
-        (self.data_dir / "entries.json").write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
-        self.run_cli("term-update", term_id, "--name", "凯健老师", "--source", "x")
-        self.assertEqual("凯健老师", self.entry(task_id)["owner"])
-        done = self.entry(done_id)
-        self.assertEqual(("凯健老师", "2026-01-05T18:00:00+08:00"), (done["owner"], done["updated_at"]))
-        self.validate_runtime()
 
     def test_entries_query_and_review(self):
         self.add("note-add", "--text", "关于报价的点子")
@@ -873,7 +843,7 @@ class ChangesWindowTest(CLITestCase):
         self.assertIn("--to 必须晚于 --from", result.stderr)
 
     def test_unreadable_timestamps_are_reported_not_dropped_silently(self):
-        events_path = self.data_dir / "events.jsonl"
+        events_path = self.work_dir / "events.jsonl"
         events_path.write_text(
             events_path.read_text(encoding="utf-8")
             + json.dumps({"event_id": "EVT-BROKEN", "kind": "x", "occurred_at": "昨天"})

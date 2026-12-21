@@ -370,19 +370,6 @@ def find_entry(entries, entry_id, kinds=None):
     return entry
 
 
-def glossary_matches(term, query):
-    if not query:
-        return True
-    normalized = query.casefold()
-    searchable = [
-        term.get("id", ""),
-        term.get("name", ""),
-        term.get("description", ""),
-        *term.get("aliases", []),
-    ]
-    return any(normalized in str(value).casefold() for value in searchable)
-
-
 def entry_matches_query(entry, query):
     if not query:
         return True
@@ -549,7 +536,6 @@ __all__ = [
     "find_item",
     "generate_entry_id",
     "generate_id",
-    "glossary_matches",
     "idempotent_event",
     "is_kept",
     "is_live",

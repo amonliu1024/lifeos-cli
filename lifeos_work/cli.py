@@ -8,7 +8,6 @@ maintenance remain owned by ``runtime``. The CLI composition root is
 import argparse
 
 from .config import (
-    ENTITY_KINDS,
     ENTRY_KINDS,
     ENTRY_STATUS_VALUES,
     PROJECT_TRACKING_STATES,
@@ -23,7 +22,7 @@ from .model import (
     validate_nonempty_text,
     validate_quarter,
 )
-from .runtime import command_init, command_migrate_task_status, command_refresh, command_validate
+from .runtime import command_init, command_migrate_task_status, command_validate
 from .commands.entries import (
     command_entries,
     command_entry_backfill,
@@ -39,7 +38,6 @@ from .commands.entries import (
     command_task_reschedule,
     command_task_schedule_history,
 )
-from .commands.glossary import command_glossary, command_term_add, command_term_update
 from .commands.projects import command_project_track, command_project_update, command_projects
 from .commands.reporting import (
     command_brief,
@@ -51,12 +49,12 @@ from .commands.reporting import (
 )
 
 
-WORK_DESCRIPTION = """管理 LifeOS 的个人工作记录：按天记下的每一笔、项目引用和实体名词。
+WORK_DESCRIPTION = """管理 LifeOS 的个人工作记录：按天记下的每一笔与项目引用。
 
 每一笔用子弹笔记的四种符号：• 待办（定了要做的事）、– 随记（想到的、要记住的，还没决定做）、? 疑问（要查、要问或要拍板的问题）、! 洞见（本人认过有用的一句判断）。重要用星标，紧急只看截止时间。"""
 WORK_EPILOG = """查询与写入约定：
-  entries、projects、glossary 无过滤参数时返回全部记录；只有显式参数会缩小结果集。
-  写入命令会在锁内校验并更新声明的事实源，同时刷新派生视图并追加不可变 events.jsonl；跨事实源写入会先备份完整 Runtime，refresh 只重建视图，validate 只读校验。
+  entries、projects 无过滤参数时返回全部记录；只有显式参数会缩小结果集。
+  写入命令会在锁内校验并更新声明的事实源，同时追加不可变 events.jsonl；跨事实源写入会先备份 Work 事实，validate 只读校验。
   --source 是本次记录的事实来源（可重复；多数写入必填），写进审计事件；--idempotency-key 是重试时使用的稳定键，命中后不重复写入。
   每一笔只保留一句进展（--note）：还在账上时写现在怎样，了结时写完成了什么、为什么划掉或疑问的答案，洞见写写进了哪里；每次改动的前后值都在审计事件里，show 会按时间列出。
   待办的 --due 是结果硬截止，只有 --due 过去才算逾期；7 天内到期算紧急。进行中始终在办，未开始有截止且剩余不超过 14 天时进入在办。等别人的事记成一条 --owner 是对方的待办。
@@ -64,14 +62,14 @@ WORK_EPILOG = """查询与写入约定：
   每月初用 brief --mode monthly 做一次月初盘点：未开始且无截止的、久未变化的、需要复核星标的，逐笔给个去向。"""
 
 
-QUERY_EPILOG = "只读命令：不会修改事实源、events.jsonl 或派生视图。"
-WRITE_EPILOG = "写入命令：会校验当前 Runtime，更新对应事实源，刷新派生视图并追加一条不可变事件；提供 --source 记录依据，重试请使用稳定的 --idempotency-key。"
+QUERY_EPILOG = "只读命令：不会修改事实源或 events.jsonl。"
+WRITE_EPILOG = "写入命令：会校验当前 Runtime，更新对应事实源并追加一条不可变事件；提供 --source 记录依据，重试请使用稳定的 --idempotency-key。"
 INIT_EPILOG = "初始化只创建全新的当前 Work Runtime，不导入或覆盖任何旧数据；已有任一 Work 文件时立即停止。"
 DATE_EPILOG = "日期语义：--due 只表示结果硬截止；过了才算逾期，7 天内到期算紧急。"
 
 
 COMMAND_DESCRIPTIONS = {
-    "init": "创建全新的当前 Work Runtime，并建立唯一的 ENT-SELF 本人实体；不读取或迁移既有 Runtime。",
+    "init": "创建全新的当前 Work Runtime；不读取或迁移既有 Runtime。",
     "now": "只读工作账本视图：按进行中、等别人、未开始、没想通的和随记分组。查看在办待办用 brief --mode current。",
     "brief": (
         "只读聊天窗口简报。current 按重要紧急四组平铺待办；reminder 只列逾期、7 天内到期和等别人；"
@@ -93,16 +91,12 @@ COMMAND_DESCRIPTIONS = {
     "entry-drop": "划掉一笔，--note 写原因；洞见被新洞见取代时用 --by 指向新的那条。",
     "entry-keep": "月初盘点里选择「继续」：记一次复核，30 天重新计时，本月不再出现在盘点清单。",
     "entry-backfill": "补记一版更早的进展：--as-of 写这句进展实际成立的日期（取自日报等证据），只追加审计事件，这一笔当前的进展、背景和更新时间都不变；日期须不早于记下那天、早于当前进展的日期。",
-    "glossary": "只读实体名词查询；无过滤参数时返回全部人员、组织、项目、系统和概念。",
-    "term-add": "创建实体名词；--confirmed-at 省略时使用本地当前日期。",
-    "term-update": "更新实体名词或追加别名和来源；改名时同步负责人写着旧名字的待办。",
-    "show": "只读输出一条记录的原始 JSON，并列出这一笔的审计历史；可查项目（按 project_key）、某一笔或实体名词。",
+    "show": "只读输出一条记录的原始 JSON，并列出这一笔的审计历史；可查项目（按 project_key）或某一笔。",
     "history": "只读检索指定周期内完成的待办和完成了什么；不指定周期时返回全部。",
     "review": "只读生成一个月度、季度或半年度复盘：完成的待办和新留下的洞见；必须显式指定一个周期。",
     "changes": "只读读取不可变变更记录；无时间窗默认返回最近 20 条，提供时间窗时默认返回窗口内全部事件。",
-    "refresh": "重建当前派生 Markdown 视图；不改变事实 JSON 或 events.jsonl。",
     "migrate-task-status": "备份 Work Runtime，将旧的按月排期待办迁移到未开始，并保留原月份的历史记录。",
-    "validate": "只读校验当前事实源、项目跟踪关系、不可变变更记录和派生视图的一致性。",
+    "validate": "只读校验当前事实源、项目跟踪关系和不可变变更记录的一致性。",
 }
 
 
@@ -126,20 +120,16 @@ COMMAND_SUMMARIES = {
     "entry-drop": "划掉一笔（写入）",
     "entry-keep": "月初盘点里选择继续（写入）",
     "entry-backfill": "补记一版更早的进展（写入）",
-    "glossary": "查询实体名词（无过滤时全量）",
-    "term-add": "创建实体名词（写入）",
-    "term-update": "更新实体名词（写入）",
     "show": "显示一条记录与它的历史（只读）",
     "history": "检索已完成待办（只读）",
     "review": "生成周期复盘（只读）",
     "changes": "读取不可变变更记录（只读）",
-    "refresh": "重建派生视图（写入视图）",
-    "validate": "校验事实源、事件和视图（只读）",
+    "validate": "校验事实源与事件（只读）",
 }
 
 
 QUERY_COMMANDS = {
-    "now", "brief", "entries", "projects", "task-schedule-history", "glossary",
+    "now", "brief", "entries", "projects", "task-schedule-history",
     "show", "history", "review", "changes", "validate",
 }
 
@@ -228,8 +218,6 @@ def _annotate_work_parsers(commands):
         command.formatter_class = argparse.RawDescriptionHelpFormatter
         if name == "init":
             command.epilog = INIT_EPILOG
-        elif name == "refresh":
-            command.epilog = "只写派生 Markdown 视图，不改变事实 JSON 或 events.jsonl。"
         elif name in QUERY_COMMANDS:
             command.epilog = QUERY_EPILOG
         elif name in {"task-add", "task-reschedule"}:
@@ -260,16 +248,6 @@ def register_work_parser(domains):
     commands = work.add_subparsers(dest="command", required=True)
 
     command = commands.add_parser("init", help="初始化新的 Work Runtime")
-    command.add_argument(
-        "--self-name", required=True, type=validate_nonempty_text, help="本人规范名称"
-    )
-    command.add_argument(
-        "--self-alias",
-        action="append",
-        default=[],
-        type=validate_nonempty_text,
-        help="本人别名，可重复提供",
-    )
     add_source_argument(command, required=True)
     command.set_defaults(handler=command_init)
 
@@ -459,43 +437,8 @@ def register_work_parser(domains):
     add_idempotency_argument(command)
     command.set_defaults(handler=command_entry_backfill)
 
-    command = commands.add_parser("glossary", help="查询人员、组织、项目、系统与专有概念")
-    command.add_argument("query", nargs="?", help="可选查询文本；省略时不按文本过滤。")
-    command.add_argument("--kind", choices=sorted(ENTITY_KINDS), help="按名词类型过滤。")
-    command.add_argument("--json", action="store_true", help="以 JSON 输出。")
-    command.set_defaults(handler=command_glossary)
-
-    command = commands.add_parser("term-add", help="创建实体名词")
-    command.add_argument("--name", required=True, help="名称。")
-    command.add_argument("--kind", choices=sorted(ENTITY_KINDS), required=True, help="名词类型。")
-    command.add_argument("--description", required=True, help="简短定义。")
-    command.add_argument("--alias", action="append", default=[], help="别名，可重复。")
-    command.add_argument(
-        "--confirmed-at",
-        type=validate_date,
-        help="确认日期（YYYY-MM-DD）；省略时使用本地当前日期。",
-    )
-    add_source_argument(command, required=True)
-    add_idempotency_argument(command)
-    command.set_defaults(handler=command_term_add)
-
-    command = commands.add_parser("term-update", help="更新实体名词")
-    command.add_argument("id", help="实体名词 ID（ENT-*）。")
-    command.add_argument("--name", help="新名称；会同步负责人写着旧名字的待办。")
-    command.add_argument("--kind", choices=sorted(ENTITY_KINDS), help="名词类型。")
-    command.add_argument("--description", help="简短定义。")
-    command.add_argument("--alias", action="append", default=[], help="追加别名，可重复。")
-    command.add_argument(
-        "--confirmed-at",
-        type=validate_date,
-        help="更新确认日期（YYYY-MM-DD）；省略时保持当前值不变。",
-    )
-    add_source_argument(command)
-    add_idempotency_argument(command)
-    command.set_defaults(handler=command_term_update)
-
     command = commands.add_parser("show", help="显示一条记录与它的历史")
-    command.add_argument("id", help="某一笔或名词的 ID，或项目的 project_key。")
+    command.add_argument("id", help="某一笔的 ID，或项目的 project_key。")
     command.add_argument("--no-history", action="store_true", help="只输出记录本身，不列审计历史。")
     command.set_defaults(handler=command_show)
 
@@ -527,15 +470,12 @@ def register_work_parser(domains):
     command.add_argument("--json", action="store_true", help="以 JSON 输出。")
     command.set_defaults(handler=command_changes)
 
-    command = commands.add_parser("refresh", help="重建当前派生视图")
-    command.set_defaults(handler=command_refresh)
-
     command = commands.add_parser("migrate-task-status", help="迁移旧待办状态（写入）")
     add_source_argument(command, required=True)
     add_idempotency_argument(command)
     command.set_defaults(handler=command_migrate_task_status)
 
-    command = commands.add_parser("validate", help="验证当前事实源、内部审计与派生视图")
+    command = commands.add_parser("validate", help="验证当前事实源与内部审计")
     command.set_defaults(handler=command_validate)
 
     _annotate_work_parsers(commands)

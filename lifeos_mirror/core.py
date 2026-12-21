@@ -1,12 +1,12 @@
 """Push necessary local records and a published read-only site to a mirror target.
 
 Under the Work and Reports locks the push stages two trees: ``data/`` holds the
-Work facts, audit events, company time and reports needed to rebuild LifeOS, ``site/`` holds
-the static workspace rendered on this machine. Derived views, Sessions, Git
-and DChat evidence, backups and private configuration are never staged, so the
-whitelist below is the whole outbound boundary. rsync then replaces exactly
-``<target>/data`` and ``<target>/site``; other entries under the target stay
-untouched.
+Work facts (``work/``), company time and reports needed to rebuild LifeOS,
+``site/`` holds the static workspace rendered on this machine. Local evidence
+(``evidence.sqlite``), ``.state/`` (locks and backups) and private configuration
+are never staged, so the whitelist below is the whole outbound boundary. rsync
+then replaces exactly ``<target>/data`` and ``<target>/site``; other entries
+under the target stay untouched.
 """
 
 from __future__ import annotations
@@ -25,7 +25,6 @@ from lifeos_web.publish import write_site
 from lifeos_work.config import (
     ENTRIES_PATH,
     EVENTS_PATH,
-    GLOSSARY_PATH,
     PROJECTS_PATH,
 )
 from lifeos_work.runtime import atomic_write_json, exclusive_lock
@@ -34,7 +33,6 @@ MIRROR_WORK_PATHS = (
     PROJECTS_PATH,
     ENTRIES_PATH,
     EVENTS_PATH,
-    GLOSSARY_PATH,
 )
 SSH_COMMAND = "ssh -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR"
 
@@ -46,10 +44,13 @@ class MirrorError(RuntimeError):
 def _stage_data(destination: Path, reports_root: Path, company_time: Records) -> list[str]:
     destination.mkdir()
     staged = []
-    for path in MIRROR_WORK_PATHS:
-        if path.is_file():
-            shutil.copy2(path, destination / path.name)
-            staged.append(path.name)
+    work_files = [path for path in MIRROR_WORK_PATHS if path.is_file()]
+    if work_files:
+        work_dest = destination / "work"
+        work_dest.mkdir()
+        for path in work_files:
+            shutil.copy2(path, work_dest / path.name)
+            staged.append(f"work/{path.name}")
     if reports_root.is_dir():
         shutil.copytree(
             reports_root,

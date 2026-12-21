@@ -44,14 +44,14 @@ LifeOS 把三样东西分开，并且不让它们互相推导。**工作记录**
 
 ```bash
 lab lifeos config init
-lab lifeos work init --self-name "你的名字" --source "本人确认"
+lab lifeos work init --source "本人确认"
 ```
 
 然后就可以记待办、写日报、看当前进展。日常操作大多通过 Agent 完成：把 [skills/lifeos/](skills/lifeos/) 装进你的 Agent 后，直接说「写今天的日报」或「把这条记成待办」即可。完整命令与参数以 `lab lifeos --help` 和各子命令 `--help` 为准。
 
 ## 命令地图
 
-- `lab lifeos work`：个人工作记录，待办、随记、疑问、洞见以及项目引用和术语的查询与写入
+- `lab lifeos work`：个人工作记录，待办、随记、疑问、洞见以及项目引用的查询与写入
 - `lab lifeos company-time set`：新增、补记或修改当天的上下班时间
 - `lab lifeos reports`：日报与周期报的落点、权限、frontmatter、写入与状态
 - `lab lifeos project`：校验项目工作区的 `lifeos-project.json`，从配置的发现根动态发现项目
@@ -87,13 +87,13 @@ lab lifeos company-time set 2026-11-20 --end "2026-11-21 00:40"
 
 ## 工作模型
 
-Work 的当前事实只有三类：按天记下的每一笔（`entries.json`）、按 `project_key` 保存的项目跟踪状态，以及实体名词。每一笔都是扁平的一行：
+Work 的当前事实保存在 `$LIFEOS_HOME/work/` 下，只有两类：按天记下的每一笔（`work/entries.json`）和按 `project_key` 保存的项目跟踪状态（`work/projects.json`）。每一笔都是扁平的一行：
 
 - 四种都有：`id`、`kind`、`text`、`project`（挂在哪个项目，可空）、`status`、`note`（进展：这一笔现在怎样，只留最新一句；了结时写结果、原因或答案）、`ref`（当前状态指向的另一笔）、`context`（背景；洞见必填，就是来由）、`created_at`、`updated_at`。
 - 待办另有 `starred`、`owner`（空表示本人）和 `due`（结果的硬截止）。疑问另有 `starred`。
 - 待办状态为未开始、进行中、完成、划掉。随记状态为记着、转成别的、划掉。疑问状态为没想通、想通了、转成别的、划掉。洞见状态为有效、退役。完成、划掉、想通和退役都要写一句进展。
 
-`events.jsonl` 是追加式审计历史：每次写入记下时间、操作者、动作、涉及的一笔、来源（`--source`）、状态的前后值和当时的进展，正文、背景、进展、项目、负责人与星标改动的前后值（`field_changes`），以及截止时间改动的前后日期与原因码。记录只保留当前那一句进展，之前怎么变过来的都在历史里，`lab lifeos work show ID` 按时间列出，Web 工作台的详情里也能看到每一版进展。
+`work/events.jsonl` 是追加式审计历史：每次写入记下时间、动作、涉及的一笔、来源（`--source`）、状态的前后值和当时的进展，正文、背景、进展、项目、负责人与星标改动的前后值（`field_changes`），以及截止时间改动的前后日期与原因码。记录只保留当前那一句进展，之前怎么变过来的都在历史里，`lab lifeos work show ID` 按时间列出，Web 工作台的详情里也能看到每一版进展。
 
 精确字段、状态和写入参数以相应命令的 `--help`、代码及测试为准，写入安全机制见 [ARCHITECTURE.md](ARCHITECTURE.md#安全属性)。
 
@@ -119,9 +119,9 @@ Sessions、Git、DChat 和 Calendar 四类证据全部只读来源，统一写�
 
 ## 架构与技术栈
 
-纯 Python（3.9+），不依赖任何第三方包。命令层是唯一写入口，Work 事实、审计事件与派生视图共用一条链路：互斥锁、校验、临时文件、原子替换、幂等检查、审计追加和视图刷新属于同一次写入，不允许只完成一半。
+纯 Python（3.9+），不依赖任何第三方包。命令层是唯一写入口，Work 事实与审计事件共用一条链路：互斥锁、校验、临时文件、原子替换、幂等检查和审计追加属于同一次写入，不允许只完成一半。
 
-数据分三处且方向单向：项目静态身份在各项目根的 `lifeos-project.json`，个人 Work 事实与报告在 `~/.local/share/amon-lab/data/lifeos/`，本机开关与来源路径在 `~/.local/share/amon-lab/config/lifeos/`。Sessions、Git、DChat 和 Calendar 四类证据只读来源、只写私有快照，不回写 Work。模块划分与安全属性见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+数据分三处且方向单向：项目静态身份在各项目根的 `lifeos-project.json`，本机开关与来源路径在 `~/.local/share/amon-lab/config/lifeos/`，个人运行数据在 `~/.local/share/amon-lab/data/lifeos/`（分为 `work/`、`company-time.json`、`reports/`、`evidence.sqlite` 和隐藏运行态 `.state/`）。Sessions、Git、DChat 和 Calendar 四类证据只读来源、只写私有快照，不回写 Work。模块划分与安全属性见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## 配置与数据边界
 

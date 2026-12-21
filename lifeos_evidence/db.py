@@ -243,14 +243,16 @@ class EvidenceDB:
     def __init__(self, data_dir_or_db: os.PathLike[str] | str):
         self.path = resolve_evidence_db_path(data_dir_or_db)
         self.data_dir = self.path.parent
-        self.lock_path = self.data_dir / ".lifeos-evidence.lock"
+        self.lock_path = self.data_dir / ".state" / "locks" / "evidence.lock"
 
     def exists(self) -> bool:
         return self.path.is_file()
 
     @contextlib.contextmanager
     def locked(self) -> Iterator[None]:
-        self.data_dir.mkdir(parents=True, exist_ok=True)
+        for directory in (self.data_dir, self.lock_path.parent.parent, self.lock_path.parent):
+            directory.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
+            os.chmod(directory, DIR_MODE)
         self.lock_path.touch(exist_ok=True, mode=FILE_MODE)
         os.chmod(self.lock_path, FILE_MODE)
         with self.lock_path.open("a+b") as handle:

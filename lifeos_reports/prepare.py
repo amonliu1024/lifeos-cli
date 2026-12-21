@@ -185,8 +185,8 @@ def _calendar_readiness(
 
 
 def _work_summary(data_dir: Path, window_from: Any, window_to: Any) -> Dict[str, Any]:
-    entries_path = data_dir / "entries.json"
-    events_path = data_dir / "events.jsonl"
+    entries_path = data_dir / "work" / "entries.json"
+    events_path = data_dir / "work" / "events.jsonl"
     if not entries_path.is_file():
         return {
             "initialized": False,

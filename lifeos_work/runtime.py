@@ -13,22 +13,19 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .config import (
+    BACKUPS_DIR,
     DATA_DIR,
     ENTRIES_PATH,
     EVENTS_PATH,
-    GLOSSARY_PATH,
-    GLOSSARY_VIEW_PATH,
-    INSIGHTS_VIEW_PATH,
     LOCK_PATH,
-    NOW_PATH,
+    LOCKS_DIR,
     PROJECTS_PATH,
-    PROJECTS_VIEW_PATH,
-    SELF_ENTITY_ID,
+    STATE_DIR,
+    WORK_DIR,
 )
 from .errors import fail
-from .model import idempotent_event, iso_now, make_event, now, request_fingerprint, source_objects
+from .model import idempotent_event, iso_now, make_event, now, request_fingerprint
 from .validation import current_data_errors
-from .views import current_view_contents
 from lifeos_projects import (
     compact_projects_data,
     hydrate_projects_data,
@@ -48,12 +45,7 @@ def managed_runtime_paths():
     return (
         PROJECTS_PATH,
         ENTRIES_PATH,
-        GLOSSARY_PATH,
         EVENTS_PATH,
-        NOW_PATH,
-        PROJECTS_VIEW_PATH,
-        INSIGHTS_VIEW_PATH,
-        GLOSSARY_VIEW_PATH,
     )
 
 
@@ -64,6 +56,8 @@ def _ensure_private_directory(path):
 
 def _secure_existing_runtime_permissions():
     _ensure_private_directory(DATA_DIR)
+    if WORK_DIR.exists():
+        WORK_DIR.chmod(DIR_MODE)
     for path in managed_runtime_paths():
         if path.exists():
             path.chmod(FILE_MODE)
@@ -74,12 +68,12 @@ def _mode(path):
 
 
 def _pending_transaction_directories():
-    if not DATA_DIR.exists():
+    if not STATE_DIR.exists():
         return []
     return sorted(
         (
             path
-            for path in DATA_DIR.iterdir()
+            for path in STATE_DIR.iterdir()
             if path.is_dir() and path.name.startswith(TRANSACTION_RECOVERY_PREFIX)
         ),
         key=lambda path: path.name,
@@ -176,6 +170,8 @@ def append_event(event):
 @contextmanager
 def exclusive_lock():
     _ensure_private_directory(DATA_DIR)
+    _ensure_private_directory(STATE_DIR)
+    _ensure_private_directory(LOCKS_DIR)
     descriptor = os.open(LOCK_PATH, os.O_RDWR | os.O_CREAT, FILE_MODE)
     os.fchmod(descriptor, FILE_MODE)
     with os.fdopen(descriptor, "a+", encoding="utf-8") as handle:
@@ -204,19 +200,17 @@ def ensure_not_duplicate(events, args):
 def current_runtime_active():
     return all(
         path.exists()
-        for path in [PROJECTS_PATH, ENTRIES_PATH, GLOSSARY_PATH, EVENTS_PATH]
+        for path in [PROJECTS_PATH, ENTRIES_PATH, EVENTS_PATH]
     )
 
 
 def read_current_data_unvalidated():
     if not current_runtime_active():
         fail("当前 Runtime 尚未初始化；请先运行 lab lifeos work init")
-    data = (
+    return (
         read_json(PROJECTS_PATH),
         read_json(ENTRIES_PATH),
-        read_json(GLOSSARY_PATH),
     )
-    return data
 
 
 def read_current_data():
@@ -227,7 +221,7 @@ def read_current_data():
     if errors:
         fail("当前 Runtime 不符合当前 Schema：\n- " + "\n- ".join(errors))
     projects = hydrate_projects_data(data[0])
-    return (projects, *data[1:])
+    return (projects, data[1])
 
 
 def require_current_runtime():
@@ -238,22 +232,9 @@ def command_init(args):
     """Create a new current Work runtime without importing existing data."""
 
     moment = iso_now()
-    sources = source_objects(args.source)
     current = [
         {"updated_at": moment, "projects": []},
         {"updated_at": moment, "entries": []},
-        {
-            "updated_at": moment,
-            "terms": [{
-                "id": SELF_ENTITY_ID,
-                "name": args.self_name,
-                "kind": "self",
-                "aliases": args.self_alias,
-                "description": "LifeOS Work Runtime 初始化时确认的本人实体。",
-                "sources": sources,
-                "confirmed_at": now().date().isoformat(),
-            }],
-        },
     ]
     event = make_event(
         [],
@@ -267,13 +248,7 @@ def command_init(args):
     if errors:
         fail("初始化数据不符合当前 Schema：" + "；".join(errors))
 
-    managed_paths = {
-        PROJECTS_PATH,
-        ENTRIES_PATH,
-        GLOSSARY_PATH,
-        EVENTS_PATH,
-        *current_view_contents(*current).keys(),
-    }
+    managed_paths = (PROJECTS_PATH, ENTRIES_PATH, EVENTS_PATH)
     created_paths = []
     with exclusive_lock():
         existing = sorted(path.name for path in managed_paths if path.exists())
@@ -283,12 +258,12 @@ def command_init(args):
                 + "、".join(existing)
             )
         try:
+            _ensure_private_directory(WORK_DIR)
             stored = list(current)
             stored[0] = compact_projects_data(stored[0])
             for path, payload in (
                 (PROJECTS_PATH, stored[0]),
                 (ENTRIES_PATH, stored[1]),
-                (GLOSSARY_PATH, stored[2]),
             ):
                 atomic_write_json(path, payload)
                 created_paths.append(path)
@@ -297,9 +272,6 @@ def command_init(args):
                 json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n",
             )
             created_paths.append(EVENTS_PATH)
-            for path, content in current_view_contents(*current).items():
-                atomic_write_text(path, content)
-                created_paths.append(path)
             validation_errors = current_validation_errors()
             if validation_errors:
                 raise RuntimeError("；".join(validation_errors))
@@ -310,33 +282,21 @@ def command_init(args):
                 except FileNotFoundError:
                     pass
             fail(f"Work Runtime 初始化失败，已清理本次写入：{exc}")
-    print(f"已初始化 LifeOS Work Runtime：{DATA_DIR}")
-
-
-def write_current_views(projects_data=None, entries_data=None, glossary_data=None):
-    current = read_current_data()
-    values = [projects_data, entries_data, glossary_data]
-    resolved = [
-        value if value is not None else current[index]
-        for index, value in enumerate(values)
-    ]
-    for path, content in current_view_contents(*resolved).items():
-        atomic_write_text(path, content)
+    print(f"已初始化 LifeOS Work Runtime：{WORK_DIR}")
 
 
 CURRENT_TARGETS = {
     "projects": (PROJECTS_PATH, 0),
     "entries": (ENTRIES_PATH, 1),
-    "glossary": (GLOSSARY_PATH, 2),
 }
 
 
 def _create_transaction_recovery(paths, targets, event):
     """Persist a pre-write snapshot so failed or interrupted writes are visible."""
 
-    _ensure_private_directory(DATA_DIR)
+    _ensure_private_directory(STATE_DIR)
     recovery_dir = Path(
-        tempfile.mkdtemp(prefix=TRANSACTION_RECOVERY_PREFIX, dir=str(DATA_DIR))
+        tempfile.mkdtemp(prefix=TRANSACTION_RECOVERY_PREFIX, dir=str(STATE_DIR))
     )
     recovery_dir.chmod(DIR_MODE)
     snapshots = []
@@ -431,12 +391,13 @@ class WorkTransaction:
         backup_dir = None
         if backup or len(expected_targets) > 1:
             backup_name = "transaction-" + now().strftime("%Y%m%dT%H%M%S%f")
-            backup_dir = DATA_DIR / "backups" / backup_name
+            backup_dir = BACKUPS_DIR / backup_name
+            _ensure_private_directory(STATE_DIR)
             _ensure_private_directory(backup_dir.parent)
             backup_dir.mkdir(mode=DIR_MODE, exist_ok=False)
             copied = {}
-            for candidate in sorted(DATA_DIR.iterdir(), key=lambda value: value.name):
-                if not candidate.is_file() or candidate == LOCK_PATH:
+            for candidate in sorted(managed_runtime_paths(), key=lambda value: value.name):
+                if not candidate.is_file():
                     continue
                 shutil.copy2(candidate, backup_dir / candidate.name)
                 (backup_dir / candidate.name).chmod(FILE_MODE)
@@ -447,15 +408,13 @@ class WorkTransaction:
                     "schema_version": 1,
                     "operation": event["kind"] if backup else "lifeos-multi-target-transaction",
                     "created_at": iso_now(),
-                    "source_runtime": str(DATA_DIR),
+                    "source_runtime": str(WORK_DIR),
                     "targets": expected_targets,
                     "files": copied,
                 },
             )
-        view_contents = current_view_contents(*self.current)
         affected_paths = [
             *(CURRENT_TARGETS[name][0] for name in expected_targets),
-            *view_contents.keys(),
             EVENTS_PATH,
         ]
         try:
@@ -468,8 +427,6 @@ class WorkTransaction:
             for name in expected_targets:
                 path, index = CURRENT_TARGETS[name]
                 atomic_write_json(path, stored_current[index])
-            for view_path, content in view_contents.items():
-                atomic_write_text(view_path, content)
             append_event(event)
         except Exception as exc:
             try:
@@ -541,7 +498,7 @@ def command_migrate_task_status(args):
         tx.commit("entries", event, backup=True)
 
 
-def current_validation_errors(check_views=True):
+def current_validation_errors():
     errors = []
     pending = _pending_transaction_directories()
     if pending:
@@ -549,12 +506,16 @@ def current_validation_errors(check_views=True):
             "发现未完成的 Work 事务："
             + "、".join(path.name for path in pending)
         )
-    projects, entries, glossary = read_current_data_unvalidated()
-    errors.extend(current_data_errors(projects, entries, glossary, read_events()))
+    projects, entries = read_current_data_unvalidated()
+    errors.extend(current_data_errors(projects, entries, read_events()))
     errors.extend(project_registry_errors(projects))
     if DATA_DIR.exists() and _mode(DATA_DIR) != DIR_MODE:
         errors.append(
             f"Runtime 目录权限必须为 0700，当前为 {_mode(DATA_DIR):04o}：{DATA_DIR}"
+        )
+    if WORK_DIR.exists() and _mode(WORK_DIR) != DIR_MODE:
+        errors.append(
+            f"Work 目录权限必须为 0700，当前为 {_mode(WORK_DIR):04o}：{WORK_DIR}"
         )
     if LOCK_PATH.exists() and _mode(LOCK_PATH) != FILE_MODE:
         errors.append(
@@ -565,21 +526,6 @@ def current_validation_errors(check_views=True):
             errors.append(
                 f"Work 文件权限必须为 0600，当前为 {_mode(path):04o}：{path}"
             )
-    hydrated_projects = hydrate_projects_data(projects)
-    linkage_findings = project_linkage_findings(projects)
-    check_views = check_views and not errors and not linkage_findings
-    if check_views:
-        for path, expected in current_view_contents(
-            hydrated_projects, entries, glossary
-        ).items():
-            # projects.md includes dynamic Catalog fields and can legitimately
-            # change after a workspace move without any Work mutation.
-            if path == PROJECTS_VIEW_PATH:
-                continue
-            if not path.exists() or path.read_text(encoding="utf-8") != expected:
-                errors.append(
-                    f"{path.name} 与事实源不一致，请运行 lab lifeos work refresh"
-                )
     return errors
 
 
@@ -592,36 +538,27 @@ def command_validate(_args):
     projects = read_current_data_unvalidated()[0]
     for finding in project_linkage_findings(projects):
         print(f"警告：{finding}")
-    print("OK: 项目引用、记下的每一笔、名词、内部审计与派生视图一致")
-
-
-def command_refresh(_args):
-    with exclusive_lock():
-        write_current_views()
-    print("已重建 now.md、projects.md、insights.md 和 glossary.md")
+    print("OK: 项目引用、记下的每一笔与内部审计一致")
 
 
 __all__ = [
+    "BACKUPS_DIR",
     "DATA_DIR",
     "ENTRIES_PATH",
     "EVENTS_PATH",
-    "GLOSSARY_PATH",
-    "GLOSSARY_VIEW_PATH",
-    "INSIGHTS_VIEW_PATH",
     "LOCK_PATH",
-    "NOW_PATH",
+    "LOCKS_DIR",
     "PROJECTS_PATH",
-    "PROJECTS_VIEW_PATH",
+    "STATE_DIR",
+    "WORK_DIR",
     "WorkTransaction",
     "append_event",
     "atomic_write_bytes",
     "atomic_write_json",
     "atomic_write_text",
-    "command_refresh",
     "command_init",
     "command_validate",
     "current_runtime_active",
-    "current_view_contents",
     "current_validation_errors",
     "ensure_not_duplicate",
     "exclusive_lock",
@@ -632,5 +569,4 @@ __all__ = [
     "require_current_runtime",
     "sha256_file",
     "transaction",
-    "write_current_views",
 ]

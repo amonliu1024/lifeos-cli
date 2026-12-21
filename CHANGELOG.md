@@ -6,6 +6,9 @@
 
 ### 不兼容变更
 
+- `$LIFEOS_HOME` 目录按域重整：Work 事实文件（`entries.json`、`events.jsonl`、`projects.json`）收进 `work/` 子目录，各域锁文件与事务备份统一收进隐藏目录 `.state/locks/` 与 `.state/backups/`；同步更新 `lab lifeos push` 镜像路径为 `data/work/`。
+- 移除无消费方的 4 个磁盘派生 Markdown 视图（`now.md`、`projects.md`、`insights.md`、`glossary.md`）及 `lab lifeos work refresh` 命令；终端浏览继续使用 `work brief`、`work now`、`work entries`、`work projects` 与 Web 工作台。
+- 移除 `glossary.json` 实体名词表及 `work glossary`、`work term-add`、`work term-update` 命令，`work init` 同步移除 `--self-name` / `--self-alias` 参数；历史 `events.jsonl` 中的旧事件保持原样可读。
 - 四路本地辅助证据（Sessions、DChat、Git、Calendar）统一收敛到单一私有 SQLite 数据库 `$LIFEOS_HOME/evidence.sqlite`（WAL 模式、`zlib` 压缩正文、属主 `0600` 权限），不再按条写入散落 JSON 文件或独立域数据库；Git 本地仓库清单并入私有配置 `config.json` 的 `modules.git.repositories`，移除孤立的 `dchat/config.json`。
 - 移除 `sessions index`、`sessions pack`、`sessions prune` 及 `sessions show --evidence-ref`（含 Activity 聚合与 `source_meta.evidence_records`）；按天阅读统一使用 `sessions transcript --day`，关键词检索用 `sessions list --query`，单轮深读用 `sessions show <slice-id>`。
 - 待办改用「未开始、进行中、完成、划掉」。进行中始终在办，未开始的事项在截止前 14 天进入在办。用 `entry-update --status` 修改这两个状态，旧的按月排期入口移除。已有账本通过 `work migrate-task-status` 备份并迁移，旧月份留在历史中。

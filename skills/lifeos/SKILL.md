@@ -1,6 +1,6 @@
 ---
 name: lifeos
-description: 读取或更新 LifeOS 私有工作账本，记录、补记或修改上下班时间，数字化项目清单，生成、补写或重做日报，处理日报短清单的回答，生成或确认周期报。用于查询 LifeOS 中还有什么、最近要做什么、提醒、历史变化、成果复盘或实体关系；用于明确记下、修改、完成、排期、划掉、转化或回答 Work 记录；用于创建或维护 lifeos-project.json；也用于回答某日做了什么，或基于日报总结周、月、季度、半年和年度。
+description: 读取或更新 LifeOS 私有工作账本，记录、补记或修改上下班时间，数字化项目清单，生成、补写或重做日报，处理日报短清单的回答，生成或确认周期报。用于查询 LifeOS 中还有什么、最近要做什么、提醒、历史变化或成果复盘；用于明确记下、修改、完成、排期、划掉、转化或回答 Work 记录；用于创建或维护 lifeos-project.json；也用于回答某日做了什么，或基于日报总结周、月、季度、半年和年度。
 ---
 
 # LifeOS
@@ -22,7 +22,7 @@ Runtime authority 默认位于 `~/.local/share/amon-lab/data/lifeos/`，私人�
 | 请求 | 加载与执行 |
 | --- | --- |
 | 为一个项目创建、补充或校验 LifeOS 数字化清单 | 读取 [`references/project.md`](references/project.md)，进入 Project 分支 |
-| 查询工作账本、提醒、月初盘点、历史、洞见或实体关系 | 读取 [`references/work.md`](references/work.md)，进入 Work 读取分支 |
+| 查询工作账本、提醒、月初盘点、历史或洞见 | 读取 [`references/work.md`](references/work.md)，进入 Work 读取分支 |
 | 明确记下或变更待办、随记、疑问、洞见及其他 Work 记录 | 读取 [`references/work.md`](references/work.md) 和 [`references/work-model.md`](references/work-model.md)，进入 Work 写入分支 |
 | 查询、补记或修改上下班时间和请假 | 用 `lab lifeos company-time show YYYY-MM-DD` 核对原记录和回读结果。写入用 `lab lifeos company-time set YYYY-MM-DD`，按需加 `--start`、`--end`，跨天下班填实际日期和时间。明确请假用 `--leave full`（全天）、`am`（上午）、`pm`（下午），撤销用 `--leave none`。不记原因，不从空白推断请假。经授权同步网页用 `lab lifeos push`。 |
 | 盘点工作区关注标记或处理 CURRENT 联动候选 | 读取 [`references/work.md`](references/work.md) 的「项目关注联动候选」一节，候选经本人确认后按 Work 写入分支执行 |

@@ -21,23 +21,23 @@ from ..views import append_horizontal_rule, render_brief, render_now
 
 
 def command_now(_args):
-    projects, entries, _glossary = read_current_data()
+    projects, entries = read_current_data()
     print(render_now(projects, entries), end="")
 
 
 def command_brief(args):
-    projects, entries, _glossary = read_current_data()
+    projects, entries = read_current_data()
     print(render_brief(projects, entries, args.mode), end="")
 
 
 def command_show(args):
     """One record plus, for an entry, the audit events that shaped it."""
-    projects, entries, glossary = read_current_data()
+    projects, entries = read_current_data()
     project = next(
         (item for item in projects["projects"] if item.get("project_key") == args.id),
         None,
     )
-    record = project or find_item([*entries["entries"], *glossary["terms"]], args.id, "记录")
+    record = project or find_item(entries["entries"], args.id, "记录")
     print(json.dumps(record, ensure_ascii=False, indent=2))
     if project or args.no_history:
         return
@@ -92,7 +92,7 @@ def _project_filter(args, projects_by_key):
 
 
 def period_records(args):
-    projects, entries_data, _glossary = read_current_data()
+    projects, entries_data = read_current_data()
     projects_by_key = {item.get("project_key"): item for item in projects["projects"]}
     in_project = _project_filter(args, projects_by_key)
     done = []

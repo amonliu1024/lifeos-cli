@@ -202,7 +202,7 @@ class WriteTest(ReportsCLITestCase):
         self.assertEqual("draft", meta["status"])
         self.assertIn("今天推进了两个项目", body)
         self.assertEqual(0o600, self.mode(self.report()))
-        self.assertEqual(0o600, self.mode(self.data_dir / ".lifeos-reports.lock"))
+        self.assertEqual(0o600, self.mode(self.data_dir / ".state" / "locks" / "reports.lock"))
         self.assertEqual([], store.check_report(self.report()))
 
     def test_write_rejects_retired_evidence_flags_without_changing_report(self):
@@ -791,7 +791,9 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
         cfg["modules"]["calendar"] = {"enabled": True}
         self.config_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
 
-        (self.data_dir / "entries.json").write_text(
+        work_dir = self.data_dir / "work"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        (work_dir / "entries.json").write_text(
             json.dumps({
                 "updated_at": "2026-08-09T18:00:00+08:00",
                 "entries": [
@@ -811,7 +813,7 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
             }, ensure_ascii=False),
             encoding="utf-8",
         )
-        (self.data_dir / "events.jsonl").write_text(
+        (work_dir / "events.jsonl").write_text(
             json.dumps({
                 "event_id": "EVT-20260809-001",
                 "kind": "note_added",

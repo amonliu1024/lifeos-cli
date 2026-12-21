@@ -9,9 +9,7 @@ import re
 from datetime import date
 
 from .config import (
-    CURRENT_SOURCE_FIELDS,
     CURRENT_TOP_LEVEL_FIELDS,
-    ENTITY_KINDS,
     ENTRY_ID_PREFIXES,
     ENTRY_KINDS,
     ENTRY_STATUSES,
@@ -21,8 +19,6 @@ from .config import (
     REF_ALLOWED,
     REF_REQUIRED,
     SCHEDULE_REASON_CODES,
-    SELF_ENTITY_ID,
-    TERM_FIELDS,
     entry_field_order,
 )
 from .model import schedule_change
@@ -41,12 +37,11 @@ def _text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def current_data_errors(projects_data, entries_data, glossary_data, events, *, legacy_task_status=False):
+def current_data_errors(projects_data, entries_data, events, *, legacy_task_status=False):
     errors = []
     collections = [
         ("projects.json", projects_data, "projects"),
         ("entries.json", entries_data, "entries"),
-        ("glossary.json", glossary_data, "terms"),
     ]
     for filename, data, array_name in collections:
         if not isinstance(data, dict):
@@ -62,35 +57,6 @@ def current_data_errors(projects_data, entries_data, glossary_data, events, *, l
 
     projects = projects_data["projects"]
     entries = entries_data["entries"]
-    terms = glossary_data["terms"]
-
-    def validate_sources(item_id, values, required=True):
-        if not isinstance(values, list) or (required and not values):
-            errors.append(f"{item_id} sources 必须为来源对象数组")
-            return
-        for value in values:
-            if (
-                not isinstance(value, dict)
-                or set(value) - CURRENT_SOURCE_FIELDS
-                or not isinstance(value.get("kind"), str)
-                or not value.get("kind")
-                or not isinstance(value.get("location"), str)
-                or not value.get("location")
-            ):
-                errors.append(f"{item_id} sources 存在非法来源对象")
-                return
-
-    term_ids = []
-    for term in terms:
-        if not isinstance(term, dict):
-            errors.append("实体名词必须为对象数组")
-            continue
-        term_ids.append(term.get("id"))
-        unknown = sorted(set(term) - TERM_FIELDS)
-        if unknown:
-            errors.append(f"{term.get('id')} 实体名词包含非当前字段：{', '.join(unknown)}")
-    if any(value is None for value in term_ids) or len(term_ids) != len(set(term_ids)):
-        errors.append("实体名词 ID 为空或重复")
 
     project_keys = []
     for project in projects:
@@ -120,8 +86,6 @@ def current_data_errors(projects_data, entries_data, glossary_data, events, *, l
         errors.append("entries 存在空 ID")
     if len(entry_ids) != len(set(entry_ids)):
         errors.append("entries ID 重复")
-    if set(entry_ids) & set(term_ids):
-        errors.append("记录 ID 跨类型重复")
     if errors:
         return errors
 
@@ -132,16 +96,6 @@ def current_data_errors(projects_data, entries_data, glossary_data, events, *, l
     ):
         errors.append("待办还有旧的月份字段，请先运行 lab lifeos work migrate-task-status --source <来源>")
         return errors
-    self_term = next(
-        (item for item in terms if item.get("id") == SELF_ENTITY_ID), None
-    )
-    if (
-        not self_term
-        or self_term.get("kind") != "self"
-        or not isinstance(self_term.get("name"), str)
-        or not self_term["name"].strip()
-    ):
-        errors.append(f"{SELF_ENTITY_ID} 必须是具备规范名称的本人实体")
 
     for entry in entries:
         item_id = entry.get("id")
@@ -216,30 +170,6 @@ def current_data_errors(projects_data, entries_data, glossary_data, events, *, l
                     errors.append(f"{item_id} 排到以后必须写 month（YYYY-MM）")
             elif legacy_task and entry["month"] is not None:
                 errors.append(f"{item_id} 非 scheduled 状态不得保存 month")
-
-    for term in terms:
-        item_id = term.get("id")
-        if item_id != SELF_ENTITY_ID and (not item_id or not re.fullmatch(r"ENT-\d{8}-\d{3}", item_id)):
-            errors.append(f"实体名词 ID 格式非法：{item_id}")
-        name = term.get("name")
-        description = term.get("description")
-        aliases = term.get("aliases")
-        if (
-            term.get("kind") not in ENTITY_KINDS
-            or not isinstance(name, str)
-            or not name.strip()
-            or not isinstance(description, str)
-            or not description.strip()
-        ):
-            errors.append(f"{item_id} 名词字段非法")
-        if (
-            not isinstance(aliases, list)
-            or any(not isinstance(alias, str) or not alias.strip() for alias in aliases)
-            or len(aliases) != len(set(aliases))
-            or name in aliases
-        ):
-            errors.append(f"{item_id} aliases 结构非法")
-        validate_sources(item_id, term.get("sources"))
 
     event_ids = [event.get("event_id") for event in events]
     if len(event_ids) != len(set(event_ids)):

@@ -15,7 +15,7 @@ from ..views import render_projects
 
 
 def command_projects(args):
-    projects_data, _entries, _glossary = read_current_data()
+    projects_data, _entries = read_current_data()
     projects = projects_data["projects"]
     if args.tracking_state:
         projects = [

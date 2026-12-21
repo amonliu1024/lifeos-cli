@@ -14,15 +14,14 @@ TIMEZONE = ZoneInfo("Asia/Shanghai")
 DATA_DIR = Path(
     os.environ.get("LIFEOS_HOME", Path.home() / ".local/share/amon-lab/data/lifeos")
 ).expanduser()
-PROJECTS_PATH = DATA_DIR / "projects.json"
-ENTRIES_PATH = DATA_DIR / "entries.json"
-GLOSSARY_PATH = DATA_DIR / "glossary.json"
-EVENTS_PATH = DATA_DIR / "events.jsonl"
-NOW_PATH = DATA_DIR / "now.md"
-PROJECTS_VIEW_PATH = DATA_DIR / "projects.md"
-GLOSSARY_VIEW_PATH = DATA_DIR / "glossary.md"
-INSIGHTS_VIEW_PATH = DATA_DIR / "insights.md"
-LOCK_PATH = DATA_DIR / ".lifeos.lock"
+WORK_DIR = DATA_DIR / "work"
+STATE_DIR = DATA_DIR / ".state"
+LOCKS_DIR = STATE_DIR / "locks"
+BACKUPS_DIR = STATE_DIR / "backups"
+PROJECTS_PATH = WORK_DIR / "projects.json"
+ENTRIES_PATH = WORK_DIR / "entries.json"
+EVENTS_PATH = WORK_DIR / "events.jsonl"
+LOCK_PATH = LOCKS_DIR / "work.lock"
 
 # 子弹笔记的四种记法，每记一条算「一笔」：• 待办、– 随记、? 疑问、! 洞见。
 ENTRY_KINDS = ("task", "note", "question", "insight")
@@ -119,28 +118,13 @@ SCHEDULE_REASON_CODES = {
     "date_correction",
 }
 PROJECT_TRACKING_STATES = {"active", "paused", "archived"}
-ENTITY_KINDS = {"self", "person", "organization", "project", "system", "concept"}
-ENTITY_KIND_LABELS = {
-    "self": "本人",
-    "person": "人员",
-    "organization": "组织",
-    "project": "项目",
-    "system": "系统",
-    "concept": "概念",
-}
 
-# Work 事实文件不带 schema 版本：是否需要迁移看 v1 文件在不在，结构对不对靠逐字段校验。
+# Work 事实文件不带 schema 版本：结构对不对靠逐字段校验。
 CURRENT_TOP_LEVEL_FIELDS = {
     "projects.json": {"updated_at", "projects"},
     "entries.json": {"updated_at", "entries"},
-    "glossary.json": {"updated_at", "terms"},
 }
 PROJECT_FIELDS = {"project_key", "tracking_state", "status_reason", "updated_at"}
-TERM_FIELDS = {
-    "id", "name", "kind", "aliases", "description", "sources", "confirmed_at",
-}
-CURRENT_SOURCE_FIELDS = {"kind", "location", "label", "section", "observed_at"}
-SELF_ENTITY_ID = "ENT-SELF"
 
 # 紧急：已过截止或 7 天内到期；这个窗口同时决定简报里相对日期的写法。
 URGENT_WINDOW_DAYS = 7

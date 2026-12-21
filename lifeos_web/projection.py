@@ -142,7 +142,7 @@ def build_snapshot(
     ``events`` is the audit log; only each entry's own 进展 versions leave it.
     """
 
-    projects_data, entries_data, _glossary_data = current_data
+    projects_data, entries_data = current_data
     reference_date = reference_date or now().date()
     events_by_entry: dict[str, list[dict[str, Any]]] = {}
     for event in events or []:

@@ -27,8 +27,8 @@ SCRIPT = REPO_DIR / "lifeos.py"
 
 def fixture_current_data():
     return tuple(
-        json.loads((FIXTURE_DIR / name).read_text(encoding="utf-8"))
-        for name in ("projects.json", "entries.json", "glossary.json")
+        json.loads((FIXTURE_DIR / "work" / name).read_text(encoding="utf-8"))
+        for name in ("projects.json", "entries.json")
     )
 
 
