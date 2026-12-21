@@ -14,15 +14,9 @@ import json
 import sys
 from datetime import date
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
-from lifeos_calendar.store import CalendarStore, CalendarStoreError
-from lifeos_config.core import ConfigError
-from lifeos_projects.manifest import ProjectManifestError
-from lifeos_projects.registry import project_map_payload
 from lifeos_sessions.core import TimeWindow
-from lifeos_sessions.pack import build_activity_index
-from lifeos_sessions.projects import ProjectMap
 from lifeos_sessions.store import SessionsStore, StoreError as SessionsStoreError
 
 from . import prepare as prepare_module
@@ -130,11 +124,11 @@ def command_begin(args: Any) -> None:
     )
 
 
-def _resolve_sessions_from_scan(
+def _verify_sessions_scan(
     data_dir: Path,
     day: date,
     scan_id: str,
-) -> Tuple[List[str], int, int, int]:
+) -> None:
     sessions_root = data_dir / "sessions"
     sessions_store = SessionsStore(sessions_root)
     try:
@@ -158,58 +152,6 @@ def _resolve_sessions_from_scan(
     ):
         _fail(f"Sessions scan {scan_id} 状态不可用于生成日报（{scan.get('status')}）")
 
-    try:
-        project_map = ProjectMap.from_dict(project_map_payload(data_dir))
-    except (ConfigError, ProjectManifestError, ValueError) as exc:
-        _fail(f"读取项目映射失败：{exc}")
-
-    try:
-        index_payload = build_activity_index(
-            sessions_store,
-            tw,
-            max_bytes=2_000_000,
-            project_map=project_map,
-        )
-    except (FileNotFoundError, SessionsStoreError, ValueError) as exc:
-        _fail(f"生成 Sessions index 失败：{exc}")
-
-    if index_payload.get("budget_exceeded") or index_payload.get("dropped_by_project"):
-        _fail("Sessions index 超出预算，无法完整吸纳全部 Activity ID")
-
-    activity_ids = [item["activity_id"] for item in index_payload.get("activities") or []]
-    coverage = index_payload.get("coverage_summary") or {}
-    cleaning = index_payload.get("cleaning_summary") or {}
-    return (
-        activity_ids,
-        int(coverage.get("partial") or 0),
-        int(cleaning.get("interrupted_with_result") or 0),
-        int(cleaning.get("explicit_abort_without_work") or 0),
-    )
-
-
-def _resolve_calendar_events_from_scan(
-    data_dir: Path,
-    day: date,
-    scan_id: str,
-) -> List[str]:
-    cal_store = CalendarStore(data_dir / "calendar")
-    try:
-        manifest = cal_store.read_scan(scan_id)
-    except CalendarStoreError as exc:
-        _fail(str(exc))
-    window_from, window_to = store.day_window(day)
-    expected_window = {"from": window_from.isoformat(), "to": window_to.isoformat()}
-    if manifest.get("window") != expected_window:
-        _fail(f"日历 scan {scan_id} 窗口与 {day.isoformat()} 不一致")
-    seen: set[str] = set()
-    event_ids: List[str] = []
-    for ref in manifest.get("event_refs") or []:
-        cid = ref.get("instance_id")
-        if cid and cid not in seen:
-            seen.add(cid)
-            event_ids.append(cid)
-    return event_ids
-
 
 def command_write(args: Any) -> None:
     reports_root: Path = args.reports_root
@@ -222,101 +164,8 @@ def command_write(args: Any) -> None:
     if lint_result["errors"]:
         _fail("正文检查未通过：" + "；".join(lint_result["errors"]))
 
-    manual_sessions_count = any(
-        value is not None
-        for value in (args.sessions_partial, args.sessions_interrupted, args.sessions_omitted)
-    )
     if args.sessions_scan_id:
-        if args.activity_ids or manual_sessions_count:
-            _fail("--sessions-scan-id 不能与 --activity-id 或 --sessions-* 计数同时使用")
-        activity_ids, sessions_partial, sessions_interrupted, sessions_omitted = (
-            _resolve_sessions_from_scan(data_dir, day, args.sessions_scan_id)
-        )
-    else:
-        activity_ids = list(args.activity_ids)
-        sessions_partial = 0 if args.sessions_partial is None else args.sessions_partial
-        sessions_interrupted = 0 if args.sessions_interrupted is None else args.sessions_interrupted
-        sessions_omitted = 0 if args.sessions_omitted is None else args.sessions_omitted
-
-    for name, values, prefix in (
-        ("--activity-id", activity_ids, "ACT-"),
-        ("--work-event-id", args.work_event_ids, "EVT-"),
-    ):
-        if len(values) != len(set(values)):
-            _fail(f"{name} 不能重复")
-        invalid = next((value for value in values if not value.startswith(prefix)), None)
-        if invalid:
-            _fail(f"{name} 前缀非法：{invalid}")
-    invalid_activity = next(
-        (value for value in activity_ids if not store.ACTIVITY_ID.fullmatch(value)),
-        None,
-    )
-    if invalid_activity:
-        _fail(f"--activity-id 格式非法：{invalid_activity}")
-    if args.git_commit_ids:
-        if len(args.git_commit_ids) != len(set(args.git_commit_ids)):
-            _fail("--git-commit-id 不能重复")
-        invalid_git_id = next(
-            (value for value in args.git_commit_ids if not store.GIT_COMMIT_ID.fullmatch(value)),
-            None,
-        )
-        if invalid_git_id:
-            _fail(f"--git-commit-id 格式非法：{invalid_git_id}")
-    if args.git_scan_id and not store.GIT_SCAN_ID.fullmatch(args.git_scan_id):
-        _fail(f"--git-scan-id 格式非法：{args.git_scan_id}")
-    if args.calendar_scan_id and not store.CALENDAR_SCAN_ID.fullmatch(args.calendar_scan_id):
-        _fail(f"--calendar-scan-id 格式非法：{args.calendar_scan_id}")
-    if args.calendar_event_ids and not args.calendar_scan_id:
-        _fail("--calendar-event-id 需要同时给出 --calendar-scan-id")
-
-    calendar_event_ids = list(args.calendar_event_ids)
-    if args.calendar_scan_id and not calendar_event_ids:
-        calendar_event_ids = _resolve_calendar_events_from_scan(
-            data_dir, day, args.calendar_scan_id
-        )
-    if calendar_event_ids:
-        if len(calendar_event_ids) != len(set(calendar_event_ids)):
-            _fail("--calendar-event-id 不能重复")
-        invalid_calendar_id = next(
-            (value for value in calendar_event_ids if not store.CALENDAR_EVENT_ID.fullmatch(value)),
-            None,
-        )
-        if invalid_calendar_id:
-            _fail(f"--calendar-event-id 格式非法：{invalid_calendar_id}")
-    calendar_updates: Dict[str, Any] = {}
-    if args.calendar_scan_id:
-        # 日历只在启用并扫描过时进入 frontmatter；没给 scan 时两个字段都不出现。
-        calendar_updates = {
-            "calendar_scan_id": args.calendar_scan_id,
-            "calendar_events": len(calendar_event_ids),
-            "calendar_event_ids": calendar_event_ids,
-        }
-
-    # 一个证据参数都没给，就是只改正文：已记录的日报沿用原来引用的证据。
-    evidence_given = bool(
-        args.sessions_scan_id
-        or activity_ids
-        or manual_sessions_count
-        or args.work_event_ids
-        or args.git_scan_id
-        or args.git_commit_ids
-        or args.calendar_scan_id
-    )
-    evidence: Optional[Dict[str, Any]] = None
-    if evidence_given:
-        evidence = {
-            "sessions_activities": len(activity_ids),
-            "sessions_partial": sessions_partial,
-            "sessions_interrupted": sessions_interrupted,
-            "sessions_omitted": sessions_omitted,
-            "work_events": len(args.work_event_ids),
-            "git_scan_id": args.git_scan_id,
-            "git_commits": len(args.git_commit_ids),
-            "activity_ids": activity_ids,
-            "work_event_ids": args.work_event_ids,
-            "git_commit_ids": args.git_commit_ids,
-            **calendar_updates,
-        }
+        _verify_sessions_scan(data_dir, day, args.sessions_scan_id)
 
     with store.locked(reports_root):
         try:
@@ -324,9 +173,8 @@ def command_write(args: Any) -> None:
                 path,
                 body,
                 day=day,
-                evidence=evidence,
-                notes={"user_notes": args.user_notes, "unresolved": args.unresolved},
                 settle=bool(args.sessions_scan_id) and not args.draft,
+                draft=bool(args.draft),
             )
         except ReportError as exc:
             _fail(str(exc))
@@ -342,20 +190,14 @@ def command_write(args: Any) -> None:
             "day": day.isoformat(),
             "path": str(path),
             "status": status,
+            "generated_at": meta.get("generated_at"),
             "recorded_at": meta.get("recorded_at"),
-            **{
-                key: None if meta.get(key) is None else int(meta[key])
-                for key in store.COUNT_KEYS
-            },
-            "git_scan_id": meta.get("git_scan_id"),
-            "calendar_scan_id": meta.get("calendar_scan_id"),
+            "updated_at": meta.get("updated_at"),
             "superseded": str(superseded) if superseded else None,
             "lint_warnings": lint_result["warnings"],
         },
         [
             f"{day.isoformat()} 的日报{'已记录' if status == 'recorded' else '草稿已写入，证据未齐'}"
-            f" · 会话 {meta['sessions_activities']} · work {meta['work_events']}"
-            f" · 待回答 {meta['unresolved']}"
             + (f" · 旧文件已另存 {superseded.name}" if superseded else "")
         ],
     )
@@ -376,6 +218,7 @@ def command_path(args: Any) -> None:
         "generated_at": None,
         "recorded_at": None,
         "confirmed_at": None,
+        "updated_at": None,
         "superseded": [str(item) for item in store.superseded_paths(reports_root, day)],
     }
     lines = [str(path)]
@@ -389,10 +232,12 @@ def command_path(args: Any) -> None:
             payload["generated_at"] = meta.get("generated_at")
             payload["recorded_at"] = meta.get("recorded_at")
             payload["confirmed_at"] = meta.get("confirmed_at")
+            payload["updated_at"] = meta.get("updated_at")
             lines.append(
                 f"{meta.get('status')} · 生成于 {meta.get('generated_at')}"
                 + (f" · 记录于 {meta.get('recorded_at')}" if meta.get("recorded_at") else "")
                 + (f" · 确认于 {meta.get('confirmed_at')}" if meta.get("confirmed_at") else "")
+                + (f" · 更新于 {meta.get('updated_at')}" if meta.get("updated_at") else "")
             )
     else:
         lines.append("尚未生成")
@@ -447,12 +292,15 @@ def command_list(args: Any) -> None:
         if row.get("error"):
             lines.append(f"{row['day']} · 无法解析：{row['error']}")
             continue
-        detail = (
-            f"会话 {row.get('sessions_activities')} · work {row.get('work_events')}"
-            f" · 补录 {row.get('user_notes')} · 待回答 {row.get('unresolved')}"
+        moment = (
+            row.get("updated_at")
+            or row.get("recorded_at")
+            or row.get("confirmed_at")
+            or row.get("generated_at")
         )
+        detail = f" · {moment}" if moment else ""
         suffix = f" · superseded {row['superseded']}" if row.get("superseded") else ""
-        lines.append(f"{row['day']} · {row.get('status')} · {detail}{suffix}")
+        lines.append(f"{row['day']} · {row.get('status')}{detail}{suffix}")
     if not rows:
         lines.append("没有符合条件的日报。")
     if missing:
@@ -812,11 +660,11 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
 
     command = commands.add_parser(
         "write",
-        help="原子写入正文、计数与引用 ID；证据齐全即为已记录",
+        help="原子写入正文；校验会话扫描通过即为已记录",
         description=(
-            "把 lifeos Skill 的 Daily 分支已生成的正文和证据清单原子写入目标日报。"
+            "把 lifeos Skill 的 Daily 分支生成的正文原子写入目标日报。"
             "给出 --sessions-scan-id 且正文通过检查时状态变为 recorded，否则保持 draft。"
-            "已是 recorded 时先保留 superseded 快照再替换；一个证据参数都不给，就只换正文、沿用原有证据。"
+            "已是 recorded 时先保留 superseded 快照再替换并更新 updated_at。"
             "confirmed 日报不会被覆盖。"
         ),
         epilog=(
@@ -838,31 +686,6 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
         metavar="PATH|-",
         help="Markdown 正文文件；使用 - 从标准输入读取",
     )
-    for option, destination, help_text in (
-        ("--sessions-partial", "sessions_partial", "窗口内 partial Slice 数"),
-        ("--sessions-interrupted", "sessions_interrupted", "窗口内 interrupted_with_result Slice 数"),
-        ("--sessions-omitted", "sessions_omitted", "窗口内 explicit_abort_without_work omission 数"),
-    ):
-        command.add_argument(
-            option,
-            dest=destination,
-            type=_validate_nonnegative,
-            default=None,
-            metavar="N",
-            help=help_text + "（未传 --sessions-scan-id 时默认 0）",
-        )
-    for option, destination, help_text in (
-        ("--user-notes", "user_notes", "正文采用的本人补录数"),
-        ("--unresolved", "unresolved", "「待回答」里还没得到答复的条数"),
-    ):
-        command.add_argument(
-            option,
-            dest=destination,
-            type=_validate_nonnegative,
-            default=None,
-            metavar="N",
-            help=help_text + "（省略时保持原值，新日报为 0）",
-        )
     command.add_argument(
         "--draft",
         action="store_true",
@@ -872,53 +695,9 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
         "--sessions-scan-id",
         dest="sessions_scan_id",
         metavar="SCAN-ID",
-        help="从已校验的该自然日完整 Sessions scan 自动吸纳全部 Activity ID 与清洗计数；日报变为已记录的前提",
+        help="校验该自然日完整 Sessions scan；日报变为已记录的前提",
     )
-    command.add_argument(
-        "--activity-id",
-        dest="activity_ids",
-        action="append",
-        default=[],
-        metavar="ACT-ID",
-        help="正文引用的 Activity ID；可重复，必须唯一",
-    )
-    command.add_argument(
-        "--work-event-id",
-        dest="work_event_ids",
-        action="append",
-        default=[],
-        metavar="EVT-ID",
-        help="正文引用的 Work event ID；可重复，必须唯一",
-    )
-    command.add_argument(
-        "--git-scan-id",
-        dest="git_scan_id",
-        metavar="GITSCAN-ID",
-        help="Daily 使用的 Git scan 快照 ID（可选）",
-    )
-    command.add_argument(
-        "--calendar-scan-id",
-        dest="calendar_scan_id",
-        metavar="CALSCAN-ID",
-        help="Daily 使用的日历 scan ID（可选；给出时才写入 calendar_events 与 calendar_event_ids）",
-    )
-    command.add_argument(
-        "--calendar-event-id",
-        dest="calendar_event_ids",
-        action="append",
-        default=[],
-        metavar="CAL-ID",
-        help="窗口内的日程实例 ID（index 的 instance_id）；可重复，必须唯一，需要 --calendar-scan-id",
-    )
-    command.add_argument(
-        "--git-commit-id",
-        dest="git_commit_ids",
-        action="append",
-        default=[],
-        metavar="REPO@SHA",
-        help="正文引用的 Git commit ID（repo_key@完整 SHA；可重复，必须唯一）",
-    )
-    command.add_argument("--json", action="store_true", help="以 JSON 输出写入后的状态与计数")
+    command.add_argument("--json", action="store_true", help="以 JSON 输出写入后的状态与时间")
     command.set_defaults(handler=command_write)
 
     command = commands.add_parser(
@@ -963,7 +742,7 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
         "list",
         help="只读列出日报（日期窗口半开，并报告缺失日）",
         description=(
-            "列出日报的日期、状态、生成时间和计数。"
+            "列出日报的日期、状态与时间。"
             "--from 左闭、--to 右开；同时提供时按自然日窗口报告缺失日期。"
             "--status 只保留该状态，不进行缺失日审计。"
         ),

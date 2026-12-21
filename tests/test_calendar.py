@@ -319,25 +319,12 @@ class CalendarCLITest(unittest.TestCase):
         self.assertEqual(3, usage["events"])
         self.assertTrue(json.loads(self.run_lifeos("calendar", "validate", "--json").stdout)["ok"])
 
-        # The daily report accepts the instance ids only together with the scan id.
         self.run_lifeos("reports", "begin", "--day", "2026-08-24")
         body = Path(self.temporary.name) / "body.md"
         body.write_text("# 当日概览\n\n合成正文。\n\n## 会议\n\n- 11:00–12:00 空闲回收需求评审 — 国内会议室\n", encoding="utf-8")
-        ids = [item["instance_id"] for item in indexed["events"]]
-        rejected = self.run_lifeos(
-            "reports", "write", "--day", "2026-08-24", "--body-file", str(body),
-            "--calendar-event-id", ids[0], check=False,
-        )
-        self.assertEqual(1, rejected.returncode)
-        written = json.loads(self.run_lifeos(
-            "reports", "write", "--day", "2026-08-24", "--body-file", str(body),
-            "--calendar-scan-id", scanned["scan_id"], *sum([["--calendar-event-id", value] for value in ids], []),
-            "--json",
-        ).stdout)
-        self.assertEqual(3, written["calendar_events"])
+        self.run_lifeos("reports", "write", "--day", "2026-08-24", "--body-file", str(body))
         report = (self.data_dir / "reports" / "daily" / "2026-08-24.md").read_text(encoding="utf-8")
-        self.assertIn(f"calendar_scan_id: {scanned['scan_id']}", report)
-        self.assertIn("calendar_events: 3", report)
+        self.assertNotIn("calendar_", report)
         self.assertTrue(json.loads(self.run_lifeos("reports", "validate", "--json").stdout)["ok"])
 
     def test_attendance_is_filed_only_under_a_known_project(self):
@@ -363,13 +350,14 @@ class CalendarCLITest(unittest.TestCase):
         [listed] = json.loads(self.run_lifeos("calendar", "attendance", "list", "--json").stdout)["attendance"]
         self.assertEqual((review, "attend", "alpha"), (listed["instance_id"], listed["rule"], listed["project"]))
 
-    def test_report_without_calendar_keeps_old_frontmatter_shape(self):
+    def test_report_keeps_minimal_frontmatter_shape(self):
         self.run_lifeos("reports", "begin", "--day", "2026-08-24")
         body = Path(self.temporary.name) / "body.md"
         body.write_text("# 当日概览\n\n合成正文。\n", encoding="utf-8")
         self.run_lifeos("reports", "write", "--day", "2026-08-24", "--body-file", str(body))
         report = (self.data_dir / "reports" / "daily" / "2026-08-24.md").read_text(encoding="utf-8")
         self.assertNotIn("calendar_", report)
+        self.assertNotIn("git_", report)
         self.assertTrue(json.loads(self.run_lifeos("reports", "validate", "--json").stdout)["ok"])
 
 

@@ -1,6 +1,6 @@
 # 会话证据参考
 
-需要披露会话正文、解释 Activity、处理 `partial` / `interrupted_with_result`、清洗计数或日报 frontmatter ID 时，先读取本文件。Daily 工作流负责顺序和叙事，本文件负责证据语义。
+需要披露会话正文、解释 Activity、处理 `partial` / `interrupted_with_result` 或清洗统计时，先读取本文件。Daily 工作流负责顺序和叙事，本文件负责证据语义。
 
 ## 来源采集门
 
@@ -11,9 +11,7 @@
 ## 全窗口粒度
 
 - `index` 是全天盘点。必须使用 `begin` 返回的精确窗口，不增加来源、项目、会话、工作区或 query 过滤。
-- 只有同时满足 `budget_exceeded=false`、`dropped_by_project` 为空、`retention_pruned.slices` 为零且无 `entries`，并且 `activity_total` 等于 `activities[]` 中唯一 `activity_id` 数量时，index 才完整；否则提高 `--max-bytes` 或记录保留期边界。
-- `sessions_activities` 和 `activity_ids` 只来自这一份完整 index。不得汇总多个 pack、项目视图或重复的来源视图。`suppressed_activities` 是清洗元数据，不是预算省略。
-- 即使某些 Slice 没有进入正文，partial、interrupted 和 omitted 计数仍来自同一份完整 index。
+- 只有同时满足 `budget_exceeded=false`、`dropped_by_project` 为空、`retention_pruned.slices` 为零且无 `entries`，并且 `activity_total` 等于 `activities[]` 中唯一 `activity_id` 数量时，index 才完整；否则提高 `--max-bytes` 或记录保留期边界。`suppressed_activities` 是清洗元数据，不是预算省略。
 
 ## Activity 语义
 
@@ -45,16 +43,15 @@
 
 完成性随重要性判断：每个高重要性 Activity 都有明确处理结论；每条写入报告的核心工作主线都有足够可见证据解释意图、关键变化、终态、证明和剩余边界。
 
-## 生命周期与清洗计数
+## 生命周期与清洗统计
 
-下列计数全部来自同一份完整的全窗口 `index`：
+完整全窗口 `index` 区分三类边界：
 
-- `sessions_partial` = `coverage_summary.partial` 的 Slice 数量。
-- `sessions_interrupted` = `cleaning_summary.interrupted_with_result` 的 Slice 数量。
-- `sessions_omitted` = `cleaning_summary.explicit_abort_without_work` 的无正文 TurnOmission 数量。
-- Activity 总量和 ID 始终保持 Activity 粒度，不能替代 Slice / Turn 计数。
+- `coverage_summary.partial`：存在不完整记录的 Slice 数量。
+- `cleaning_summary.interrupted_with_result`：中断前已观察到结果的 Slice 数量。
+- `cleaning_summary.explicit_abort_without_work`：无正文、无实质工作的中止 TurnOmission 数量。
 
-`interrupted_with_result` 表示中断前观察到了结果，不代表完成。日报使用该结果时写明“中断时已观察到的结果”，并保留缺失边界。无正文中止只进入 `sessions_omitted`，不进入日报正文。
+`interrupted_with_result` 表示中断前观察到了结果，不代表完成。日报使用该结果时写明“中断时已观察到的结果”，并保留缺失边界。无正文中止不进入日报正文。
 
 Activity 生命周期聚合顺序为 `interrupted_with_result` 优先，其次 `incomplete`，最后 `completed`；未知状态保守按 `incomplete` 处理。不得从旧 `user_interrupts` 推断。
 
@@ -70,4 +67,4 @@ Activity 生命周期聚合顺序为 `interrupted_with_result` 优先，其次 `
 
 一层证据不能声称后一层结果。只有对同一结论至少具有同等证据强度时，最新表述才覆盖旧表述。
 
-完成标准：自然日 index 可信或已明确标记 Pending；每个高重要性 Activity 都有处理结论；每条核心工作主线都有终态证据和交付层边界；所有 frontmatter 计数与 Activity ID 均来自同一份完整 index。
+完成标准：自然日 index 可信或已明确标记 Pending；每个高重要性 Activity 都有处理结论；每条核心工作主线都有终态证据和交付层边界。

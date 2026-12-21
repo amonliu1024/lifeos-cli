@@ -20,8 +20,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from lifeos_sessions.activity_ids import ACTIVITY_ID
-
 
 TIMEZONE = ZoneInfo("Asia/Shanghai")
 DAILY_DIRNAME = "daily"
@@ -33,12 +31,7 @@ PERIODIC_STATUSES = ("draft", "confirmed")
 # A settled daily may be read by every consumer.  New days settle as recorded;
 # confirmed only remains on days settled before the daily became a memory.
 SETTLED_STATUSES = ("recorded", "confirmed")
-GIT_SCAN_ID = re.compile(r"^GITSCAN-[0-9]{8}T[0-9]{6}[+-][0-9]{4}-[0-9a-f]{8}$")
-GIT_COMMIT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*@[0-9a-f]{40}$")
-CALENDAR_SCAN_ID = re.compile(r"^CALSCAN-[0-9]{8}T[0-9]{6}[+-][0-9]{4}-[0-9a-f]{8}$")
-CALENDAR_EVENT_ID = re.compile(r"^CAL-[0-9a-f]{12}$")
-
-SCALAR_KEYS = (
+FIELD_ORDER = (
     "day",
     "period",
     "period_type",
@@ -46,42 +39,23 @@ SCALAR_KEYS = (
     "generated_at",
     "recorded_at",
     "confirmed_at",
+    "updated_at",
     "window",
-    "git_scan_id",
-    "calendar_scan_id",
 )
-COUNT_KEYS = (
-    "sessions_activities",
-    "sessions_partial",
-    "sessions_interrupted",
-    "sessions_omitted",
-    "work_events",
-    "user_notes",
-    "unresolved",
-    "git_commits",
-    "calendar_events",
-)
-LIST_KEYS = (
-    "activity_ids",
-    "work_event_ids",
-    "git_commit_ids",
-    "calendar_event_ids",
-)
-FIELD_ORDER = SCALAR_KEYS + COUNT_KEYS + LIST_KEYS
 REQUIRED_KEYS = (
     "day",
     "status",
     "generated_at",
-    "window",
-    "sessions_activities",
-    "sessions_partial",
-    "sessions_interrupted",
-    "sessions_omitted",
-    "work_events",
-    "user_notes",
-    "unresolved",
-    "activity_ids",
-    "work_event_ids",
+)
+DAILY_ALLOWED_KEYS = frozenset(
+    (
+        "day",
+        "status",
+        "generated_at",
+        "recorded_at",
+        "confirmed_at",
+        "updated_at",
+    )
 )
 
 DAY_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})\.md$")
@@ -323,24 +297,24 @@ def parse_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
     raise ReportError("frontmatter 没有闭合的 --- 行")
 
 
+def _render_field(key: str, value: Any) -> List[str]:
+    if isinstance(value, list):
+        if not value:
+            return [f"{key}: []"]
+        return [f"{key}:", *(f"  - {item}" for item in value)]
+    if value is None:
+        return [f"{key}:"]
+    return [f"{key}: {value}"]
+
+
 def render_frontmatter(meta: Dict[str, Any]) -> str:
     lines = ["---"]
     for key in FIELD_ORDER:
         if key not in meta:
             continue
-        value = meta[key]
-        if isinstance(value, list):
-            if not value:
-                lines.append(f"{key}: []")
-                continue
-            lines.append(f"{key}:")
-            lines.extend(f"  - {item}" for item in value)
-        elif value is None:
-            lines.append(f"{key}:")
-        else:
-            lines.append(f"{key}: {value}")
+        lines.extend(_render_field(key, meta[key]))
     for key in sorted(set(meta) - set(FIELD_ORDER)):
-        lines.append(f"{key}: {meta[key]}")
+        lines.extend(_render_field(key, meta[key]))
     lines.append("---")
     return "\n".join(lines) + "\n"
 
@@ -463,15 +437,13 @@ def write_daily(
     body: str,
     *,
     day: date,
-    evidence: Optional[Dict[str, Any]],
-    notes: Dict[str, Optional[int]],
     settle: bool,
+    draft: bool = False,
 ) -> Tuple[Dict[str, Any], Optional[Path]]:
     """Write one daily memory and settle it as recorded once its evidence is whole.
 
-    ``evidence`` replaces every evidence field at once; ``None`` keeps what the
-    recorded day already cites, which is how an answer from the person is folded
-    back into the prose.  A recorded day is never demoted to a draft.
+    A recorded day is never demoted to a draft; rewriting its prose keeps a
+    superseded snapshot and stamps ``updated_at``.
     """
 
     label = f"{day.isoformat()} 的日报"
@@ -480,18 +452,23 @@ def write_daily(
     problems = check_report(path)
     if problems:
         raise ReportError(f"既有{label}未通过校验，不予写入：{'；'.join(problems)}")
-    meta, _existing = read_report(path)
-    status = meta.get("status")
+    existing_meta, _existing = read_report(path)
+    status = existing_meta.get("status")
     if status == "confirmed":
         raise ReportError(f"{label}已确认；确实要重做时先运行 reports begin --redo")
     recorded = status == "recorded"
-    if recorded and evidence is not None and not settle:
-        raise ReportError(f"{label}已记录；更换证据时须给出 --sessions-scan-id，且不能退回草稿")
-    if evidence is not None:
-        meta.update(evidence)
-    meta.update({key: value for key, value in notes.items() if value is not None})
+    if recorded and draft:
+        raise ReportError(f"{label}已记录，不能退回草稿")
+    meta: Dict[str, Any] = {
+        "day": existing_meta["day"],
+        "status": status,
+        "generated_at": existing_meta["generated_at"],
+    }
     superseded = keep_superseded(path, superseded_name(day)) if recorded else None
-    if settle and not recorded:
+    if recorded:
+        meta["recorded_at"] = existing_meta["recorded_at"]
+        meta["updated_at"] = now_text()
+    elif settle:
         meta["status"] = "recorded"
         meta["recorded_at"] = now_text()
     write_report(path, meta, body)
@@ -531,20 +508,6 @@ def skeleton(day: date, generated_at: str) -> Dict[str, Any]:
         "day": day.isoformat(),
         "status": "draft",
         "generated_at": generated_at,
-        "recorded_at": None,
-        "window": window_text(day),
-        "sessions_activities": 0,
-        "sessions_partial": 0,
-        "sessions_interrupted": 0,
-        "sessions_omitted": 0,
-        "work_events": 0,
-        "user_notes": 0,
-        "unresolved": 0,
-        "git_scan_id": None,
-        "git_commits": 0,
-        "activity_ids": [],
-        "work_event_ids": [],
-        "git_commit_ids": [],
     }
 
 
@@ -659,6 +622,12 @@ def check_report(path: Path, *, canonical: bool = True) -> List[str]:
     for key in REQUIRED_KEYS:
         if meta.get(key) in (None, ""):
             problems.append(f"缺少必填字段 {key}")
+    extra_keys = sorted(set(meta) - DAILY_ALLOWED_KEYS)
+    if extra_keys:
+        problems.append(f"不支持的字段：{', '.join(extra_keys)}")
+    for key in DAILY_ALLOWED_KEYS:
+        if isinstance(meta.get(key), list):
+            problems.append(f"{key} 不能是列表")
     if meta.get("day") != filename_day:
         problems.append(f"day 与文件名不一致：{meta.get('day')} != {filename_day}")
     status = meta.get("status")
@@ -667,77 +636,10 @@ def check_report(path: Path, *, canonical: bool = True) -> List[str]:
     if status in SETTLED_STATUSES and not meta.get(f"{status}_at"):
         problems.append(f"{status} 状态缺少 {status}_at")
     for key in ("recorded_at", "confirmed_at"):
-        if meta.get(key) and key != f"{status}_at":
+        if key in meta and key != f"{status}_at":
             problems.append(f"{status} 状态不应带 {key}")
-    try:
-        expected_window = window_text(date.fromisoformat(filename_day))
-    except ValueError:
-        expected_window = None
-    if expected_window and meta.get("window") != expected_window:
-        problems.append(f"window 与自然日不一致，应为 {expected_window}")
-    for key in COUNT_KEYS:
-        value = meta.get(key)
-        if value is None:
-            continue
-        if not (isinstance(value, str) and value.isdigit()):
-            problems.append(f"{key} 必须是非负整数")
-    for key in LIST_KEYS:
-        if key in meta and not isinstance(meta[key], list):
-            problems.append(f"{key} 必须是列表")
-    activity_ids = meta.get("activity_ids")
-    work_event_ids = meta.get("work_event_ids")
-    if isinstance(activity_ids, list):
-        activity_key_values = [value if isinstance(value, str) else repr(value) for value in activity_ids]
-        if len(activity_key_values) != len(set(activity_key_values)):
-            problems.append("activity_ids 不能重复")
-        for value in activity_ids:
-            if not isinstance(value, str) or not ACTIVITY_ID.fullmatch(value):
-                problems.append(f"activity_ids 格式非法：{value}")
-    if isinstance(work_event_ids, list):
-        event_key_values = [value if isinstance(value, str) else repr(value) for value in work_event_ids]
-        if len(event_key_values) != len(set(event_key_values)):
-            problems.append("work_event_ids 不能重复")
-        for value in work_event_ids:
-            if not isinstance(value, str) or not value.startswith("EVT-"):
-                problems.append(f"work_event_ids 前缀非法：{value}")
-    git_scan_id = meta.get("git_scan_id")
-    if git_scan_id not in (None, "") and (
-        not isinstance(git_scan_id, str) or not GIT_SCAN_ID.fullmatch(git_scan_id)
-    ):
-        problems.append(f"git_scan_id 非法：{git_scan_id}")
-    git_commit_ids = meta.get("git_commit_ids")
-    if isinstance(git_commit_ids, list):
-        git_commit_key_values = [value if isinstance(value, str) else repr(value) for value in git_commit_ids]
-        if len(git_commit_key_values) != len(set(git_commit_key_values)):
-            problems.append("git_commit_ids 不能重复")
-        for value in git_commit_ids:
-            if not isinstance(value, str) or not GIT_COMMIT_ID.fullmatch(value):
-                problems.append(f"git_commit_ids 格式非法：{value}")
-    calendar_scan_id = meta.get("calendar_scan_id")
-    if calendar_scan_id not in (None, "") and (
-        not isinstance(calendar_scan_id, str) or not CALENDAR_SCAN_ID.fullmatch(calendar_scan_id)
-    ):
-        problems.append(f"calendar_scan_id 非法：{calendar_scan_id}")
-    calendar_event_ids = meta.get("calendar_event_ids")
-    if isinstance(calendar_event_ids, list):
-        calendar_key_values = [value if isinstance(value, str) else repr(value) for value in calendar_event_ids]
-        if len(calendar_key_values) != len(set(calendar_key_values)):
-            problems.append("calendar_event_ids 不能重复")
-        for value in calendar_event_ids:
-            if not isinstance(value, str) or not CALENDAR_EVENT_ID.fullmatch(value):
-                problems.append(f"calendar_event_ids 格式非法：{value}")
-        if isinstance(meta.get("calendar_events"), str) and meta["calendar_events"].isdigit():
-            if int(meta["calendar_events"]) != len(set(calendar_key_values)):
-                problems.append("calendar_events 必须等于唯一 calendar_event_ids 数量")
-    if isinstance(activity_ids, list) and isinstance(meta.get("sessions_activities"), str) and meta["sessions_activities"].isdigit():
-        if int(meta["sessions_activities"]) != len(set(activity_key_values)):
-            problems.append("sessions_activities 必须等于唯一 activity_ids 数量")
-    if isinstance(work_event_ids, list) and isinstance(meta.get("work_events"), str) and meta["work_events"].isdigit():
-        if int(meta["work_events"]) != len(set(event_key_values)):
-            problems.append("work_events 必须等于唯一 work_event_ids 数量")
-    if isinstance(git_commit_ids, list) and isinstance(meta.get("git_commits"), str) and meta["git_commits"].isdigit():
-        if int(meta["git_commits"]) != len(set(git_commit_key_values)):
-            problems.append("git_commits 必须等于唯一 git_commit_ids 数量")
+    if status != "recorded" and "updated_at" in meta:
+        problems.append(f"{status} 状态不应带 updated_at")
     if not body.strip():
         problems.append("正文为空")
     if _mode(path) != FILE_MODE:
@@ -854,7 +756,7 @@ def list_reports(reports_root: Path) -> List[Dict[str, Any]]:
             rows.append({"day": matched.group(1), "path": str(path), "error": str(exc)})
             continue
         row = {"day": matched.group(1), "path": str(path)}
-        for key in ("status", "generated_at", "recorded_at", "confirmed_at", *COUNT_KEYS):
+        for key in ("status", "generated_at", "recorded_at", "confirmed_at", "updated_at"):
             row[key] = meta.get(key)
         row["superseded"] = len(superseded_paths(reports_root, date.fromisoformat(row["day"])))
         rows.append(row)

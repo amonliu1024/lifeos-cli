@@ -51,11 +51,7 @@ lab lifeos reports prepare --day <YYYY-MM-DD> --json
 ```bash
 lab lifeos reports begin --day <YYYY-MM-DD> --json          # 重做已落定的日报时加 --redo
 lab lifeos reports write --day <YYYY-MM-DD> --body-file - \
-  --sessions-scan-id <SESS_SCAN_ID> \
-  [--calendar-scan-id <CAL_SCAN_ID>] \
-  [--git-scan-id <GIT_SCAN_ID> --git-commit-id <REPO@SHA> ...] \
-  [--work-event-id <EVT_ID> ...] \
-  [--user-notes <N>] [--unresolved <「待回答」条数>] [--draft] --json
+  --sessions-scan-id <SESS_SCAN_ID> [--draft] --json
 lab lifeos reports validate
 ```
 
@@ -85,7 +81,7 @@ lab lifeos reports validate
 - **顺延**：上一篇「待回答」里的更新建议，仍成立的并进今天，已被后来的事了结的去掉；会议不顺延，留到填工时时再问。
 - 没有要本人定的，写「没有要你定的」。是草稿时，第一行写「草稿」和缺哪一路来源。
 
-同一批问题也写进正文「待回答」，条数与 `--unresolved` 一致。这样换个会话也接得上。
+同一批问题也写进正文「待回答」，这样换个会话也接得上。
 
 ✓ 本人不用打开正文就能逐条回答。
 
@@ -96,7 +92,7 @@ lab lifeos reports validate
    - Work：转 [`work.md`](work.md) 的写入分支。
    - 项目文档：按那个项目自己的规则改。
 2. 把结果并回当天正文：去了的会写进「会议」，纠正过的主线重写，答过的从「待回答」删掉，决定不跟的线索在「新线索」里注明「不跟」，以后不再提。
-3. `lab lifeos reports write --day <YYYY-MM-DD> --body-file - --unresolved <剩余条数> --json`，不带其他证据参数，原有证据会保留，旧正文自动留一份快照。再跑 `reports validate`。
+3. `lab lifeos reports write --day <YYYY-MM-DD> --body-file - --json`，保持已记录状态、更新 `updated_at`，旧正文自动留一份快照。再跑 `reports validate`。
 
 回答里新说的事先看发生时间：目标日当天的补进这一篇，之后才定的留给对应那天。
 

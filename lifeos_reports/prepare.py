@@ -244,6 +244,7 @@ def prepare_daily_context(data_dir: Path, day: date) -> Dict[str, Any]:
         "generated_at": None,
         "recorded_at": None,
         "confirmed_at": None,
+        "updated_at": None,
         "superseded": [str(item) for item in store.superseded_paths(reports_root, day)],
     }
     if report_file.exists():
@@ -253,6 +254,7 @@ def prepare_daily_context(data_dir: Path, day: date) -> Dict[str, Any]:
             report_info["generated_at"] = meta.get("generated_at")
             report_info["recorded_at"] = meta.get("recorded_at")
             report_info["confirmed_at"] = meta.get("confirmed_at")
+            report_info["updated_at"] = meta.get("updated_at")
         except store.ReportError as exc:
             report_info["error"] = str(exc)
 

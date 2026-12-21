@@ -8,7 +8,7 @@
 2. 查询精确自然日窗口的 `lab lifeos calendar scans --from <window.from> --to <window.to> --json`。最新同窗口 scan 为 `complete` 时复用；没有时执行一次 `lab lifeos calendar scan`。`partial` 表示部分日程没拿到详情（参会人为空），日程本身仍在。
 3. 读取 `lab lifeos calendar index --from <window.from> --to <window.to> --json`。`source_status=unknown` 时没有这一窗口的归档，不得把空结果当作当天没有会。
 
-每条日程只有：`instance_id`（写进 frontmatter 的 ID）、`event_id`、`series_key`（循环系列身份）、`summary`、`dtstart`、`dtend`、`type`（Single、RecurringMaster、Exception）、`attendees`（姓名）、`attendance`（本人定过的出席：`rule` 为 attend、skip 或空，`source` 说明来自单场记录还是系列名单，`project` 是计入的项目）、`overlaps`（起止完全相同的其他日程，多半是会议室占位）。没有回复状态、组织者、描述和链接。
+每条日程只有：`instance_id`（用于 `calendar attendance set` 的单场日程 ID）、`event_id`、`series_key`（循环系列身份）、`summary`、`dtstart`、`dtend`、`type`（Single、RecurringMaster、Exception）、`attendees`（姓名）、`attendance`（本人定过的出席：`rule` 为 attend、skip 或空，`source` 说明来自单场记录还是系列名单，`project` 是计入的项目）、`overlaps`（起止完全相同的其他日程，多半是会议室占位）。没有回复状态、组织者、描述和链接。
 
 ## 分成三类
 
@@ -29,8 +29,6 @@
 ## 写入
 
 `## 会议` 只写记入的会，一场一行：`- 起止时间 名称 — 服务的项目`，性质类写 `— 部门例会` 或 `— 培训`，末行 `共 N 小时。` 拿不准的写进「待回答」，本人答了再移过来，用 `lab lifeos calendar attendance set` 记下。本人说某个系列以后默认去或不去时，用 `lab lifeos calendar series set --series <series_key> --rule attend|skip --title <标题>`，取消默认用 `--clear`。
-
-`reports write --calendar-scan-id <scan_id>` 会自动把窗口内全部日程写进 frontmatter，不用逐个传 ID。未启用日历时不传。
 
 ## 边界
 

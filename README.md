@@ -113,7 +113,7 @@ Sessions、Git、DChat 和 Calendar 四类证据全部只读来源、只写私�
 
 ## 日报与周期报
 
-日报正文由 Skill 的 Daily 分支生成，CLI 只拥有它的落点、权限、frontmatter、状态，以及改写和重做时的旧稿留存。带着会话扫描写入、正文合格就落定为「已记录」（`recorded`）；有来源没读到时用 `--draft` 存成草稿，周期报不读草稿。落定后仍可以不带证据参数再写一次，只改正文，证据保留、旧稿留快照。启用日历后，日报多一节「会议」，记你去了的会、每场服务哪个项目和总时长；日历只提供当天排了什么，有依据的直接记，拿不准的才问你，循环会议可以用 `lab lifeos calendar series set` 记下默认去或不去；单场会议用 `lab lifeos calendar attendance set` 记去没去，单场记录优先，两者都可以用 `--project` 记这场会计入哪个项目。周期报不重新扫描会话、提交或聊天，只读取目标周期内已落定的日报（`recorded`，以及早先由你确认过的 `confirmed`），写成后由你确认。`lab lifeos reports path` 与 `lab lifeos reports prepare` 是只读状态与上下文准备入口；`lab lifeos reports lint` 检查新旧日报正文卫生，写入时自动拦截泄漏的内部 ID、完整 SHA、本机路径、超过三条的主线和缺少精力说明的主线。重做留下的旧稿快照用 `lab lifeos reports prune` 查看，加 `--apply` 才删除，当前报告不在范围内。
+日报正文由 Skill 的 Daily 分支生成，CLI 只拥有它的落点、权限、frontmatter、状态，以及改写和重做时的旧稿留存。带着会话扫描写入、正文合格就落定为「已记录」（`recorded`）；有来源没读到时用 `--draft` 存成草稿，周期报不读草稿。落定后仍可以再写一次正文，状态不变、记录更新时间、旧稿留快照。启用日历后，日报多一节「会议」，记你去了的会、每场服务哪个项目和总时长；日历只提供当天排了什么，有依据的直接记，拿不准的才问你，循环会议可以用 `lab lifeos calendar series set` 记下默认去或不去；单场会议用 `lab lifeos calendar attendance set` 记去没去，单场记录优先，两者都可以用 `--project` 记这场会计入哪个项目。周期报不重新扫描会话、提交或聊天，只读取目标周期内已落定的日报（`recorded`，以及早先由你确认过的 `confirmed`），写成后由你确认。`lab lifeos reports path` 与 `lab lifeos reports prepare` 是只读状态与上下文准备入口；`lab lifeos reports lint` 检查新旧日报正文卫生，写入时自动拦截泄漏的内部 ID、完整 SHA、本机路径、超过三条的主线和缺少精力说明的主线。重做留下的旧稿快照用 `lab lifeos reports prune` 查看，加 `--apply` 才删除，当前报告不在范围内。
 
 ## Agent Skill
 

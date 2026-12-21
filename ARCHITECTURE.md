@@ -56,7 +56,7 @@ $LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
 | 镜像目标地址 | 私有配置 `modules.mirror` | `lab lifeos config mirror` |
 | 镜像目标内容 | 本机 Runtime（镜像端只读） | 仅 `lab lifeos push` 整体替换 `data/` 与 `site/` |
 
-Reports Runtime 以 `daily/` 保存由本机辅助证据生成的自然日日报，以 `periodic/` 保存只消费已落定日报的周、月、季度、半年和年度报告。两类报告复用同一互斥锁、私有权限与原子替换。日报状态为 `draft → recorded`：带会话扫描写入且正文合格即落定，不需要本人确认；改版前的 `confirmed` 日报保留原状态，同样算已落定。周期报状态仍是 `draft → confirmed`。落定后的日报改正文时保留原证据清单，并先给旧稿留 superseded 快照；CLI 拥有周期窗口与状态，Agent Skill 拥有正文。逐日来源覆盖只在生成时由 CLI 计算和返回，不写入周期报。
+Reports Runtime 以 `daily/` 保存由本机辅助证据生成的自然日日报，以 `periodic/` 保存只消费已落定日报的周、月、季度、半年和年度报告。两类报告复用同一互斥锁、私有权限与原子替换。日报状态为 `draft → recorded`：带会话扫描写入且正文合格即落定，不需要本人确认；改版前的 `confirmed` 日报保留原状态，同样算已落定。周期报状态仍是 `draft → confirmed`。日报 frontmatter 只允许 `day`、`status`、`generated_at`、`recorded_at`、`confirmed_at` 与 `updated_at`，落定后改正文时更新 `updated_at` 并先给旧稿留 superseded 快照。CLI 拥有周期窗口与状态，Agent Skill 拥有正文。逐日来源覆盖只在生成时由 CLI 计算和返回，不写入周期报。
 
 `lab lifeos web serve` 是本地读取 adapter，不是新的数据 Owner。它只接受回环地址，浏览器通过同源接口取得一次性投影；打开日报原文时，服务端根据日期从 Reports Runtime 根目录重新推导规范路径，不接受浏览器传入文件路径。静态资源来自仓内固定 package，不提供通用文件服务。周期报暂不投影到 Web。
 
@@ -104,7 +104,7 @@ DChat 的 `p2p / extp2p` 私聊全部进入正文采集；`channel / extchannel`
 
 DChat Service 负责最多三路会话读取，同一会话的窗口拆分保持顺序执行；工作线程返回独立结果，主流程按目录顺序汇总并上报进度，整轮结束后由 Store 统一保存。CLI 将进度写入 stderr，最终输出与持久化 Schema 保持不变。
 
-日历经 DChat 同一个已批准的 dws wrapper 只读 D-Chat 日程：按日报的自然日窗口采集，`search` 单页上限 10 条时递归拆分窗口，每条日程只保留标题、起止时间、类型和参会人姓名，内容寻址存成不可变快照，scan manifest 只引用快照；回复状态、组织者、描述和链接不进 Runtime。循环会议的出席名单（`series.jsonl`）与单场出席记录（`attendance.jsonl`）都是 Calendar Runtime 里的只追加日志，当前值取最后一条；单场记录优先于系列名单，`attend` 可带所属项目（须在项目清单中）。日历索引为每场会给出生效的出席、来源与项目。日报 frontmatter 只在给出 `calendar_scan_id` 时带 `calendar_events` 与 `calendar_event_ids`，旧日报形状不变。
+日历经 DChat 同一个已批准的 dws wrapper 只读 D-Chat 日程：按日报的自然日窗口采集，`search` 单页上限 10 条时递归拆分窗口，每条日程只保留标题、起止时间、类型和参会人姓名，内容寻址存成不可变快照，scan manifest 只引用快照；回复状态、组织者、描述和链接不进 Runtime。循环会议的出席名单（`series.jsonl`）与单场出席记录（`attendance.jsonl`）都是 Calendar Runtime 里的只追加日志，当前值取最后一条；单场记录优先于系列名单，`attend` 可带所属项目（须在项目清单中）。日历索引为每场会给出生效的出席、来源与项目。
 
 Sessions checkpoint 的 `cache_generation` 由来源 Adapter revision、shared extraction revision 和 Slice Schema 共同决定。来源特有解析变化只提升对应 Adapter revision，共享提取或判断语义变化提升 shared extraction revision。
 

@@ -113,12 +113,7 @@ def _report_index(reports_root: Path) -> list[dict[str, Any]]:
                     "generated_at": meta.get("generated_at"),
                     "recorded_at": meta.get("recorded_at"),
                     "confirmed_at": meta.get("confirmed_at"),
-                    "counts": {
-                        "activities": meta.get("sessions_activities", "0"),
-                        "work_events": meta.get("work_events", "0"),
-                        "git_commits": meta.get("git_commits", "0"),
-                        "unresolved": meta.get("unresolved", "0"),
-                    },
+                    "updated_at": meta.get("updated_at"),
                     "readable": True,
                 }
             )
@@ -211,13 +206,7 @@ def report_detail(reports_root: Path, day_text: str) -> dict[str, Any]:
         "generated_at": meta.get("generated_at"),
         "recorded_at": meta.get("recorded_at"),
         "confirmed_at": meta.get("confirmed_at"),
-        "window": meta.get("window"),
-        "counts": {
-            "activities": meta.get("sessions_activities", "0"),
-            "work_events": meta.get("work_events", "0"),
-            "git_commits": meta.get("git_commits", "0"),
-            "unresolved": meta.get("unresolved", "0"),
-        },
+        "updated_at": meta.get("updated_at"),
         "body": body,
     }
 

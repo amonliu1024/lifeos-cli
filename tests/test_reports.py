@@ -121,13 +121,9 @@ class BeginTest(ReportsCLITestCase):
         self.assertEqual(0o600, self.mode(path))
 
         meta, body = store.read_report(path)
+        self.assertEqual({"day", "status", "generated_at"}, set(meta))
         self.assertEqual("draft", meta["status"])
         self.assertEqual("2026-08-09", meta["day"])
-        self.assertIsNone(meta["recorded_at"])
-        self.assertEqual(
-            "2026-08-09T00:00:00+08:00/2026-08-10T00:00:00+08:00", meta["window"]
-        )
-        self.assertEqual([], meta["activity_ids"])
         self.assertTrue(body.strip())
 
     def test_first_line_of_text_output_is_the_path(self):
@@ -184,7 +180,7 @@ class WriteTest(ReportsCLITestCase):
         path.write_text(body, encoding="utf-8")
         return path
 
-    def test_write_atomically_updates_draft_and_derives_id_counts(self):
+    def test_write_atomically_updates_draft_with_minimal_frontmatter(self):
         self.run_cli("begin", "--day", "2026-08-09")
         before, _body = store.read_report(self.report())
         payload = json.loads(
@@ -194,83 +190,39 @@ class WriteTest(ReportsCLITestCase):
                 "2026-08-09",
                 "--body-file",
                 str(self.body_file()),
-                "--sessions-partial",
-                "3",
-                "--sessions-interrupted",
-                "2",
-                "--sessions-omitted",
-                "1",
-                "--user-notes",
-                "1",
-                "--activity-id",
-                ACTIVITY_1,
-                "--activity-id",
-                ACTIVITY_2,
-                "--work-event-id",
-                "EVT-1",
                 "--json",
             ).stdout
         )
 
         meta, body = store.read_report(self.report())
         self.assertEqual("draft", payload["status"])
-        self.assertEqual(2, payload["sessions_activities"])
-        self.assertEqual(1, payload["work_events"])
+        self.assertIsNone(payload["recorded_at"])
+        self.assertIsNone(payload["updated_at"])
+        self.assertEqual({"day", "status", "generated_at"}, set(meta))
         self.assertEqual(before["generated_at"], meta["generated_at"])
-        self.assertEqual(before["window"], meta["window"])
         self.assertEqual("draft", meta["status"])
-        self.assertEqual("2", meta["sessions_activities"])
-        self.assertEqual("1", meta["work_events"])
-        self.assertEqual([ACTIVITY_1, ACTIVITY_2], meta["activity_ids"])
-        self.assertEqual(["EVT-1"], meta["work_event_ids"])
         self.assertIn("今天推进了两个项目", body)
         self.assertEqual(0o600, self.mode(self.report()))
         self.assertEqual(0o600, self.mode(self.data_dir / ".lifeos-reports.lock"))
         self.assertEqual([], store.check_report(self.report()))
 
-    def test_write_accepts_optional_git_scan_and_commit_evidence(self):
-        self.run_cli("begin", "--day", "2026-08-09")
-        sha = "a" * 40
-        scan_id = "GITSCAN-20260809T120000+0800-deadbeef"
-        payload = json.loads(
-            self.run_cli(
-                "write",
-                "--day",
-                "2026-08-09",
-                "--body-file",
-                str(self.body_file()),
-                "--git-scan-id",
-                scan_id,
-                "--git-commit-id",
-                f"lifeos-cli@{sha}",
-                "--json",
-            ).stdout
-        )
-
-        meta, _body = store.read_report(self.report())
-        self.assertEqual(scan_id, meta["git_scan_id"])
-        self.assertEqual("1", meta["git_commits"])
-        self.assertEqual([f"lifeos-cli@{sha}"], meta["git_commit_ids"])
-        self.assertEqual(scan_id, payload["git_scan_id"])
-        self.assertEqual(1, payload["git_commits"])
-        self.assertEqual([], store.check_report(self.report()))
-
-    def test_write_rejects_invalid_git_evidence_without_changing_report(self):
+    def test_write_rejects_retired_evidence_flags_without_changing_report(self):
         self.run_cli("begin", "--day", "2026-08-09")
         before = self.report().read_bytes()
-        result = self.run_cli(
-            "write",
-            "--day",
-            "2026-08-09",
-            "--body-file",
-            str(self.body_file()),
-            "--git-scan-id",
-            "not-a-scan",
-            check=False,
-        )
-        self.assertEqual(1, result.returncode)
-        self.assertIn("git-scan-id", result.stderr)
-        self.assertEqual(before, self.report().read_bytes())
+        for flag in ("--git-scan-id", "--git-commit-id", "--calendar-scan-id", "--activity-id", "--unresolved"):
+            with self.subTest(flag=flag):
+                result = self.run_cli(
+                    "write",
+                    "--day",
+                    "2026-08-09",
+                    "--body-file",
+                    str(self.body_file()),
+                    flag,
+                    "x",
+                    check=False,
+                )
+                self.assertEqual(2, result.returncode)
+                self.assertEqual(before, self.report().read_bytes())
 
     def test_write_requires_begin_and_never_overwrites_confirmed_history(self):
         body_file = self.body_file()
@@ -313,7 +265,7 @@ class WriteTest(ReportsCLITestCase):
         _meta, body = store.read_report(self.report())
         self.assertIn("来自标准输入", body)
 
-    def test_write_rejects_frontmatter_duplicate_ids_and_negative_counts(self):
+    def test_write_rejects_frontmatter_in_body(self):
         self.run_cli("begin", "--day", "2026-08-09")
         before = self.report().read_bytes()
         frontmatter = self.run_cli(
@@ -326,33 +278,6 @@ class WriteTest(ReportsCLITestCase):
         )
         self.assertEqual(1, frontmatter.returncode)
         self.assertIn("不能包含 frontmatter", frontmatter.stderr)
-
-        duplicate = self.run_cli(
-            "write",
-            "--day",
-            "2026-08-09",
-            "--body-file",
-            str(self.body_file()),
-            "--activity-id",
-            ACTIVITY_1,
-            "--activity-id",
-            ACTIVITY_1,
-            check=False,
-        )
-        self.assertEqual(1, duplicate.returncode)
-        self.assertIn("不能重复", duplicate.stderr)
-
-        negative = self.run_cli(
-            "write",
-            "--day",
-            "2026-08-09",
-            "--body-file",
-            str(self.body_file()),
-            "--sessions-partial",
-            "-1",
-            check=False,
-        )
-        self.assertEqual(2, negative.returncode)
         self.assertEqual(before, self.report().read_bytes())
 
 
@@ -410,16 +335,13 @@ class ValidateTest(ReportsCLITestCase):
         self.assertEqual(0, code)
         self.assertEqual([], problems)
 
-    def test_status_day_and_window_are_checked(self):
+    def test_status_day_and_extra_fields_are_checked(self):
         path = self.prepare()
         path.write_text(
             path.read_text(encoding="utf-8")
             .replace("status: draft", "status: 完成")
             .replace("day: 2026-08-09", "day: 2026-08-08")
-            .replace(
-                "window: 2026-08-09T00:00:00+08:00/2026-08-10T00:00:00+08:00",
-                "window: 2026-08-09/2026-08-10",
-            ),
+            .replace("---\n\n", "window: 2026-08-09T00:00:00+08:00/2026-08-10T00:00:00+08:00\n---\n\n"),
             encoding="utf-8",
         )
         code, problems = self.problems()
@@ -427,7 +349,7 @@ class ValidateTest(ReportsCLITestCase):
         joined = " ".join(item["problem"] for item in problems)
         self.assertIn("status 非法", joined)
         self.assertIn("day 与文件名不一致", joined)
-        self.assertIn("window 与自然日不一致", joined)
+        self.assertIn("不支持的字段：window", joined)
 
     def test_settled_status_requires_its_own_moment_only(self):
         self.prepare()
@@ -439,11 +361,23 @@ class ValidateTest(ReportsCLITestCase):
             (("recorded_at: 2026-08-10T09:00:00+08:00", "recorded_at:"), "recorded 状态缺少 recorded_at"),
             (("status: recorded", "status: draft"), "draft 状态不应带 recorded_at"),
             (("status: recorded", "status: confirmed"), "confirmed 状态缺少 confirmed_at"),
+            (
+                ("recorded_at: 2026-08-10T09:00:00+08:00", "updated_at: 2026-08-10T10:00:00+08:00"),
+                "recorded 状态缺少 recorded_at",
+            ),
         ):
             with self.subTest(expected=expected):
                 path.write_text(recorded.replace(*change), encoding="utf-8")
                 _code, problems = self.problems()
                 self.assertIn(expected, [item["problem"] for item in problems])
+
+        path.write_text(
+            "---\nday: 2026-08-09\nstatus: draft\ngenerated_at: 2026-08-10T09:00:00+08:00\n"
+            "updated_at: 2026-08-10T10:00:00+08:00\n---\n\n## 概览\n\n草稿。\n",
+            encoding="utf-8",
+        )
+        _code, problems = self.problems()
+        self.assertIn("draft 状态不应带 updated_at", [item["problem"] for item in problems])
 
     def test_widened_permissions_are_reported(self):
         path = self.prepare()
@@ -470,22 +404,33 @@ class ValidateTest(ReportsCLITestCase):
 
 
 class FrontmatterTest(unittest.TestCase):
-    def test_report_without_git_evidence_fields_remains_valid(self):
+    def test_retired_evidence_fields_are_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
             reports_root = Path(temporary) / "reports"
             directory = store.ensure_daily_dir(reports_root)
             path = directory / "2026-08-09.md"
-            meta = store.skeleton(date(2026, 8, 9), "2026-08-10T02:00:00+08:00")
-            for key in ("git_scan_id", "git_commits", "git_commit_ids"):
-                meta.pop(key)
-            store.write_report(path, meta, "## 概览\n\n无 Git 证据的日报正文。\n")
+            meta = {
+                "day": "2026-08-09",
+                "status": "confirmed",
+                "generated_at": "2026-08-10T02:00:00+08:00",
+                "confirmed_at": "2026-08-10T09:00:00+08:00",
+                "window": "2026-08-09T00:00:00+08:00/2026-08-10T00:00:00+08:00",
+                "sessions_activities": 2,
+                "activity_ids": [ACTIVITY_1],
+                "git_commit_ids": [f"lifeos-cli@{'a' * 40}"],
+            }
+            store.write_report(path, meta, "## 概览\n\n旧字段日报。\n")
 
-            self.assertEqual([], store.check_report(path))
+            problems = " ".join(store.check_report(path))
+            self.assertIn("不支持的字段", problems)
+            for key in ("activity_ids", "git_commit_ids", "sessions_activities", "window"):
+                self.assertIn(key, problems)
 
     def test_roundtrip_keeps_lists_and_empty_scalars(self):
         meta = store.skeleton(date(2026, 8, 9), "2026-08-10T02:00:00+08:00")
+        meta["recorded_at"] = None
         meta["activity_ids"] = [ACTIVITY_1, ACTIVITY_2]
-        meta["sessions_activities"] = 2
+        meta["work_event_ids"] = []
         text = store.render_report(meta, "## 概览\n\n正文。\n")
 
         parsed, body = store.parse_frontmatter(text)
@@ -493,7 +438,6 @@ class FrontmatterTest(unittest.TestCase):
         self.assertEqual([ACTIVITY_1, ACTIVITY_2], parsed["activity_ids"])
         self.assertEqual([], parsed["work_event_ids"])
         self.assertIsNone(parsed["recorded_at"])
-        self.assertEqual("2", parsed["sessions_activities"])
         self.assertEqual("## 概览\n\n正文。\n", body)
 
     def test_unclosed_frontmatter_fails_loudly(self):
@@ -508,58 +452,6 @@ class FrontmatterTest(unittest.TestCase):
         start, end = store.day_window(date(2026, 8, 9))
         self.assertEqual("2026-08-09T00:00:00+08:00", start.isoformat())
         self.assertEqual("2026-08-10T00:00:00+08:00", end.isoformat())
-
-    def test_session_counts_close_over_unique_prefixed_ids(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            reports_root = Path(temporary) / "reports"
-            directory = store.ensure_daily_dir(reports_root)
-            path = directory / "2026-08-09.md"
-            meta = store.skeleton(date(2026, 8, 9), "2026-08-10T02:00:00+08:00")
-            meta.update(
-                sessions_activities=2,
-                sessions_partial=1,
-                sessions_interrupted=1,
-                sessions_omitted=3,
-                activity_ids=[ACTIVITY_1, ACTIVITY_2],
-                work_events=1,
-                work_event_ids=["EVT-1"],
-            )
-            store.write_report(path, meta, "## 概览\n\n正文。\n")
-            self.assertEqual([], store.check_report(path))
-
-    def test_session_cleaning_counts_reject_negative_values(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            reports_root = Path(temporary) / "reports"
-            directory = store.ensure_daily_dir(reports_root)
-            path = directory / "2026-08-09.md"
-            meta = store.skeleton(date(2026, 8, 9), "2026-08-10T02:00:00+08:00")
-            for key in ("sessions_partial", "sessions_interrupted", "sessions_omitted"):
-                meta[key] = "-1"
-            store.write_report(path, meta, "## 概览\n\n正文。\n")
-            problems = " ".join(store.check_report(path))
-            self.assertIn("sessions_partial 必须是非负整数", problems)
-            self.assertIn("sessions_interrupted 必须是非负整数", problems)
-            self.assertIn("sessions_omitted 必须是非负整数", problems)
-
-    def test_session_count_list_mismatch_duplicate_and_prefix_are_rejected(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            reports_root = Path(temporary) / "reports"
-            directory = store.ensure_daily_dir(reports_root)
-            path = directory / "2026-08-09.md"
-            meta = store.skeleton(date(2026, 8, 9), "2026-08-10T02:00:00+08:00")
-            meta.update(
-                sessions_activities=1,
-                activity_ids=[ACTIVITY_1, ACTIVITY_1, "BAD-2"],
-                work_events=1,
-                work_event_ids=["EVT-1", "NOPE-2"],
-            )
-            store.write_report(path, meta, "## 概览\n\n正文。\n")
-            problems = " ".join(store.check_report(path))
-            self.assertIn("activity_ids 不能重复", problems)
-            self.assertIn("activity_ids 格式非法", problems)
-            self.assertIn("work_event_ids 前缀非法", problems)
-            self.assertIn("sessions_activities 必须等于唯一 activity_ids 数量", problems)
-            self.assertIn("work_events 必须等于唯一 work_event_ids 数量", problems)
 
 
 class ActivityIdContractTest(unittest.TestCase):
@@ -953,38 +845,26 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
         self.assertEqual(1, len(prepared["work"]["same_day_entries"]))
         self.assertEqual(1, len(prepared["work"]["window_events"]))
 
-    def test_write_absorbs_sessions_and_calendar_scans_and_rejects_conflicts(self):
+    def test_write_verifies_sessions_scan_and_writes_minimal_recorded_meta(self):
         scan_id = self._commit_sessions_scan("2026-08-09", "SCAN-20260809-002", status="partial")
-        cal_scan = self._commit_calendar_scan("2026-08-09")
         self.run_cli("begin", "--day", "2026-08-09")
-
-        conflict = self.run_cli(
-            "write", "--day", "2026-08-09", "--body-file", "-",
-            "--sessions-scan-id", scan_id, "--sessions-partial", "0",
-            input_text="# 当日概览\n\n测试。\n", check=False,
-        )
-        self.assertEqual(1, conflict.returncode)
-        self.assertIn("不能与", conflict.stderr)
 
         written = json.loads(
             self.run_cli(
                 "write", "--day", "2026-08-09", "--body-file", "-",
                 "--sessions-scan-id", scan_id,
-                "--calendar-scan-id", cal_scan["scan_id"],
                 "--json",
                 input_text="# 当日概览\n\n完成合成能力接入。\n",
             ).stdout
         )
-        self.assertEqual(1, written["sessions_activities"])
-        self.assertEqual(1, written["sessions_partial"])
-        self.assertEqual(1, written["calendar_events"])
         self.assertEqual([], written["lint_warnings"])
 
         meta, _body = store.read_report(self.report("2026-08-09"))
-        self.assertEqual(["CAL-aabbccddeeff"], meta["calendar_event_ids"])
+        self.assertEqual({"day", "status", "generated_at", "recorded_at"}, set(meta))
         self.assertEqual("recorded", written["status"])
         self.assertEqual("recorded", meta["status"])
         self.assertTrue(meta["recorded_at"])
+        self.assertIsNone(written["updated_at"])
         self.assertEqual(0, self.run_cli("validate", check=False).returncode)
 
         wrong_day = self.run_cli("begin", "--day", "2026-08-10")
@@ -1017,20 +897,18 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
         self.assertEqual("recorded", settled["status"])
         self.assertIsNone(settled["superseded"])
 
-    def test_answers_replace_the_prose_and_keep_evidence_and_the_old_text(self):
+    def test_answers_replace_the_prose_stamp_updated_at_and_keep_the_old_text(self):
         scan_id = self._commit_sessions_scan()
-        cal_scan = self._commit_calendar_scan()
         self.run_cli("begin", "--day", "2026-08-09")
         self._write(
             "# 当日概览\n\n接入完成。\n\n## 待回答\n\n- 需求评审去了没有？\n",
-            "--sessions-scan-id", scan_id, "--calendar-scan-id", cal_scan["scan_id"],
-            "--unresolved", "1",
+            "--sessions-scan-id", scan_id,
         )
-        before = self.report().read_bytes()
         first_meta, _body = store.read_report(self.report())
+        before = self.report().read_bytes()
 
         # Two answers in a row land within the same second.
-        first = json.loads(self._write("# 当日概览\n\n第一次改。\n", "--unresolved", "0").stdout)
+        first = json.loads(self._write("# 当日概览\n\n第一次改。\n").stdout)
         second = json.loads(self._write("# 当日概览\n\n第二次改。\n").stdout)
 
         self.assertEqual(before, Path(first["superseded"]).read_bytes())
@@ -1038,8 +916,14 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
         self.assertEqual(2, len(store.superseded_paths(self.reports_root, date(2026, 8, 9))))
         meta, body = store.read_report(self.report())
         self.assertIn("第二次改", body)
-        self.assertEqual("0", meta["unresolved"])
-        self.assertEqual({**first_meta, "unresolved": "0"}, meta)
+        self.assertEqual(
+            {"day", "status", "generated_at", "recorded_at", "updated_at"},
+            set(meta),
+        )
+        self.assertEqual(first_meta["generated_at"], meta["generated_at"])
+        self.assertEqual(first_meta["recorded_at"], meta["recorded_at"])
+        self.assertTrue(meta["updated_at"])
+        self.assertEqual(meta["updated_at"], second["updated_at"])
         self.assertEqual(0, self.run_cli("validate", check=False).returncode)
 
     def test_recorded_day_never_falls_back_to_a_draft(self):
@@ -1048,7 +932,7 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
         self._write("# 当日概览\n\n接入完成。\n", "--sessions-scan-id", scan_id)
         before = self.report().read_bytes()
 
-        for arguments in (("--activity-id", ACTIVITY_1), ("--sessions-scan-id", scan_id, "--draft")):
+        for arguments in (("--draft",), ("--sessions-scan-id", scan_id, "--draft")):
             with self.subTest(arguments=arguments):
                 refused = self._write("# 当日概览\n\n改写。\n", *arguments, check=False)
                 self.assertEqual(1, refused.returncode)

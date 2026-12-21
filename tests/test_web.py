@@ -36,8 +36,6 @@ def write_report(reports_root: Path, day_text: str = "2026-08-29") -> Path:
     day = date.fromisoformat(day_text)
     store.ensure_daily_dir(reports_root)
     meta = store.skeleton(day, "2026-08-30T09:00:00+08:00")
-    meta["sessions_activities"] = 2
-    meta["work_events"] = 1
     path = store.report_path(reports_root, day)
     store.write_report(path, meta, "## 概览\n\n今天完成了只读 Web 工作台。\n")
     return path
