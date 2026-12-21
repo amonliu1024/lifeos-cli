@@ -52,19 +52,28 @@ def _excerpt(text: str, head: int, tail: int = 0) -> Dict[str, Any]:
     return {"text": kept, "text_chars": len(text), "truncated": True}
 
 
-def _line(value: Any) -> str:
-    """One bounded line that keeps both ends: a command starts it, its error ends it."""
-
+def _line(value: Any, limit: int = LINE_CHARS) -> str:
     text = " ".join(str(value or "").split())
-    if len(text) <= LINE_CHARS:
-        return text
-    half = LINE_CHARS // 2
-    return f"{text[:half]}…{text[-half:]}"
+    return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def _listed(values: Iterable[Any], limit: int = MAX_LISTED) -> Tuple[List[str], int]:
-    lines = list(dict.fromkeys(line for line in map(_line, values) if line))
-    return lines[:limit], max(0, len(lines) - limit)
+def _failure(value: Any) -> str:
+    """``<command>: failed: <reason>`` as what ran and why, not how it was typed."""
+
+    command, separator, reason = " ".join(str(value or "").split()).partition(": failed: ")
+    if not separator:
+        return _line(command)
+    labels, _ = action_labels(f"{command}: failed")
+    return f"{'、'.join(labels) or _line(command, 60)}：{_line(reason, 120)}"
+
+
+def _listed(lines: Iterable[str]) -> Tuple[List[str], int]:
+    unique = list(dict.fromkeys(line for line in lines if line))
+    return unique[:MAX_LISTED], max(0, len(unique) - MAX_LISTED)
+
+
+def _is_approval_delegation(value: Mapping[str, Any]) -> bool:
+    return is_allow_approval_verdict(value.get("result")) or _is_mechanism_delegation(value)
 
 
 def _relative(path: str, workspace: Any) -> str:
@@ -96,11 +105,11 @@ def _actions(item: Mapping[str, Any]) -> Dict[str, Any]:
             entry["calls"] += 1
             if status in _STATUS_KEYS:
                 entry[_STATUS_KEYS[status]] += 1
-    verifications, more_verifications = _listed(evidence.get("verifications") or [])
-    failures, more_failures = _listed(evidence.get("failures") or [])
+    verifications, more_verifications = _listed(map(_line, evidence.get("verifications") or []))
+    failures, more_failures = _listed(map(_failure, evidence.get("failures") or []))
     others = [_relative(str(value), workspace) for value in evidence.get("other_targets") or []]
     delegations = [value for value in item.get("delegations") or [] if isinstance(value, Mapping)]
-    real = [value for value in delegations if not _is_mechanism_delegation(value)]
+    real = [value for value in delegations if not _is_approval_delegation(value)]
     return {
         "changed_targets": [_relative(str(value), workspace) for value in evidence.get("changed_targets") or []],
         "commands": [{"label": label, **counts} for label, counts in commands.items()],
@@ -155,7 +164,7 @@ def _turn(item: Mapping[str, Any], project_map: ProjectMap) -> Dict[str, Any]:
         "ended_at": _local_iso(item["ended_at"]),
         "duration_seconds": (_epoch_ms(str(item["ended_at"])) - _epoch_ms(str(item["started_at"]))) // 1000,
         "messages": [_message(block, program_thread) for block in asked],
-        "interrupts": _listed((item.get("execution_evidence") or {}).get("user_interrupts") or [])[0],
+        "interrupts": _listed(map(_line, (item.get("execution_evidence") or {}).get("user_interrupts") or []))[0],
         "reply": reply,
         "actions": _actions(item),
         "turn_completion": item.get("turn_completion"),
@@ -274,8 +283,11 @@ def _render_turn(day: date, turn: Mapping[str, Any], previous: Optional[Mapping[
         flags.append("被中断" if turn["turn_completion"] == "interrupted_with_result" else "未完成")
     if turn["content_completeness"] != "complete":
         flags.append(f"内容 {turn['content_completeness']}")
+    # The id is long and only needed to fetch what this turn left out.
+    if any(part["truncated"] for part in (*turn["messages"], *filter(None, [turn["reply"]]))):
+        flags.append(f"有截断，全文 {turn['slice_id']}")
     lines.append(" · ".join([
-        f"### {_clock(turn['started_at'], day)}", _duration(turn["duration_seconds"]), *flags, turn["slice_id"],
+        f"### {_clock(turn['started_at'], day)}", _duration(turn["duration_seconds"]), *flags,
     ]))
     for message in turn["messages"]:
         who = "本人" if message["by"] == "self" else "程序代发"

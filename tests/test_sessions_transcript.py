@@ -95,7 +95,7 @@ class TranscriptTest(unittest.TestCase):
         )
         self.assertEqual(1, actions["read_only_calls"])
         self.assertEqual(["npm test: passed"], actions["verifications"])
-        self.assertEqual(["git push origin main: failed: permission denied"], actions["failures"])
+        self.assertEqual(["git push origin：permission denied"], actions["failures"])
         text = render_transcript(page)
         for expected in ("本人 10:05：把导出按钮加上，先别推送", "〔全文 808 字〕", "git push origin（失败 1）", item["slice_id"]):
             self.assertIn(expected, text)
@@ -116,12 +116,19 @@ class TranscriptTest(unittest.TestCase):
             turn("relayed", 0, "[T3 Code: 代发]\n审一下", "审完", origin="agent"),
             turn("sub-agent", 1, "去查三个仓库", "查完", conversation="child", source_meta={"thread_source": "subagent"}),
             turn("allowed", 2, "审批材料", '{"outcome":"allow"}', conversation="review-1", source_meta=reviewer),
+            turn("parent", 4, "继续", delegations=[
+                {"agent_id": "r-1", "status": "completed", "task": "审批材料", "result": '{"outcome":"allow"}'},
+                {"agent_id": "w-1", "status": "completed", "task": "查资料", "result": "三个仓库都查完了"},
+            ], source_meta={"thread_source": "automation"}),
             turn("denied", 3, "审批材料", '{"outcome":"deny","rationale":"会改生产"}', conversation="review-2", source_meta=reviewer),
         )
         page = build_transcript(self.store, DAY)
         self.assertEqual({"program"}, {message["by"] for item in page["turns"] for message in item["messages"]})
         # A passing review is counted; a refusal is something the day should show.
-        self.assertEqual((4, 3, 1), (page["slice_total"], page["turn_total"], page["approval_reviews"]))
+        self.assertEqual((5, 4, 1), (page["slice_total"], page["turn_total"], page["approval_reviews"]))
+        [parent] = [item["actions"] for item in page["turns"] if item["actions"]["delegations"]]
+        self.assertEqual(["w-1"], [value["agent"] for value in parent["delegations"]])
+        self.assertEqual(1, parent["omitted"]["approval_reviews"])
         self.assertIn("会改生产", render_transcript(page))
         self.assertNotIn("本人 ", render_transcript(page))
 
