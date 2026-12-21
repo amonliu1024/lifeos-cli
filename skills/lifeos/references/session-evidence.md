@@ -11,7 +11,7 @@
 ## 渐进深读
 
 1. **先读全天对话稿**：`lab lifeos sessions transcript --day <YYYY-MM-DD>`，按页尾 `--offset` 读到最后一页。每一轮都在，不抽样；自动审批放行的复核线程只计数，其余轮次按会话分组完整呈现。
-2. **定向检索**：按关键词、来源、项目或会话筛选时，用 `lab lifeos sessions list --from <from> --to <to> [--source ...] [--project ...] [--query <词>] --json`。
+2. **定向检索**：按关键词、来源、会话或目录筛选时，用 `lab lifeos sessions list --from <from> --to <to> [--source ...] [--conversation ...] [--workspace ...] [--query <词>] --json`，时间要带时区。
 3. **单轮深读**：答复被截断，或某轮承载终态结果、验证、矛盾与中断边界时，用 `lab lifeos sessions show <slice-id> --json` 查看该轮完整文本、工具调用状态与验证摘要。
 4. 次要工作在行动、结果和边界已经成立后停止；信息不足时保留证据缺口，不得从邻近轮次或 Agent 自述中臆补。
 

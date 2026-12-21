@@ -9,7 +9,7 @@ description: 读取或更新 LifeOS 私有工作账本，记录、补记或修�
 
 ## 固定入口与边界
 
-先运行 `command -v lifeos` 和 `lab lifeos capabilities --json`。参数和子命令以对应 `--help` 为准；能力报告为 `disabled` 或 `unavailable` 的可选分支直接跳过并说明原因，不用猜测路径或创建替代入口。CLI 不可用时报告阻塞，不创建替代账本，也不直接编辑 Runtime。
+先运行 `command -v lab` 和 `lab lifeos capabilities --json`。参数和子命令以对应 `--help` 为准；能力报告为 `disabled` 或 `unavailable` 的可选分支直接跳过并说明原因，不用猜测路径或创建替代入口。CLI 不可用时报告阻塞，不创建替代账本，也不直接编辑 Runtime。
 
 Runtime authority 默认位于 `~/.local/share/amon-lab/data/lifeos/`，私人配置位于 `~/.local/share/amon-lab/config/lifeos/config.json`。若 `~/.local/share/amon-lab/config/lifeos/agent-profile.md` 存在，可把它作为用户称呼、输出偏好、日报关注视角和本地工作习惯的个人补充；它不属于本 Skill、不得进入仓库，也不能扩大写入或外部操作授权。
 
