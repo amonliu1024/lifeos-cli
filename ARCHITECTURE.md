@@ -106,6 +106,8 @@ Project Catalog 扫描全部配置根，不跟随符号链接，也不从 Work �
 
 Git 仓库不登记：Catalog 遍历时遇到 `.git` 目录就算一个检出（`.git` 是文件的 worktree 与 submodule 不算），`repo_key` 是目录名，归属取最近的项目清单。`git scan` 只读本地历史，只收作者邮箱与该仓 `user.email` 一致的提交，按 `(repo_key, commit_id)` 去重存入 `git_commits`，支持通过 `lab lifeos git list --from ... --to ...` 跨日按时间窗口或项目检索；两个在采集的检出同名时，这一项记为失败并写明两个路径；发现根没扫完整时整次拒绝，避免漏仓。
 
+同事的提交不进证据库，由 `lab lifeos git activity` 现查：最多四个仓并行 `git fetch`，不等待口令输入，单仓 60 秒超时，再读本地与远端跟踪分支上所有人的提交。这是 Git 模块唯一联系远端的入口，只更新远端跟踪引用，不改工作区和本地分支。拉取失败时恢复原有的 `FETCH_HEAD`，让代码更新时间保持为上次成功拉取的时间。
+
 DChat 的 `p2p / extp2p` 私聊全部进入正文采集；`channel / extchannel` 只有 VID 至少由一份当前有效项目清单声明时进入。多个项目声明同一 VID 时只采集一次，索引保留全部项目关联；VID 从全部清单退出只停止后续正文读取，既有记录继续保留。`dchat groups add/delete` 直接改对应项目的清单：登记前从 DChat 会话目录确认 VID 是群聊并取群名，写入时锁项目根目录、校验后原子替换。群首次登记时补采最近 30 天的消息，已登记的群用 `dchat groups backfill` 补；补采只写会话与消息，不记 `scan_runs`，因为一条扫描记录代表窗口内全部会话都读过。会话元数据每个会话只留最新一行（`dchat_conversations`），消息正文经 `zlib` 压缩按 `(conversation_id, message_id)` 去重存于 `dchat_messages`，支持任意时间窗口 `index` 与 `pack` 查询。
 
 DChat Service 负责最多三路会话读取，同一会话的窗口拆分保持顺序执行；工作线程返回独立结果，主流程按目录顺序汇总并上报进度，整轮结束后由 Store 在事务内统一写入 `evidence.sqlite`。会话目录里最后一条消息早于窗口起点的会话不读；如果全部会话都因此跳过，目录可能还没刷新，Service 会重读目录两次，仍是全部跳过就把这次扫描记为 `failed`（`all_conversations_skipped`），不更新任何会话。CLI 将进度写入 stderr，最终输出格式保持不变。

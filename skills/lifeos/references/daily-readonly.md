@@ -25,6 +25,7 @@
 3. **补原始证据（日报未覆盖或需核对原话/提交时）**：
    - 会话全文检索：`lab lifeos sessions list --query <词> [--from <ISO> --to <ISO>] --json`，定位后 `sessions show <slice-id> --json`。
    - 本人提交：`lab lifeos git list [--from <ISO> --to <ISO>] [--project <key>] --json`。
+   - 同事提交、核对项目进度：`lab lifeos git activity --project <key> --from <日期> --to <日期>`，先拉最新代码再按人列出，不归档。回答时写明各仓代码更新到何时；标了「拉取失败」的仓只能说「截至某时没看到」，不能说没有提交。提交只证明写了代码，不证明已测试或上线。
    - DChat / 日历：按缩小后的时间窗查 `dchat index` / `pack` 或 `calendar index`。
 
 ## 回答边界

@@ -22,7 +22,7 @@ description: 读写 LifeOS 私有工作账本、上下班时间与请假，生�
 | 盘点 `（lifeos关注）` 标记或处理项目 CURRENT 联动候选 | 读取 [`references/current-sync.md`](references/current-sync.md)；候选经本人确认后转 Work 写入分支 |
 | 查询、补记或修改上下班时间与请假 | `lab lifeos company-time show YYYY-MM-DD` 核对；写入用 `lab lifeos company-time set YYYY-MM-DD [--start HH:MM] [--end ...] [--leave full\|am\|pm\|none]`，跨天下班填实际日期和时间。不记请假原因，不从空白推断请假 |
 | 生成、补写或重做日报，或回答日报短清单（如「1 去了，2–3 可以，4 不跟」） | 并行读取 [`references/daily.md`](references/daily.md) 和 [`references/daily-writing-guide.md`](references/daily-writing-guide.md) |
-| 只读问某一天做了什么，或跨日回查某项目/某人/某决定 | 读取 [`references/daily-readonly.md`](references/daily-readonly.md)，零写入 |
+| 只读问某一天做了什么，跨日回查某项目/某人/某决定，或核对项目进度与同事提交 | 读取 [`references/daily-readonly.md`](references/daily-readonly.md)，零写入 |
 | 生成、补写、重做或确认周/月/季/半年/年报 | 读取 [`references/periodic.md`](references/periodic.md)，只消费已落定日报（`recorded` / `confirmed`） |
 | 为项目创建、补充、归档或校验 `lifeos-project.json`，查看、登记或移除项目群聊 | 读取 [`references/project.md`](references/project.md) |
 | 备份证据库、镜像推送、打开工作台或清理旧稿快照 | 本机备份：`lab lifeos backup [--if-older 7] [--to DIR]`；镜像推送：先 `lab lifeos push -n` 预览，经明确授权再 `lab lifeos push`；本地工作台：`lab lifeos web serve --open`；清理旧稿快照：先 `lab lifeos reports prune`，本人确认后加 `--apply` |

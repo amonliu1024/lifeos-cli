@@ -304,7 +304,7 @@ class GitScanner:
                 return base
             mine = own_email(root, self.runner).casefold()
             # HEAD covers detached worktrees; --branches covers local branches but
-            # excludes remote refs.
+            # excludes remote refs. Colleagues' commits are read live by ``activity``.
             for commit in read_commits(root, window, ["HEAD", "--branches"], self.runner):
                 email = commit.pop("author_email")
                 commit.pop("author")

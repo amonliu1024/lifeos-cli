@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from lifeos_config.core import ConfigError
 from lifeos_projects.catalog import ProjectCatalog, discover_projects
 
+from .activity import read_activity
 from .core import GitEvidenceError, GitScanner, GitWindow
 from .repositories import collected_repositories, discovered_repositories
 from .store import GitStore, GitStoreError
@@ -106,6 +107,69 @@ def command_list(args: Any) -> None:
     _emit(args, payload, lines)
 
 
+FRESHNESS_LABELS = {
+    "fetched": "刚拉取，代码更新到 {updated_to}",
+    "not_fetched": "没有拉取，代码停在 {updated_to}",
+    "fetch_failed": "拉取失败，代码停在 {updated_to}：{error}",
+    "local_only": "没有远端，只有本机的提交",
+    "unreadable": "读取失败：{error}",
+}
+
+
+def _activity_lines(payload: Dict[str, Any]) -> List[str]:
+    if not payload["repositories"]:
+        return [f"{payload['project_key']} 的目录下没有代码仓。"]
+    lines = ["代码更新情况："]
+    for row in payload["repositories"]:
+        label = FRESHNESS_LABELS[row["freshness"]].format(
+            updated_to=row["updated_to"] or "不明时间（没有成功拉取的记录）",
+            error=row["error"],
+        )
+        lines.append(f"- {row['repo_key']} · 提交 {row['commits']} · {label}")
+    failed = payload["summary"]["repos_failed"]
+    if failed:
+        lines.append(f"! 有 {failed} 个仓不是最新代码，不能据此判断没有新提交。")
+    if not payload["commits"]:
+        lines += ["", "已有代码里，这段时间没有提交。" if failed else "这段时间没有提交。"]
+        return lines
+    lines += ["", "按人汇总："]
+    lines += [
+        f"- {item['author']} · {item['commits']} 次 · 最近 {item['last_committed_at']}"
+        f" · {'、'.join(item['repositories'])}"
+        for item in payload["authors"]
+    ]
+    lines += ["", "提交："]
+    lines += [
+        f"{item['committed_at']} · {item['author']} · {'、'.join(item['repositories'])}"
+        f" · {item['sha'][:8]} · {(item['commit_message'].splitlines() or ['（无说明）'])[0]}"
+        for item in payload["commits"]
+    ]
+    return lines
+
+
+def command_activity(args: Any) -> None:
+    catalog = _catalog()
+    try:
+        window = GitWindow.from_values(args.from_value, args.to_value)
+        repositories = discovered_repositories(catalog)
+    except (GitEvidenceError, ValueError) as exc:
+        _fail(str(exc))
+    project = catalog.by_key.get(args.project)
+    if project is None:
+        _fail(f"找不到这个项目：{args.project}；用 lab lifeos project discover 查看现有项目")
+    payload = {
+        "project_key": project.project_key,
+        **read_activity(
+            [item for item in repositories if Path(item.root).is_relative_to(project.root)],
+            window,
+            fetch=not args.no_fetch,
+        ),
+    }
+    _emit(args, payload, _activity_lines(payload))
+    if not payload["complete"]:
+        raise SystemExit(1)
+
+
 def command_scans(args: Any) -> None:
     try:
         if (args.from_value is None) != (args.to_value is None):
@@ -186,7 +250,7 @@ def register_git_parser(domains: Any, data_dir: Path) -> None:
         help="读取本地 Git 提交作为日报辅助证据",
         description=(
             "自动发现项目目录下的 Git 仓库，把本人的提交归档进统一本地证据库；"
-            "同事的提交不归档。只读取本地历史，不写 Work。"
+            "同事的提交用 activity 拉最新代码现查，不归档。不写 Work。"
         ),
         epilog=(
             "仓库不需要登记，名字就是目录名；已归档项目的仓库不再采集。"
@@ -221,6 +285,22 @@ def register_git_parser(domains: Any, data_dir: Path) -> None:
     command.add_argument("--repo-key", dest="repo_key", help="按 repo_key 过滤")
     _add_json(command)
     command.set_defaults(handler=command_list)
+
+    command = commands.add_parser(
+        "activity",
+        help="拉取最新代码，列出一个项目里所有人的提交（不归档）",
+        description=(
+            "核对进度时用：先对项目目录下的每个仓库执行 git fetch，再列出窗口内所有人的提交，"
+            "并注明每个仓库的代码更新到何时。不改工作区和本地分支，不写证据库。"
+            "有仓库拉取失败时照常列出已有提交、标明失败，并以退出码 1 结束。"
+        ),
+    )
+    command.add_argument("--project", required=True, metavar="KEY", help="项目的 project_key；项目群包含其下所有子项目")
+    command.add_argument("--from", dest="from_value", required=True, help="窗口起点（YYYY-MM-DD 或带时区 ISO）")
+    command.add_argument("--to", dest="to_value", required=True, help="窗口终点，不含（YYYY-MM-DD 或带时区 ISO）")
+    command.add_argument("--no-fetch", action="store_true", help="不拉取，只看本机已有的代码")
+    _add_json(command)
+    command.set_defaults(handler=command_activity)
 
     command = commands.add_parser("scans", help="列出已写入的 Git 扫描记录")
     command.add_argument("--from", dest="from_value", help="精确窗口起点")

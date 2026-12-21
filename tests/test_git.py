@@ -74,6 +74,20 @@ class GitCLITest(unittest.TestCase):
         extra = [f"--author={author[0]} <{author[1]}>"] if author else []
         self.run_git("-C", path, "commit", *extra, "-m", message, "-m", "Synthetic body", env=env)
 
+    def shared_repository(self, path):
+        """A checkout tracking a bare remote, plus a colleague's clone of that remote."""
+
+        remote = self.remotes / f"{path.name}.git"
+        self.run_git("init", "--bare", remote)
+        self.checkout(path)
+        self.commit(path, "mine", "2026-08-15T09:00:00+08:00")
+        self.run_git("-C", path, "remote", "add", "origin", remote)
+        self.run_git("-C", path, "push", "--quiet", "-u", "origin", "main")
+        colleague = self.remotes / f"{path.name}-colleague"
+        self.run_git("clone", "--quiet", remote, colleague)
+        self.identify(colleague, COLLEAGUE)
+        return remote, colleague
+
     def run_lifeos(self, *arguments, check=True):
         return subprocess.run(
             [sys.executable, str(SCRIPT), *map(str, arguments)],
@@ -180,6 +194,62 @@ class GitCLITest(unittest.TestCase):
             self.run_json("git", "scan", *WINDOW)
         self.assertEqual(1, self.run_json("git", "list", *WINDOW)["total"])
         self.assertEqual(2, self.run_json("git", "scans")["total"])
+
+    def test_activity_fetches_and_attributes_everyone_in_a_project_and_its_children(self):
+        group = self.project("group")
+        repository = group / "app"
+        _remote, colleague = self.shared_repository(repository)
+        self.commit(colleague, "theirs", "2026-08-15T10:00:00+08:00")
+        self.run_git("-C", colleague, "push", "--quiet")
+        child = self.checkout(self.project("child", parent=group) / "child-app")
+        self.commit(child, "child work", "2026-08-15T11:00:00+08:00")
+        self.commit(self.checkout(self.project("other") / "other-app"), "unrelated")
+        before = self.run_git("-C", repository, "rev-parse", "HEAD").stdout
+
+        stale = self.run_json("git", "activity", "--project", "group", *WINDOW, "--no-fetch")
+        self.assertEqual({"not_fetched", "local_only"}, {item["freshness"] for item in stale["repositories"]})
+        self.assertEqual(2, stale["summary"]["commits"])
+
+        payload = self.run_json("git", "activity", "--project", "group", *WINDOW)
+
+        self.assertTrue(payload["complete"])
+        self.assertEqual(
+            {"app": "fetched", "child-app": "local_only"},
+            {item["repo_key"]: item["freshness"] for item in payload["repositories"]},
+        )
+        self.assertEqual(
+            {"Synthetic User": 2, "Colleague": 1},
+            {item["author"]: item["commits"] for item in payload["authors"]},
+        )
+        self.assertEqual(
+            ["mine", "theirs", "child work"],
+            [item["commit_message"].splitlines()[0] for item in payload["commits"]],
+        )
+        self.assertEqual(before, self.run_git("-C", repository, "rev-parse", "HEAD").stdout)
+        self.assertFalse((self.data_dir / "evidence.sqlite").exists())
+
+    def test_activity_never_presents_a_failed_fetch_as_no_commits(self):
+        remote, _colleague = self.shared_repository(self.project("alpha") / "app")
+        self.run_lifeos("git", "activity", "--project", "alpha", *WINDOW)
+        os.utime(self.projects_root / "alpha" / "app" / ".git" / "FETCH_HEAD", (1_786_700_000, 1_786_700_000))
+        fetched_at = self.run_json("git", "activity", "--project", "alpha", *WINDOW, "--no-fetch")[
+            "repositories"][0]["updated_to"]
+        shutil.rmtree(remote)
+
+        for _attempt in range(2):
+            result = self.run_lifeos(
+                "git", "activity", "--project", "alpha",
+                "--from", "2026-08-20", "--to", "2026-08-21", check=False,
+            )
+            self.assertEqual(1, result.returncode)
+            self.assertIn(f"拉取失败，代码停在 {fetched_at}", result.stdout)
+            self.assertIn("不能据此判断没有新提交", result.stdout)
+            self.assertNotIn("\n这段时间没有提交。", result.stdout)
+
+    def test_activity_rejects_an_unknown_project(self):
+        result = self.run_lifeos("git", "activity", "--project", "nope", *WINDOW, check=False)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("找不到这个项目：nope", result.stderr)
 
 
 if __name__ == "__main__":

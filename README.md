@@ -108,6 +108,8 @@ Work 的当前事实保存在 `$LIFEOS_HOME/work/entries.json`，只有按天记
 
 Sessions、Git、DChat 和 Calendar 四类证据全部只读来源，统一写入本机单一私有数据库 `$LIFEOS_HOME/evidence.sqlite`（WAL 模式、属主 `0600` 权限、正文载荷 `zlib` 压缩），既不改动来源，也不写入 Work，且不随 `lab lifeos push` 离开本机。Sessions 适配器只读来源文件；Git 仓库在发现项目时一并找到，不需要登记，名字就是目录名；`git scan` 只读本地历史，按仓库的 `user.email` 留下本人的提交，可用 `lab lifeos git list --from ... --to ...` 跨日检索；DChat 群聊只在当前有效 `lifeos-project.json` 的 `sources.dchat.groups` 中声明时读取正文。Calendar 只读日程并保存私有快照，出席规则只存本人说过的，支持任意时间窗口查询。各来源的采集窗口、列表与 JSON 输出以 `lab lifeos sessions/git/dchat/calendar --help` 为准。
 
+同事的提交不归档。核对进度时用 `lab lifeos git activity --project KEY --from ... --to ...`，它先对项目下每个仓库执行 `git fetch`，再按人列出所有提交，并写明每个仓库的代码更新到何时；拉取失败会标出来并以退出码 1 结束，不会显示成没有提交。
+
 要读某一天到底说了什么、做了什么，用 `lab lifeos sessions transcript --day YYYY-MM-DD`：当天每一轮都在，不抽样，按会话分组给出本人说的话、中断、最终答复开头、动作清单和时间。一页放不下时，按页尾的 `--offset` 接着读。超长粘贴保留开头和结尾，答复保留前 600 字，都注明原长，需要看某一轮的完整文本和工具摘要时用该轮的 Slice ID 执行 `lab lifeos sessions show <slice-id>`。按关键词检索历史会话轮次用 `lab lifeos sessions list --query <关键词>`。
 
 `lab lifeos dchat scan` 最多同时读取三个会话；扫描进度输出到 stderr，包含完成数、失败与部分缺失数、总耗时和正在读取的会话耗时。`--json` 的 stdout 仍只返回最终扫描结果。
