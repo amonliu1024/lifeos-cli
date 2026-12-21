@@ -1,69 +1,57 @@
-# Project 数字化工作流
+# 项目清单
 
-通过项目根 `lifeos-project.json` 记录 LifeOS 与项目工作区需要共同识别的身份、在用状态和核心协作入口。文件由项目单边维护，LifeOS、Sessions、DChat 只读取，不复制这些字段。
+项目根的 `lifeos-project.json` 记录项目身份、在用状态、核心群聊和 Cooper 核心入口。文件归项目所有，LifeOS 直接读取，不另存一份。
 
-## 写入门槛与边界
+## 写入前提
 
-只有本人明确要求为项目创建、更新或校验 LifeOS 清单时才写项目工作区。先读取目标目录适用的 `AGENTS.md` 和现有清单；`scope` 使用该项目治理口径中的 `project` 或 `project-group`，但不增加自动同步或额外读取链路。
+只有本人明确要求创建、修改或校验清单时才写。先读目标目录适用的 `AGENTS.md` 和现有清单；项目名称、标识、范围、群或链接有一项拿不准就先问，不从文件名或旧记录猜。
 
-新建清单一律用 `lab lifeos project init`，不手写 JSON。清单只允许以下精确结构：
+能用命令写的都用命令，参数以 `--help` 为准：
 
-```json
-{
-  "schema_version": 1,
-  "project_key": "stable-project-key",
-  "name": "项目规范名称",
-  "aliases": [],
-  "scope": "project",
-  "status": "active",
-  "sources": {
-    "dchat": {
-      "groups": [
-        {"vid": "123456", "name": "群名", "description": "与项目的关系"}
-      ]
-    },
-    "cooper": {
-      "resources": [
-        {"link": "https://cooper.didichuxing.com/...", "name": "资源名", "description": "为什么是项目核心入口"}
-      ]
-    }
-  }
-}
-```
+| 要做的事 | 命令 |
+| --- | --- |
+| 新建清单 | `lab lifeos project init <项目根> --name "规范名称" [--key KEY] [--alias 别名] [--scope project-group]` |
+| 查群聊 | `lab lifeos dchat groups list [--project KEY] [--query 群名或群ID]` |
+| 登记群聊 | `lab lifeos dchat groups add <群ID> --project KEY --description "群与项目的关系"` |
+| 补采群聊 | `lab lifeos dchat groups backfill <群ID>` |
+| 移除群聊 | `lab lifeos dchat groups delete <群ID> --project KEY` |
+| 查 Cooper 入口 | `lab lifeos project cooper list [--project KEY] [--query "名称、资源ID或链接"]` |
+| 登记 Cooper 入口 | `lab lifeos project cooper add "<链接>" --project KEY --name "资源名" --description "为什么是核心入口"` |
+| 移除 Cooper 入口 | `lab lifeos project cooper delete "<链接>" --project KEY` |
+| 改名称、别名、范围或归档 | 没有命令，只改清单里的 `name`、`aliases`、`scope`、`status`，改完校验 |
 
-不增加 `content_scope`、`since`、类型枚举、同步状态或其他推导字段。`scope` 只允许 `project` / `project-group`；`project_group` 不属于 v1 合同，发现后报告校验失败，不做转换。
+改已登记的群说明或 Cooper 名称、说明时，先 `delete` 再 `add`。链接一律加引号，否则带 `?` 的链接会被 zsh 拦下。
 
-`status` 只有 `active`（在用）和 `archived`（已归档），必填，由本人决定，不从目录位置、提交频率或 `CURRENT.md` 推断。归档的项目仍认得名字，历史照常可查，只是不再采集它的群聊和提交；项目暂停仍写 `active`，原因留在项目自己的状态文档。代码仓不写进清单，按目录自动发现。
+## 字段判断
 
-## 来源准入
+- **`project_key`**：小写 kebab-case，默认取目录名。Work 记录靠它挂项目，定下后不改，项目搬迁也不改。
+- **`scope`**：按项目治理口径写 `project` 或 `project-group`。
+- **`status`**：`active`（在用）或 `archived`（已归档），由本人决定，不从目录位置、提交频率或 `CURRENT.md` 推断。归档后名字和历史照常可查，不再采集群聊和提交；项目暂停仍写 `active`。
+- 代码仓按目录自动发现，不写进清单；也不增加其他字段。
 
-`sources.dchat.groups` 只维护与项目持续协作强相关的群聊。群聊一律用命令维护，不手改 JSON：
+## 哪些来源可以登记
 
-- 查看：`lab lifeos dchat groups list [--project KEY] [--query 群名关键词或群ID] [--json]`，一个群一行，列出全部所属项目。
-- 登记：`lab lifeos dchat groups add <群ID> --project KEY --description "群与项目的关系"`，群名和会话类型由命令向 DChat 核实，并补采最近 30 天的消息，更早的不补。
-- 补采：`lab lifeos dchat groups backfill <群ID>`，给已登记的群补最近 30 天的消息，`add` 提示没补全时也用它重跑；重复执行不会产生重复消息。
-- 移除：`lab lifeos dchat groups delete <群ID> --project KEY`，只动指定项目，已采集的消息保留。
+登记和移除都要本人明确给出项目与对象。说明只写它与项目的稳定关系。
 
-登记和移除都要本人明确给出群与项目；一个群属于多个项目时逐个执行。不维护单聊，也不把临时讨论群自动提升为核心群。`description` 只说明该群与项目的稳定关系。
+**群聊**：只收与项目持续协作强相关的群，不收单聊，临时讨论群不自动提升。一个群属于多个项目时逐个执行。群名由命令向 DChat 核实，首次登记会补采最近 30 天的消息；提示没补全时用 `backfill` 重跑，不会产生重复消息。
 
-`sources.cooper.resources` 统一承载协同文档、知识页面、协同表格和空间，不按资源类型拆字段。只纳入项目级核心入口，例如项目整体空间、需求/功能大盘、整体计划或唯一核心页面。普通 PRD、会议纪要、阶段材料、子目录和“某个库里所有文档”均不进入。判断不出读者会用它完成哪个项目级动作时保持不写。
+**Cooper**：只收读者会反复打开、用来完成项目级动作的入口，说不出是什么动作就不登记。
 
-每条来源都逐项判断；同一资源只写一处。名称和说明以当前已核实事实为准，不从文件名或旧记录猜测。
+| 收 | 不收 |
+| --- | --- |
+| 项目整体空间或知识库；与其他项目共用空间时，本项目的专属目录 | 专属目录下面的子目录、「某个库里所有文档」 |
+| 需求或功能大盘、整体计划、唯一核心页面 | 普通 PRD、会议纪要、阶段材料 |
+
+登记前做两件事：用 `cooper list --query <资源ID>` 查有没有登记过，同一资源只写一处；用 `$smartwork-cli` 打开链接核对标题，因为 `cooper add` 只检查链接格式，登记成功不代表链接能打开。没有 `$smartwork-cli` 或无权访问时，以本人给的名称为准，并在回复里说明没有核对。
 
 ## 执行顺序
 
-1. 确认项目根、当前 `AGENTS.md` scope、规范名称、别名和稳定 `project_key`。
-2. 只读核实候选 DChat 群与 Cooper 核心入口；删除单聊、普通材料和整库枚举。
-3. 没有清单时用命令创建，项目目录须已存在：
+1. 确认项目根、规范名称、标识和范围。没有清单就 `init`，目录须已存在。报清单已存在、标识或名称重复时停下来核对，不删旧清单，也不换名绕过。
+2. 按上面的标准逐条登记群聊和 Cooper 入口。
+3. 运行 `lab lifeos project validate <项目根>`，失败时只修清单。
+4. 运行 `lab lifeos project discover --json`，确认标识唯一且没有错误。项目不在发现范围内时，经本人授权再运行 `lab lifeos config project-root add <稳定上级目录>`。
+5. 项目搬迁后重新发现即可，不用改账本；用 `lab lifeos git repos list` 确认代码仓归属。
 
-   ```bash
-   lab lifeos project init <项目根> --name "项目规范名称" [--key KEY] [--alias 别名]... [--scope project-group]
-   ```
+清单只管 LifeOS 认得这个项目；README、AGENTS 等项目文档由 `$project-governance` 负责，项目状态由 `$project-management` 负责，不顺手改。
 
-   `--key` 省略时取目录名，`--scope` 省略时为 `project`。名称、标识和范围拿不准时先问本人。命令报清单已存在、标识或名称重复时停下来核对，不删旧清单、不改名绕过。它只建清单；README、AGENTS 等项目文档由 `$project-governance` 负责。
-4. 群聊用 `dchat groups add/delete`；Cooper 入口、名称、别名和归档状态没有命令，最小更新清单里的对应字段。不顺手改项目状态文档。
-5. 运行 `lab lifeos project validate <项目根>`；失败时只修清单，不绕过 Schema。
-6. 运行 `lab lifeos project discover --json`，确认该 `project_key` 在已配置发现根中唯一有效；未覆盖项目根时，只有本人明确授权维护本机发现范围后才运行 `lab lifeos config project-root add <稳定上级目录>`。
-7. 项目搬迁时保持键不变并重新发现即可，不需要改账本。用 `lab lifeos git repos list` 确认它的代码仓归属正确，用 `lab lifeos dchat groups list --project <project_key> --json` 确认群聊。
-
-完成标准：清单位于正确项目根、精确通过校验并在 Catalog 中唯一可见；只含已核实的身份与状态、核心群聊和核心 Cooper 入口；LifeOS 没有第二份项目内容需要维护。
+✓ 清单校验通过，在发现结果中唯一可见，登记的群聊和 Cooper 入口都经 `list` 回读确认。

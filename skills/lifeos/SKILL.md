@@ -1,6 +1,6 @@
 ---
 name: lifeos
-description: 读写 LifeOS 私有工作账本、上下班时间与请假，生成/补写/重做日报并处理短清单回答，跨日回查历史记录，生成或确认周期报，维护项目清单 lifeos-project.json，以及执行本机备份、镜像推送与工作台维护。涉及我的待办、随记、疑问、洞见、日报、周期报或上班簿时使用。
+description: 读写 LifeOS 私有工作账本、上下班时间与请假，生成/补写/重做日报并处理短清单回答，跨日回查历史记录，生成或确认周期报，维护项目清单 lifeos-project.json（含项目群聊与 Cooper 入口），以及执行本机备份、镜像推送与工作台维护。涉及我的待办、随记、疑问、洞见、日报、周期报或上班簿时使用。
 ---
 
 # LifeOS
@@ -24,7 +24,7 @@ description: 读写 LifeOS 私有工作账本、上下班时间与请假，生�
 | 生成、补写或重做日报，或回答日报短清单（如「1 去了，2–3 可以，4 不跟」） | 并行读取 [`references/daily.md`](references/daily.md) 和 [`references/daily-writing-guide.md`](references/daily-writing-guide.md) |
 | 只读问某一天做了什么，跨日回查某项目/某人/某决定，或核对项目进度与同事提交 | 读取 [`references/daily-readonly.md`](references/daily-readonly.md)，零写入 |
 | 生成、补写、重做或确认周/月/季/半年/年报 | 读取 [`references/periodic.md`](references/periodic.md)，只消费已落定日报（`recorded` / `confirmed`） |
-| 为项目创建、补充、归档或校验 `lifeos-project.json`，查看、登记或移除项目群聊 | 读取 [`references/project.md`](references/project.md) |
+| 为项目创建、修改、归档或校验 `lifeos-project.json`，查看、登记或移除项目群聊与 Cooper 核心入口 | 读取 [`references/project.md`](references/project.md) |
 | 备份证据库、镜像推送、打开工作台或清理旧稿快照 | 本机备份：`lab lifeos backup [--if-older 7] [--to DIR]`；镜像推送：先 `lab lifeos push -n` 预览，经明确授权再 `lab lifeos push`；本地工作台：`lab lifeos web serve --open`；清理旧稿快照：先 `lab lifeos reports prune`，本人确认后加 `--apply` |
 
 ## 组合顺序与完成标准

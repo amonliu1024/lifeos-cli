@@ -26,6 +26,7 @@
 ### 新增
 
 - `lab lifeos project init [目录] --name 名称` 为新项目创建 `lifeos-project.json`，不用再手写 JSON。标识默认取目录名，可用 `--key`、`--alias`、`--scope` 指定；已有清单不覆盖，标识或名称与现有项目（含已归档）重复时拒绝；目录不在发现范围内时提示加入发现根。
+- `lab lifeos project cooper list|add|delete` 查看、登记和移除项目的 Cooper 核心入口，不用再手改 `lifeos-project.json`。`list` 可按 `--project` 或 `--query`（名称、资源 ID 或链接）筛选；`add` 检查链接格式和重复，不访问 Cooper；`delete` 只移除登记。
 - `lab lifeos git activity --project KEY --from ... --to ...` 核对项目进度：先拉取项目下每个仓库的最新代码，再按人列出所有提交，并写明每个仓库的代码更新到何时。拉取失败会标明并以退出码 1 结束；`--no-fetch` 只看本机已有代码。结果不归档。
 - `lab lifeos dchat groups list|add|backfill|delete` 查看、登记、补采和移除项目群聊，不用再手改 `lifeos-project.json`。`list` 列出每个群和所属项目，可按 `--project` 或 `--query` 筛选；`add` 从 DChat 读取群名并确认是群聊，再补采最近 30 天的消息；`backfill` 给已登记的群单独补采，也用于补采中断后重跑；`delete` 只移除指定项目的登记，已采集的消息保留。
 - `lab lifeos backup` 在本机另存一份证据库（会话、聊天、提交与日程），默认放在 `~/Backups/amon-lab/lifeos/`。每份都先通过完整性检查，保留最近两份和记录最全的一份；`--if-older DAYS` 让它在最近一份满几天后才备，`--to` 可换到外接硬盘等其他目录。

@@ -1,4 +1,4 @@
-"""Public ``lab lifeos project`` commands: create, validate and discover manifests."""
+"""Public ``lab lifeos project`` commands for project manifests and their Cooper entries."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Any
 from lifeos_config.core import ConfigError, load_config
 
 from .catalog import discover_projects, init_project
+from .cooper import add_resource, delete_resource, list_resources
 from .manifest import SCOPES, ProjectManifestError, load_manifest, resolve_manifest_path
 
 
@@ -97,12 +98,69 @@ def command_validate(args: Any) -> None:
         )
 
 
+def _emit_resource(args: Any, payload: dict[str, Any], message: str) -> None:
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    print(message)
+    if payload["other_projects"]:
+        print(f"同时登记在：{'、'.join(payload['other_projects'])}")
+
+
+def command_cooper_list(args: Any) -> None:
+    try:
+        catalog = discover_projects(load_config())
+        rows = list_resources(catalog, project_key=args.project, query=args.query)
+    except (ConfigError, ProjectManifestError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    findings = [item.to_dict() for item in catalog.hard_findings]
+    if args.json:
+        payload = {"resources": rows, "total": len(rows), "findings": findings}
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    for item in findings:
+        print(f"提示：{item['message']}，这部分 Cooper 入口没有列出。", file=sys.stderr)
+    for row in rows:
+        print(f"{row['name']} · {row['project_key']} · {row['link']}\n  {row['description']}")
+    if not rows:
+        print("没有符合条件的已登记 Cooper 入口。")
+
+
+def command_cooper_add(args: Any) -> None:
+    try:
+        payload = add_resource(
+            discover_projects(load_config()),
+            args.project,
+            link=args.link,
+            name=args.name,
+            description=args.description,
+        )
+    except (ConfigError, ProjectManifestError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    _emit_resource(args, payload, f"已登记：{payload['name']} · {payload['link']} → {args.project}")
+
+
+def command_cooper_delete(args: Any) -> None:
+    try:
+        payload = delete_resource(
+            discover_projects(load_config()), args.project, link=args.link
+        )
+    except (ConfigError, ProjectManifestError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    _emit_resource(
+        args, payload, f"已从 {args.project} 移除：{payload['name']} · {payload['link']}（Cooper 上的内容不受影响）"
+    )
+
+
 def register_project_parser(domains: Any) -> None:
     project = domains.add_parser(
         "project",
-        help="创建、校验和发现项目工作区的 LifeOS 清单",
+        help="创建、校验和发现项目清单，维护项目的 Cooper 入口",
         description=(
-            "创建、校验或发现项目根 lifeos-project.json；该文件只保存项目身份、在用或归档状态与核心 "
+            "创建、校验或发现项目根 lifeos-project.json，维护其中的 Cooper 入口；该文件只保存项目身份、在用或归档状态与核心 "
             "DChat/Cooper 资源，进展仍写在项目自己的文档里。"
         ),
     )
@@ -139,5 +197,33 @@ def register_project_parser(domains: Any) -> None:
     )
     command.add_argument("--json", action="store_true")
     command.set_defaults(handler=command_discover)
+
+    cooper = commands.add_parser(
+        "cooper",
+        help="查看、登记或移除项目的 Cooper 核心入口（只写 lifeos-project.json，不改 Cooper）",
+    )
+    cooper_commands = cooper.add_subparsers(dest="cooper_command", required=True)
+    command = cooper_commands.add_parser("list", help="列出已登记的 Cooper 入口和所属项目（只读）")
+    command.add_argument("--project", metavar="KEY", help="只看某个项目")
+    command.add_argument("--query", metavar="词", help="按名称关键词、资源 ID 或链接筛选")
+    command.add_argument("--json", action="store_true")
+    command.set_defaults(handler=command_cooper_list)
+    command = cooper_commands.add_parser(
+        "add",
+        help="把一个 Cooper 链接登记到项目",
+        description="只检查链接格式和是否重复，不访问 Cooper；链接能否打开、名称是否准确由登记的人核实。",
+    )
+    command.add_argument("link", metavar="LINK", help="Cooper 链接，请加引号")
+    command.add_argument("--project", metavar="KEY", required=True)
+    command.add_argument("--name", required=True, help="资源名称")
+    command.add_argument("--description", required=True, help="为什么是项目的核心入口，一句话")
+    command.add_argument("--json", action="store_true")
+    command.set_defaults(handler=command_cooper_add)
+    command = cooper_commands.add_parser("delete", help="从一个项目移除 Cooper 入口登记")
+    command.add_argument("link", metavar="LINK", help="已登记的完整链接，请加引号")
+    command.add_argument("--project", metavar="KEY", required=True)
+    command.add_argument("--json", action="store_true")
+    command.set_defaults(handler=command_cooper_delete)
+
 
 __all__ = ["register_project_parser"]

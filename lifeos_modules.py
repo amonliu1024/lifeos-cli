@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 ROOT_DESCRIPTION = "LifeOS CLI：本地运行的个人工作系统，用子弹笔记的方式记录工作，由 Agent 起草日报和周期复盘。"
 ROOT_EPILOG = """领域边界：
-  project  创建、校验和发现项目工作区的 lifeos-project.json；不写 Private Runtime。
+  project  创建、校验和发现项目工作区的 lifeos-project.json，维护其中的 Cooper 入口；不改 Cooper，不写 Private Runtime。
   work     个人工作记录（按天记的每一笔：• 待办、– 随记、? 疑问、! 洞见，都可以挂在项目上）；查询与写入都在此域。
   company-time  上班簿，按日期记录个人的上下班时间和请假时段。
   sessions 只读 Agent 应用来源，维护私有派生索引；不写来源日志、Work 或日报。

@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
+from lifeos_projects.cooper import add_resource, delete_resource, list_resources
 from lifeos_projects.groups import add_group, delete_group, list_groups
 from lifeos_projects.manifest import ProjectManifestError, load_manifest, normalize_manifest
 from lifeos_config.core import default_payload, normalize_config
@@ -300,6 +301,73 @@ class ProjectGroupsTest(unittest.TestCase):
             list(pool.map(lambda vid: add_group(catalog, "alpha", vid=vid, name=vid, description="协作"), vids))
         groups = load_manifest(self.path("alpha"))["sources"]["dchat"]["groups"]
         self.assertEqual({"123456", *vids}, {item["vid"] for item in groups})
+
+
+class ProjectCooperTest(unittest.TestCase):
+    LINK = "https://cooper.didichuxing.com/docs2/sheet/789?sheetId=MODOC"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        for key, status in (("alpha", "active"), ("beta", "archived")):
+            (self.root / key).mkdir()
+            self.path(key).write_text(
+                json.dumps(
+                    manifest(project_key=key, name=key, aliases=[], status=status, sources={}),
+                    ensure_ascii=False, indent=2,
+                ) + "\n",
+                encoding="utf-8",
+            )
+
+    def path(self, key):
+        return self.root / key / "lifeos-project.json"
+
+    def catalog(self):
+        payload = default_payload()
+        payload["modules"]["projects"]["roots"] = [str(self.root)]
+        return discover_projects(normalize_config(payload, self.root / "config.json", exists=True))
+
+    def add(self, key, link=LINK, name="需求大盘", description="需求总入口"):
+        return add_resource(self.catalog(), key, link=link, name=name, description=description)
+
+    def test_added_entry_is_listed_by_project_name_id_and_link(self):
+        self.assertEqual([], self.add("alpha")["other_projects"])
+        self.assertEqual(["alpha"], self.add("beta", name="Plan")["other_projects"])
+        def keys(**filters):
+            return [row["project_key"] for row in list_resources(self.catalog(), **filters)]
+        self.assertEqual(["alpha", "beta"], keys())
+        self.assertEqual(["alpha"], keys(project_key="alpha"))
+        self.assertEqual(["beta"], keys(query="plan"))
+        self.assertEqual(["alpha", "beta"], keys(query="789"))
+        self.assertEqual(["alpha", "beta"], keys(query=self.LINK))
+        with self.assertRaisesRegex(ProjectManifestError, "没有找到项目：gamma"):
+            keys(project_key="gamma")
+
+    def test_delete_removes_only_the_named_project_and_link(self):
+        self.add("alpha")
+        self.add("alpha", link="https://cooper.didichuxing.com/didocs/456", name="整体计划")
+        self.add("beta")
+        removed = delete_resource(self.catalog(), "alpha", link=self.LINK)
+        self.assertEqual(("需求大盘", ["beta"]), (removed["name"], removed["other_projects"]))
+        self.assertEqual(
+            [("alpha", "整体计划"), ("beta", "需求大盘")],
+            [(row["project_key"], row["name"]) for row in list_resources(self.catalog())],
+        )
+
+    def test_rejected_changes_leave_the_file_untouched(self):
+        self.add("alpha")
+        before = self.path("alpha").read_bytes()
+        for message, arguments in (
+            ("已登记", {}),
+            ("Cooper", {"link": "https://example.com/sheet/1"}),
+            ("非空字符串", {"link": "https://cooper.didichuxing.com/didocs/456", "description": " "}),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ProjectManifestError, message):
+                self.add("alpha", **arguments)
+        with self.assertRaisesRegex(ProjectManifestError, "登记它的项目：alpha"):
+            delete_resource(self.catalog(), "beta", link=self.LINK)
+        self.assertEqual(before, self.path("alpha").read_bytes())
 
 
 if __name__ == "__main__":
