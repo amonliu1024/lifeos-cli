@@ -136,9 +136,11 @@ def _activity_lines(payload: Dict[str, Any]) -> List[str]:
     if not payload["commits"]:
         lines += ["", "已有代码里，这段时间没有提交。" if failed else "这段时间没有提交。"]
         return lines
+    names = [item["author"] for item in payload["authors"]]
     lines += ["", "按人汇总："]
     lines += [
-        f"- {item['author']} · {item['commits']} 次 · 最近 {item['last_committed_at']}"
+        f"- {item['author']}{'（' + item['author_email'] + '）' if names.count(item['author']) > 1 else ''}"
+        f" · {item['commits']} 次 · 最近 {item['last_committed_at']}"
         f" · {'、'.join(item['repositories'])}"
         for item in payload["authors"]
     ]
