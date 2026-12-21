@@ -37,7 +37,8 @@
 `sources.dchat.groups` 只维护与项目持续协作强相关的群聊。群聊一律用命令维护，不手改 JSON：
 
 - 查看：`lab lifeos dchat groups list [--project KEY] [--query 群名关键词或群ID] [--json]`，一个群一行，列出全部所属项目。
-- 登记：`lab lifeos dchat groups add <群ID> --project KEY --description "群与项目的关系"`，群名和会话类型由命令向 DChat 核实；登记前的消息不会自动补采。
+- 登记：`lab lifeos dchat groups add <群ID> --project KEY --description "群与项目的关系"`，群名和会话类型由命令向 DChat 核实，并补采最近 30 天的消息，更早的不补。
+- 补采：`lab lifeos dchat groups backfill <群ID>`，给已登记的群补最近 30 天的消息，`add` 提示没补全时也用它重跑；重复执行不会产生重复消息。
 - 移除：`lab lifeos dchat groups delete <群ID> --project KEY`，只动指定项目，已采集的消息保留。
 
 登记和移除都要本人明确给出群与项目；一个群属于多个项目时逐个执行。不维护单聊，也不把临时讨论群自动提升为核心群。`description` 只说明该群与项目的稳定关系。

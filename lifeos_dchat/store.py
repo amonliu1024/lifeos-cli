@@ -78,80 +78,13 @@ class DChatStore:
         try:
             with self.db.connect_write() as conn:
                 for conversation in result.get("conversations") or []:
-                    cid = conversation.get("conversation_id")
-                    if not cid:
+                    written = self._write_conversation(conn, conversation, scan_id, observed_at)
+                    if written is None:
                         continue
-                    cid_str = str(cid)
-                    metadata = dict(conversation.get("metadata") or {})
-                    conv_type = str(conversation.get("type") or "")
-                    scope = str(conversation.get("scope") or "")
-                    conv_status = str(conversation.get("status") or "")
-                    conv_warnings = list(conversation.get("warnings") or [])
-                    for warning in conv_warnings:
-                        scan_warnings.append(f"{cid_str}: {warning}")
-                    meta_blob = {
-                        "metadata": metadata,
-                        "scope": scope,
-                        "status": conv_status,
-                        "warnings": conv_warnings,
-                        "scan_id": scan_id,
-                    }
-                    conn.execute(
-                        """
-                        INSERT INTO dchat_conversations(
-                            conversation_id, type, name, meta_json, updated_at
-                        ) VALUES (?, ?, ?, ?, ?)
-                        ON CONFLICT(conversation_id) DO UPDATE SET
-                            type = excluded.type,
-                            name = COALESCE(excluded.name, dchat_conversations.name),
-                            meta_json = excluded.meta_json,
-                            updated_at = excluded.updated_at
-                        """,
-                        (
-                            cid_str,
-                            conv_type,
-                            _extract_name(metadata),
-                            json.dumps(meta_blob, ensure_ascii=False, sort_keys=True),
-                            observed_at,
-                        ),
+                    scan_warnings.extend(
+                        f"{written['conversation_id']}: {warning}" for warning in written["warnings"]
                     )
-                    message_count = 0
-                    for item in conversation.get("messages") or []:
-                        key = str(item["message_key"])
-                        payload = item["payload"]
-                        occurred_at = str(item.get("occurred_at") or "")
-                        sender = _extract_sender(payload) if isinstance(payload, Mapping) else None
-                        conn.execute(
-                            """
-                            INSERT INTO dchat_messages(
-                                message_id, conversation_id, occurred_at,
-                                sender, payload_zlib, observed_at
-                            ) VALUES (?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(message_id) DO UPDATE SET
-                                conversation_id = excluded.conversation_id,
-                                occurred_at = excluded.occurred_at,
-                                sender = excluded.sender,
-                                payload_zlib = excluded.payload_zlib,
-                                observed_at = excluded.observed_at
-                            """,
-                            (
-                                key,
-                                cid_str,
-                                occurred_at,
-                                sender,
-                                compress_json(payload),
-                                observed_at,
-                            ),
-                        )
-                        message_count += 1
-                    conversations_out.append({
-                        "conversation_id": cid_str,
-                        "type": conv_type,
-                        "scope": scope,
-                        "status": conv_status,
-                        "warnings": conv_warnings,
-                        "messages": message_count,
-                    })
+                    conversations_out.append(written)
                 self.db.record_scan_run(
                     conn,
                     scan_id=scan_id,
@@ -177,6 +110,113 @@ class DChatStore:
             "conversations": conversations_out,
             "warnings": source_warnings,
             "summary": summary,
+        }
+
+    def write_backfill(self, conversation: Mapping[str, Any]) -> Dict[str, Any]:
+        """Store one group's history without a scan run.
+
+        A scan run claims that every conversation in its window was read, which a
+        single-group backfill cannot claim.
+        """
+
+        cid = str(conversation["conversation_id"])
+        backfill_id = "DCHATBACKFILL-" + uuid.uuid4().hex[:8]
+
+        def stored(conn: Any) -> int:
+            return int(conn.execute(
+                "SELECT COUNT(*) FROM dchat_messages WHERE conversation_id = ?", (cid,)
+            ).fetchone()[0])
+
+        try:
+            with self.db.connect_write() as conn:
+                before = stored(conn)
+                written = self._write_conversation(conn, conversation, backfill_id, now_iso())
+                added = stored(conn) - before
+        except EvidenceDBError as exc:
+            raise DChatStoreError(str(exc)) from exc
+        return {
+            "status": written["status"],
+            "window": dict(conversation["window"]),
+            "messages": written["messages"],
+            "added": added,
+            "warnings": written["warnings"],
+        }
+
+    @staticmethod
+    def _write_conversation(
+        conn: Any, conversation: Mapping[str, Any], run_id: str, observed_at: str
+    ) -> Optional[Dict[str, Any]]:
+        cid = conversation.get("conversation_id")
+        if not cid:
+            return None
+        cid_str = str(cid)
+        metadata = dict(conversation.get("metadata") or {})
+        conv_type = str(conversation.get("type") or "")
+        scope = str(conversation.get("scope") or "")
+        conv_status = str(conversation.get("status") or "")
+        conv_warnings = list(conversation.get("warnings") or [])
+        meta_blob = {
+            "metadata": metadata,
+            "scope": scope,
+            "status": conv_status,
+            "warnings": conv_warnings,
+            "scan_id": run_id,
+        }
+        conn.execute(
+            """
+            INSERT INTO dchat_conversations(
+                conversation_id, type, name, meta_json, updated_at
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(conversation_id) DO UPDATE SET
+                type = excluded.type,
+                name = COALESCE(excluded.name, dchat_conversations.name),
+                meta_json = excluded.meta_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                cid_str,
+                conv_type,
+                _extract_name(metadata),
+                json.dumps(meta_blob, ensure_ascii=False, sort_keys=True),
+                observed_at,
+            ),
+        )
+        message_count = 0
+        for item in conversation.get("messages") or []:
+            key = str(item["message_key"])
+            payload = item["payload"]
+            occurred_at = str(item.get("occurred_at") or "")
+            sender = _extract_sender(payload) if isinstance(payload, Mapping) else None
+            conn.execute(
+                """
+                INSERT INTO dchat_messages(
+                    message_id, conversation_id, occurred_at,
+                    sender, payload_zlib, observed_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(message_id) DO UPDATE SET
+                    conversation_id = excluded.conversation_id,
+                    occurred_at = excluded.occurred_at,
+                    sender = excluded.sender,
+                    payload_zlib = excluded.payload_zlib,
+                    observed_at = excluded.observed_at
+                """,
+                (
+                    key,
+                    cid_str,
+                    occurred_at,
+                    sender,
+                    compress_json(payload),
+                    observed_at,
+                ),
+            )
+            message_count += 1
+        return {
+            "conversation_id": cid_str,
+            "type": conv_type,
+            "scope": scope,
+            "status": conv_status,
+            "warnings": conv_warnings,
+            "messages": message_count,
         }
 
     def read_scan(self, scan_id: str) -> Dict[str, Any]:

@@ -33,6 +33,7 @@ MAX_MISSING_TIME_DETAILS = 8
 SCAN_CONCURRENCY = 3
 PROGRESS_INTERVAL_SECONDS = 5
 INVENTORY_RETRY_DELAYS = (5, 15)
+BACKFILL_WINDOW = timedelta(days=30)
 ALL_SKIPPED_WARNING = "all_conversations_skipped"
 
 
@@ -231,6 +232,22 @@ class DChatService:
                 "skipped_before_window": skipped_before_window,
             },
         }
+
+    def backfill(self, chat: Mapping[str, Any]) -> Dict[str, Any]:
+        """Read the last 30 days of one group, outside any scan window."""
+
+        now = datetime.now(UTC)
+        window = TimeWindow(now - BACKFILL_WINDOW, now)
+        row = {
+            "conversation_id": conversation_id(chat),
+            "type": conversation_type(chat),
+            "scope": "collect_body",
+            "status": "complete",
+            "warnings": [],
+            "metadata": dict(chat),
+            "messages": [],
+        }
+        return {**self._read_conversation(row, window), "window": window.to_dict()}
 
     def _read_conversation(self, row: Dict[str, Any], window: TimeWindow) -> Dict[str, Any]:
         # Workers own their result; only the caller aggregates progress and rows.

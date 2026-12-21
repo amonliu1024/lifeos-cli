@@ -861,9 +861,13 @@ class DChatCLITest(unittest.TestCase):
             self.run_lifeos(*command)
             self.assertFalse((self.data_dir / "evidence.sqlite").exists(), command)
 
-    def use_chat_directory(self, chats):
-        directory = Path(self.temporary.name) / "chats.json"
-        directory.write_text(json.dumps({"ok": True, "data": {"chats": chats}}), encoding="utf-8")
+    def use_chat_directory(self, chats, messages=()):
+        """Serve these chats; every message query returns the same messages and no threads."""
+
+        directory = Path(self.temporary.name) / "dws.json"
+        directory.write_text(json.dumps({"ok": True, "data": {
+            "chats": chats, "messages": list(messages), "threads": [],
+        }}), encoding="utf-8")
         self.wrapper.write_text(
             f"#!/usr/bin/env bash\nfor last; do true; done\ncp '{directory}' \"$last\"\n", encoding="utf-8"
         )
@@ -887,6 +891,42 @@ class DChatCLITest(unittest.TestCase):
         last = self.run_lifeos("dchat", "groups", "delete", "456", "--project", "beta").stdout
         self.assertIn("不再采集", last)
         self.assertEqual(1, json.loads(self.run_lifeos("dchat", "groups", "list", "--json").stdout)["total"])
+
+    def test_groups_add_backfills_history_and_backfill_recovers_a_failed_one(self):
+        chat = {"vchannel_id": "456", "type": "channel", "name": "Synthetic Ops"}
+        history = [message("old-1", "2026-08-21T01:00:00+00:00", "synthetic history")]
+        add = ("dchat", "groups", "add", "456", "--project", "alpha", "--description", "值班协作")
+        backfill = ("dchat", "groups", "backfill", "456")
+
+        self.use_chat_directory([chat])
+        reading = self.wrapper.read_text(encoding="utf-8")
+        self.wrapper.write_text(
+            reading.replace("for last;", "[[ \"$*\" == *+dump-by-chat* ]] && { echo 权限不足 >&2; exit 1; }\nfor last;"),
+            encoding="utf-8",
+        )
+        self.assertIn("还没登记", self.run_lifeos(*backfill, check=False).stderr)
+        incomplete = self.run_lifeos(*add, check=False)
+        self.assertEqual(1, incomplete.returncode)
+        self.assertIn("已登记：Synthetic Ops", incomplete.stdout)
+        self.assertIn("history_forbidden", incomplete.stdout)
+        self.assertIn("dchat groups backfill 456", incomplete.stdout)
+
+        self.use_chat_directory([chat], history)
+        first = json.loads(self.run_lifeos(*backfill, "--json").stdout)["backfill"]
+        self.assertEqual(("complete", 1, 1), (first["status"], first["messages"], first["added"]))
+        start, end = (datetime.fromisoformat(first["window"][key]) for key in ("from", "to"))
+        self.assertEqual(30, (end - start).days)
+        self.assertIn("新增 0 条", self.run_lifeos(*backfill).stdout)
+
+        # One group's history must not make those days look fully scanned.
+        self.assertEqual(0, json.loads(self.run_lifeos("dchat", "scans", "--json").stdout)["total"])
+        indexed = json.loads(self.run_lifeos(
+            "dchat", "index", "--from", "2026-08-21", "--to", "2026-08-22", "--json",
+        ).stdout)
+        self.assertEqual("unknown", indexed["source_status"])
+        self.assertEqual([("456", 1, [])], [
+            (row["conversation_id"], row["messages"], row["warnings"]) for row in indexed["conversations"]
+        ])
 
     def test_groups_add_rejects_what_dchat_cannot_confirm(self):
         manifest = Path(self.temporary.name) / "alpha" / "lifeos-project.json"

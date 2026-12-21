@@ -208,22 +208,39 @@ def command_groups_list(args: Any) -> None:
     )
 
 
-def _live_group_name(vid: str) -> str:
-    """Confirm the VID is a group the local DChat client can see and return its name."""
+def _live_group(vid: str) -> tuple[DwsDChatAdapter, Dict[str, Any]]:
+    """Confirm the VID is a named group the local DChat client can see."""
 
     config = load_config(allow_missing=False)
     if not config.dchat.enabled:
         raise ConfigError("DChat 未启用；先运行 lab lifeos dchat configure")
-    chats = DwsDChatAdapter(str(config.dchat.dws_wrapper)).list_chats()
-    chat = next((item for item in chats if conversation_id(item) == vid), None)
+    client = DwsDChatAdapter(str(config.dchat.dws_wrapper))
+    chat = next((item for item in client.list_chats() if conversation_id(item) == vid), None)
     if chat is None:
         raise DChatError(f"D-Chat 会话目录里没有这个群：{vid}")
     if conversation_type(chat) not in GROUP_TYPES:
         raise DChatError(f"这个会话不是群聊，不能登记到项目：{vid}（{conversation_type(chat)}）")
-    name = str(chat.get("name") or "").strip()
-    if not name:
+    if not str(chat.get("name") or "").strip():
         raise DChatError(f"D-Chat 没有返回群名：{vid}")
-    return name
+    return client, dict(chat)
+
+
+def _backfill(args: Any, client: DwsDChatAdapter, chat: Dict[str, Any]) -> tuple[Dict[str, Any], str]:
+    """Collect one group's recent history and describe the outcome in one line."""
+
+    try:
+        payload = _store(args).write_backfill(DChatService(client, set()).backfill(chat))
+    except DChatStoreError as exc:
+        payload = {"status": "failed", "warnings": [str(exc)]}
+    if payload["status"] == "complete":
+        return payload, (
+            f"已补采最近 30 天（{payload['window']['from'][:10]} 起）的消息：共 {payload['messages']} 条，"
+            f"新增 {payload['added']} 条。"
+        )
+    return payload, (
+        f"最近 30 天的消息没补全（{'、'.join(payload['warnings'])}）；"
+        f"稍后重跑 lab lifeos dchat groups backfill {conversation_id(chat)}"
+    )
 
 
 def command_groups_add(args: Any) -> None:
@@ -233,21 +250,41 @@ def command_groups_add(args: Any) -> None:
         shared = _group_projects(catalog, args.vid)
         if args.project in shared:
             raise ProjectManifestError(f"{args.project} 已登记这个群：{args.vid}")
-        name = _live_group_name(args.vid)
+        client, chat = _live_group(args.vid)
+        name = str(chat["name"]).strip()
         path = add_group(
             catalog, args.project, vid=args.vid, name=name, description=args.description
         )
     except (ConfigError, DChatClientError, DChatError, ProjectManifestError) as exc:
         _fail(str(exc))
     lines = [f"已登记：{name} · {args.vid} → {args.project}"]
+    backfill = None
     if shared:
-        lines.append(f"同时登记在：{'、'.join(shared)}")
+        lines.append(f"同时登记在：{'、'.join(shared)}，消息已在采集。")
     else:
-        lines.append("之后的扫描会采集这个群；登记前的消息不会自动补采，需要时用 dchat scan 重扫对应日期。")
+        backfill, line = _backfill(args, client, chat)
+        lines.append(line)
     _emit(args, {
         "vid": args.vid, "name": name, "project_key": args.project,
-        "manifest_path": path, "other_projects": shared,
+        "manifest_path": path, "other_projects": shared, "backfill": backfill,
     }, lines)
+    if backfill and backfill["status"] != "complete":
+        raise SystemExit(1)
+
+
+def command_groups_backfill(args: Any) -> None:
+    try:
+        if not _group_projects(discover_projects(), args.vid):
+            raise ProjectManifestError(
+                f"这个群还没登记到任何项目：{args.vid}；用 lab lifeos dchat groups add 登记时会一并补采"
+            )
+        client, chat = _live_group(args.vid)
+    except (ConfigError, DChatClientError, DChatError, ProjectManifestError) as exc:
+        _fail(str(exc))
+    backfill, line = _backfill(args, client, chat)
+    _emit(args, {"vid": args.vid, "name": chat["name"], "backfill": backfill}, [f"{chat['name']}：{line}"])
+    if backfill["status"] != "complete":
+        raise SystemExit(1)
 
 
 def command_groups_delete(args: Any) -> None:
@@ -364,7 +401,7 @@ def register_dchat_parser(domains: Any, data_dir: Path) -> None:
 
     groups = commands.add_parser(
         "groups",
-        help="查看、登记或移除项目群聊（写入项目的 lifeos-project.json，不改 DChat）",
+        help="查看、登记、补采或移除项目群聊（登记写入项目的 lifeos-project.json，不改 DChat）",
     )
     group_commands = groups.add_subparsers(dest="group_command", required=True)
     command = group_commands.add_parser("list", help="列出已登记的群聊和所属项目（只读）")
@@ -372,12 +409,16 @@ def register_dchat_parser(domains: Any, data_dir: Path) -> None:
     command.add_argument("--query", metavar="词", help="按群名关键词或完整群 ID 筛选")
     _json(command)
     command.set_defaults(handler=command_groups_list)
-    command = group_commands.add_parser("add", help="把一个群登记到项目；群名从 DChat 读取")
+    command = group_commands.add_parser("add", help="把一个群登记到项目并补采最近 30 天的消息；群名从 DChat 读取")
     command.add_argument("vid", metavar="VID", help="群 ID")
     command.add_argument("--project", metavar="KEY", required=True)
     command.add_argument("--description", required=True, help="群与项目的稳定关系，一句话")
     _json(command)
     command.set_defaults(handler=command_groups_add)
+    command = group_commands.add_parser("backfill", help="补采一个已登记群最近 30 天的消息（写入归档）")
+    command.add_argument("vid", metavar="VID", help="群 ID")
+    _json(command)
+    command.set_defaults(handler=command_groups_backfill)
     command = group_commands.add_parser("delete", help="从一个项目移除群聊登记；已采集的消息保留")
     command.add_argument("vid", metavar="VID", help="群 ID")
     command.add_argument("--project", metavar="KEY", required=True)
