@@ -46,7 +46,7 @@ $LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
 | 数据 | 唯一 Owner | 写入路径 |
 | --- | --- | --- |
 | 当前发布行为与 Schema | 仓库代码和文档 | 经审查的 Git 变更 |
-| 项目身份与来源链接 | 项目根 `lifeos-project.json` | 项目维护者写入，再执行 `lab lifeos project validate` |
+| 项目身份与来源链接 | 项目根 `lifeos-project.json` | 群聊用 `lab lifeos dchat groups add/delete`，其余由项目维护者写入，再执行 `lab lifeos project validate` |
 | 项目发现范围 | 私有配置 `modules.projects` | `lab lifeos config project-root` |
 | 当前项目目录 | 动态 Project Catalog | 只读完整扫描；不持久化为第二事实源 |
 | 已启用模块、Git 仓库清单与本机路径 | 私有配置 | `lab lifeos config` 或模块配置命令（含 `lab lifeos git repo-add/update/delete`） |
@@ -105,7 +105,7 @@ Project Catalog 扫描全部配置根，不跟随符号链接，也不从 Work �
 
 Git 注册的本地仓库统一保存在私有配置 `config.json` 的 `modules.git.repositories` 中；扫描结果按 `(repo_key, commit_id)` 去重存入 `git_commits`，支持通过 `lab lifeos git list --from ... --to ...` 跨日按时间窗口或项目检索。
 
-DChat 的 `p2p / extp2p` 私聊全部进入正文采集；`channel / extchannel` 只有 VID 至少由一份当前有效项目清单声明时进入。多个项目声明同一 VID 时只采集一次，索引保留全部项目关联；VID 从全部清单退出只停止后续正文读取，既有记录继续保留。会话元数据每个会话只留最新一行（`dchat_conversations`），消息正文经 `zlib` 压缩按 `(conversation_id, message_id)` 去重存于 `dchat_messages`，支持任意时间窗口 `index` 与 `pack` 查询。
+DChat 的 `p2p / extp2p` 私聊全部进入正文采集；`channel / extchannel` 只有 VID 至少由一份当前有效项目清单声明时进入。多个项目声明同一 VID 时只采集一次，索引保留全部项目关联；VID 从全部清单退出只停止后续正文读取，既有记录继续保留。`dchat groups add/delete` 直接改对应项目的清单：登记前从 DChat 会话目录确认 VID 是群聊并取群名，写入时锁项目根目录、校验后原子替换。会话元数据每个会话只留最新一行（`dchat_conversations`），消息正文经 `zlib` 压缩按 `(conversation_id, message_id)` 去重存于 `dchat_messages`，支持任意时间窗口 `index` 与 `pack` 查询。
 
 DChat Service 负责最多三路会话读取，同一会话的窗口拆分保持顺序执行；工作线程返回独立结果，主流程按目录顺序汇总并上报进度，整轮结束后由 Store 在事务内统一写入 `evidence.sqlite`。CLI 将进度写入 stderr，最终输出格式保持不变。
 

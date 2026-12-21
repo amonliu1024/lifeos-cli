@@ -34,7 +34,13 @@
 
 ## 来源准入
 
-`sources.dchat.groups` 只维护与项目持续协作强相关的群聊。通过 DChat 当前会话信息核实 `vid`、群名和会话类型后写入；不维护单聊，也不把临时讨论群自动提升为核心群。`description` 只说明该群与项目的稳定关系。
+`sources.dchat.groups` 只维护与项目持续协作强相关的群聊。群聊一律用命令维护，不手改 JSON：
+
+- 查看：`lab lifeos dchat groups list [--project KEY] [--query 群名关键词或群ID] [--json]`，一个群一行，列出全部所属项目。
+- 登记：`lab lifeos dchat groups add <群ID> --project KEY --description "群与项目的关系"`，群名和会话类型由命令向 DChat 核实；登记前的消息不会自动补采。
+- 移除：`lab lifeos dchat groups delete <群ID> --project KEY`，只动指定项目，已采集的消息保留。
+
+登记和移除都要本人明确给出群与项目；一个群属于多个项目时逐个执行。不维护单聊，也不把临时讨论群自动提升为核心群。`description` 只说明该群与项目的稳定关系。
 
 `sources.cooper.resources` 统一承载协同文档、知识页面、协同表格和空间，不按资源类型拆字段。只纳入项目级核心入口，例如项目整体空间、需求/功能大盘、整体计划或唯一核心页面。普通 PRD、会议纪要、阶段材料、子目录和“某个库里所有文档”均不进入。判断不出读者会用它完成哪个项目级动作时保持不写。
 
@@ -44,10 +50,10 @@
 
 1. 确认项目根、当前 `AGENTS.md` scope、规范名称、别名和稳定 `project_key`。
 2. 只读核实候选 DChat 群与 Cooper 核心入口；删除单聊、普通材料和整库枚举。
-3. 创建或最小更新项目根 `lifeos-project.json`，不顺手改项目状态文档。
+3. 群聊用 `dchat groups add/delete`，其余字段创建或最小更新项目根 `lifeos-project.json`，不顺手改项目状态文档。
 4. 运行 `lab lifeos project validate <项目根>`；失败时只修清单，不绕过 Schema。
 5. 运行 `lab lifeos project discover --json`，确认该 `project_key` 在已配置发现根中唯一有效；未覆盖项目根时，只有本人明确授权维护本机发现范围后才运行 `lab lifeos config project-root add <稳定上级目录>`。
 6. 若该项目尚未进入 Work 且本人同时授权个人跟踪，运行 `lab lifeos work project-track --project-key <project_key> --source <依据>`。项目搬迁不更新 Work 路径；保持键不变并重新发现即可。
-7. 回读 `lab lifeos work projects --json`、`lab lifeos sessions projects --json` 和相关 `lab lifeos dchat projects list --json`，确认三处均由同一 Catalog 项目派生。
+7. 回读 `lab lifeos work projects --json`、`lab lifeos sessions projects --json` 和相关 `lab lifeos dchat groups list --project <project_key> --json`，确认三处均由同一 Catalog 项目派生。
 
 完成标准：清单位于正确项目根、精确通过校验并在 Catalog 中唯一可见；只含已核实的静态身份、核心群聊和核心 Cooper 入口；LifeOS 没有第二份静态项目内容需要维护。是否进入个人 Work 跟踪单独报告。

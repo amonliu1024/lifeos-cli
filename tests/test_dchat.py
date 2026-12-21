@@ -831,6 +831,62 @@ class DChatCLITest(unittest.TestCase):
             self.run_lifeos(*command)
             self.assertFalse((self.data_dir / "evidence.sqlite").exists(), command)
 
+    def use_chat_directory(self, chats):
+        directory = Path(self.temporary.name) / "chats.json"
+        directory.write_text(json.dumps({"ok": True, "data": {"chats": chats}}), encoding="utf-8")
+        self.wrapper.write_text(
+            f"#!/usr/bin/env bash\nfor last; do true; done\ncp '{directory}' \"$last\"\n", encoding="utf-8"
+        )
+        self.run_lifeos("dchat", "configure", "--dws-wrapper", str(self.wrapper))
+
+    def test_groups_add_takes_the_live_name_and_delete_reports_remaining_projects(self):
+        self.use_chat_directory([{"vchannel_id": "456", "type": "channel", "name": "Synthetic Ops"}])
+        added = json.loads(self.run_lifeos(
+            "dchat", "groups", "add", "456", "--project", "alpha", "--description", "值班协作", "--json",
+        ).stdout)
+        self.assertEqual(("Synthetic Ops", []), (added["name"], added["other_projects"]))
+        self.assertIn("同时登记在：alpha", self.run_lifeos(
+            "dchat", "groups", "add", "456", "--project", "beta", "--description", "值班协作",
+        ).stdout)
+        listed = json.loads(self.run_lifeos("dchat", "groups", "list", "--project", "beta", "--json").stdout)
+        self.assertEqual(2, listed["total"])
+        self.assertIn("值班协作", self.run_lifeos("dchat", "groups", "list", "--project", "beta").stdout)
+
+        first = self.run_lifeos("dchat", "groups", "delete", "456", "--project", "alpha").stdout
+        self.assertIn("仍登记在：beta", first)
+        last = self.run_lifeos("dchat", "groups", "delete", "456", "--project", "beta").stdout
+        self.assertIn("不再采集", last)
+        self.assertEqual(1, json.loads(self.run_lifeos("dchat", "groups", "list", "--json").stdout)["total"])
+
+    def test_groups_add_rejects_what_dchat_cannot_confirm(self):
+        manifest = Path(self.temporary.name) / "alpha" / "lifeos-project.json"
+        before = manifest.read_bytes()
+        add = ("dchat", "groups", "add")
+        rest = ("--project", "alpha", "--description", "协作")
+        self.assertIn("DChat 未启用", self.run_lifeos(*add, "456", *rest, check=False).stderr)
+        self.use_chat_directory([
+            {"vchannel_id": "789", "type": "p2p", "name": "Synthetic DM"},
+            {"vchannel_id": "456", "type": "channel"},
+        ])
+        for vid, reason in (("789", "不是群聊"), ("456", "没有返回群名"), ("999", "没有这个群"), ("123456", "已登记")):
+            with self.subTest(vid=vid):
+                result = self.run_lifeos(*add, vid, *rest, check=False)
+                self.assertEqual(1, result.returncode)
+                self.assertIn(reason, result.stderr)
+        self.wrapper.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+        failed = self.run_lifeos(*add, "456", *rest, check=False)
+        self.assertEqual(1, failed.returncode)
+        self.assertTrue(failed.stderr.startswith("错误："), failed.stderr)
+        self.assertEqual(before, manifest.read_bytes())
+
+    def test_groups_list_reports_manifests_it_could_not_read(self):
+        broken = Path(self.temporary.name) / "broken"
+        broken.mkdir()
+        (broken / "lifeos-project.json").write_text("{}", encoding="utf-8")
+        listed = self.run_lifeos("dchat", "groups", "list")
+        self.assertIn("123456", listed.stdout)
+        self.assertIn("没有列出", listed.stderr)
+
     def test_project_mapping_write_command_is_removed(self):
         rejected = self.run_lifeos(
             "dchat", "projects", "set", "--conversation", "project",

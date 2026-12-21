@@ -1,9 +1,13 @@
 import json
+import os
+import stat
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
+from lifeos_projects.groups import add_group, delete_group, list_groups
 from lifeos_projects.manifest import ProjectManifestError, load_manifest, normalize_manifest
 from lifeos_config.core import default_payload, normalize_config
 from lifeos_projects.catalog import discover_projects
@@ -135,6 +139,80 @@ class ProjectCatalogTest(unittest.TestCase):
             catalog = discover_projects(config)
             self.assertEqual(["one"], list(catalog.by_key))
             self.assertFalse(catalog.findings)
+
+
+class ProjectGroupsTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        for key in ("alpha", "beta"):
+            (self.root / key).mkdir()
+            self.path(key).write_text(
+                json.dumps(manifest(project_key=key, name=key, aliases=[]), ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+    def path(self, key):
+        return self.root / key / "lifeos-project.json"
+
+    def catalog(self):
+        payload = default_payload()
+        payload["modules"]["projects"]["roots"] = [str(self.root)]
+        return discover_projects(normalize_config(payload, self.root / "config.json", exists=True))
+
+    def test_shared_group_is_one_row_and_filters_keep_every_project(self):
+        add_group(self.catalog(), "beta", vid="789", name="Release 群", description="发布协作")
+        rows = list_groups(self.catalog())
+        self.assertEqual(["789", "123456"], [row["vid"] for row in rows])
+        self.assertEqual(["alpha", "beta"], [item["project_key"] for item in rows[1]["projects"]])
+        self.assertEqual(["123456"], [row["vid"] for row in list_groups(self.catalog(), project_key="alpha")])
+        self.assertEqual(["789"], [row["vid"] for row in list_groups(self.catalog(), query="release")])
+        self.assertEqual([], list_groups(self.catalog(), query="7"))
+        with self.assertRaisesRegex(ProjectManifestError, "没有找到项目：gamma"):
+            list_groups(self.catalog(), project_key="gamma")
+
+    def test_add_then_delete_restores_the_file_and_its_mode(self):
+        os.chmod(self.path("alpha"), 0o640)
+        before = self.path("alpha").read_bytes()
+        add_group(self.catalog(), "alpha", vid="789", name="新群", description="协作")
+        groups = load_manifest(self.path("alpha"))["sources"]["dchat"]["groups"]
+        self.assertEqual({"vid": "789", "name": "新群", "description": "协作"}, groups[-1])
+        self.assertEqual("新群", delete_group(self.catalog(), "alpha", vid="789")["name"])
+        self.assertEqual(before, self.path("alpha").read_bytes())
+        self.assertEqual(0o640, stat.S_IMODE(self.path("alpha").stat().st_mode))
+        self.assertEqual(["lifeos-project.json"], os.listdir(self.root / "alpha"))
+
+    def test_rejected_changes_leave_the_file_untouched(self):
+        before = self.path("alpha").read_bytes()
+        catalog = self.catalog()
+        with self.assertRaisesRegex(ProjectManifestError, "已登记"):
+            add_group(catalog, "alpha", vid="123456", name="重复", description="重复")
+        with self.assertRaisesRegex(ProjectManifestError, "非空字符串"):
+            add_group(catalog, "alpha", vid="789", name="新群", description=" ")
+        with self.assertRaisesRegex(ProjectManifestError, "没有登记这个群：789"):
+            delete_group(catalog, "alpha", vid="789")
+        self.assertEqual(before, self.path("alpha").read_bytes())
+
+    def test_delete_names_the_projects_that_do_declare_the_group(self):
+        add_group(self.catalog(), "beta", vid="789", name="新群", description="协作")
+        with self.assertRaisesRegex(ProjectManifestError, "登记它的项目：beta"):
+            delete_group(self.catalog(), "alpha", vid="789")
+
+    def test_group_can_be_added_to_a_manifest_without_a_dchat_source(self):
+        self.path("alpha").write_text(
+            json.dumps(manifest(project_key="alpha", name="alpha", aliases=[], sources={})), encoding="utf-8"
+        )
+        add_group(self.catalog(), "alpha", vid="789", name="新群", description="协作")
+        self.assertEqual("789", load_manifest(self.path("alpha"))["sources"]["dchat"]["groups"][0]["vid"])
+
+    def test_concurrent_adds_to_one_project_are_all_kept(self):
+        catalog = self.catalog()
+        vids = [str(1000 + index) for index in range(12)]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(lambda vid: add_group(catalog, "alpha", vid=vid, name=vid, description="协作"), vids))
+        groups = load_manifest(self.path("alpha"))["sources"]["dchat"]["groups"]
+        self.assertEqual({"123456", *vids}, {item["vid"] for item in groups})
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@
 
 ### 新增
 
+- `lab lifeos dchat groups list|add|delete` 查看、登记和移除项目群聊，不用再手改 `lifeos-project.json`。`list` 列出每个群和所属项目，可按 `--project` 或 `--query` 筛选；`add` 从 DChat 读取群名并确认是群聊；`delete` 只移除指定项目的登记，已采集的消息保留。
 - `lab lifeos backup` 在本机另存一份证据库（会话、聊天、提交与日程），默认放在 `~/Backups/amon-lab/lifeos/`。每份都先通过完整性检查，保留最近两份和记录最全的一份；`--if-older DAYS` 让它在最近一份满几天后才备，`--to` 可换到外接硬盘等其他目录。
 - 新增 `lab lifeos git list --from <ISO> --to <ISO> [--project <key>] [--repo-key <key>]`，直接按任意时间窗口、项目或仓库检索已采集的去重本地提交。
 - 上班簿可用 `lifeos company-time set` 记录上下班时间与全天、半天假，用 `show` 按天查看。工作台区分休息、请假与未记录，半天假以「假」角标标在上班时间旁，随 `lifeos push` 镜像。

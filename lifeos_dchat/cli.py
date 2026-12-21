@@ -9,13 +9,16 @@ from pathlib import Path
 from typing import Any, Dict, Sequence
 
 from lifeos_config.core import ConfigError, configure_dchat, load_config
+from lifeos_projects.catalog import ProjectCatalog, discover_projects
+from lifeos_projects.groups import add_group, delete_group, list_groups, require_project
 from lifeos_projects.manifest import ProjectManifestError
 from lifeos_projects.registry import dchat_project_rows, project_map_payload
 from lifeos_sessions.projects import ProjectMap
 
-from .client import DwsDChatAdapter
+from .client import DChatClientError, DwsDChatAdapter
 from .core import DChatError, DChatService, TimeWindow
 from .evidence import build_index, build_pack
+from .model import GROUP_TYPES, conversation_id, conversation_type
 from .store import DChatStore, DChatStoreError
 
 
@@ -162,6 +165,102 @@ def command_projects_list(args: Any) -> None:
         f"{row['conversation_id']} · {'、'.join(row['projects']) or '空集合'}" for row in rows
     ] or ["项目清单中没有匹配的 DChat 群聊关联。"])
 
+
+def _group_projects(catalog: ProjectCatalog, vid: str) -> list[str]:
+    return [
+        item["project_key"]
+        for row in list_groups(catalog) if row["vid"] == vid
+        for item in row["projects"]
+    ]
+
+
+def command_groups_list(args: Any) -> None:
+    try:
+        catalog = discover_projects()
+        rows = list_groups(catalog, project_key=args.project, query=args.query)
+    except (ConfigError, ProjectManifestError) as exc:
+        _fail(str(exc))
+    findings = [item.to_dict() for item in catalog.hard_findings]
+    if findings and not args.json:
+        for item in findings:
+            print(f"提示：{item['message']}，这部分群聊没有列出。", file=sys.stderr)
+    lines = []
+    for row in rows:
+        lines.append(
+            f"{' / '.join(row['names'])} · {row['vid']} · "
+            f"{'、'.join(item['project_key'] for item in row['projects'])}"
+        )
+        if args.project:
+            lines.extend(
+                f"  {item['description']}" for item in row["projects"]
+                if item["project_key"] == args.project
+            )
+    _emit(
+        args,
+        {"groups": rows, "total": len(rows), "findings": findings},
+        lines or ["没有符合条件的已登记群聊。"],
+    )
+
+
+def _live_group_name(vid: str) -> str:
+    """Confirm the VID is a group the local DChat client can see and return its name."""
+
+    config = load_config(allow_missing=False)
+    if not config.dchat.enabled:
+        raise ConfigError("DChat 未启用；先运行 lab lifeos dchat configure")
+    chats = DwsDChatAdapter(str(config.dchat.dws_wrapper)).list_chats()
+    chat = next((item for item in chats if conversation_id(item) == vid), None)
+    if chat is None:
+        raise DChatError(f"D-Chat 会话目录里没有这个群：{vid}")
+    if conversation_type(chat) not in GROUP_TYPES:
+        raise DChatError(f"这个会话不是群聊，不能登记到项目：{vid}（{conversation_type(chat)}）")
+    name = str(chat.get("name") or "").strip()
+    if not name:
+        raise DChatError(f"D-Chat 没有返回群名：{vid}")
+    return name
+
+
+def command_groups_add(args: Any) -> None:
+    try:
+        catalog = discover_projects()
+        require_project(catalog, args.project)
+        shared = _group_projects(catalog, args.vid)
+        if args.project in shared:
+            raise ProjectManifestError(f"{args.project} 已登记这个群：{args.vid}")
+        name = _live_group_name(args.vid)
+        path = add_group(
+            catalog, args.project, vid=args.vid, name=name, description=args.description
+        )
+    except (ConfigError, DChatClientError, DChatError, ProjectManifestError) as exc:
+        _fail(str(exc))
+    lines = [f"已登记：{name} · {args.vid} → {args.project}"]
+    if shared:
+        lines.append(f"同时登记在：{'、'.join(shared)}")
+    else:
+        lines.append("之后的扫描会采集这个群；登记前的消息不会自动补采，需要时用 dchat scan 重扫对应日期。")
+    _emit(args, {
+        "vid": args.vid, "name": name, "project_key": args.project,
+        "manifest_path": path, "other_projects": shared,
+    }, lines)
+
+
+def command_groups_delete(args: Any) -> None:
+    try:
+        catalog = discover_projects()
+        removed = delete_group(catalog, args.project, vid=args.vid)
+        remaining = [key for key in _group_projects(catalog, args.vid) if key != args.project]
+    except (ConfigError, ProjectManifestError) as exc:
+        _fail(str(exc))
+    _emit(args, {
+        "vid": args.vid, "name": removed["name"], "project_key": args.project,
+        "description": removed["description"], "other_projects": remaining,
+    }, [
+        f"已从 {args.project} 移除：{removed['name']} · {args.vid}（已采集的消息保留）",
+        f"仍登记在：{'、'.join(remaining)}，继续采集。" if remaining
+        else "没有其他项目登记这个群，之后的扫描不再采集它的消息。",
+    ])
+
+
 def command_usage(args: Any) -> None:
     payload = _store(args).usage()
     _emit(args, payload, [
@@ -256,6 +355,29 @@ def register_dchat_parser(domains: Any, data_dir: Path) -> None:
     command.add_argument("--conversation")
     _json(command)
     command.set_defaults(handler=command_projects_list)
+
+    groups = commands.add_parser(
+        "groups",
+        help="查看、登记或移除项目群聊（写入项目的 lifeos-project.json，不改 DChat）",
+    )
+    group_commands = groups.add_subparsers(dest="group_command", required=True)
+    command = group_commands.add_parser("list", help="列出已登记的群聊和所属项目（只读）")
+    command.add_argument("--project", metavar="KEY", help="只看某个项目，并显示群与项目的关系")
+    command.add_argument("--query", metavar="词", help="按群名关键词或完整群 ID 筛选")
+    _json(command)
+    command.set_defaults(handler=command_groups_list)
+    command = group_commands.add_parser("add", help="把一个群登记到项目；群名从 DChat 读取")
+    command.add_argument("vid", metavar="VID", help="群 ID")
+    command.add_argument("--project", metavar="KEY", required=True)
+    command.add_argument("--description", required=True, help="群与项目的稳定关系，一句话")
+    _json(command)
+    command.set_defaults(handler=command_groups_add)
+    command = group_commands.add_parser("delete", help="从一个项目移除群聊登记；已采集的消息保留")
+    command.add_argument("vid", metavar="VID", help="群 ID")
+    command.add_argument("--project", metavar="KEY", required=True)
+    _json(command)
+    command.set_defaults(handler=command_groups_delete)
+
     command = commands.add_parser("usage", help="查看 DChat 私有归档占用（只读）")
     _json(command)
     command.set_defaults(handler=command_usage)

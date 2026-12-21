@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import re
+import stat
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 
 from .sources import normalize_sources
 from .validation import ProjectManifestError, object_value, string_list, text
@@ -77,6 +81,48 @@ def load_manifest(value: str | Path) -> dict[str, Any]:
     return normalize_manifest(payload)
 
 
+@contextlib.contextmanager
+def _locked_directory(directory: Path) -> Iterator[None]:
+    """Serialize writers on the project root; replacing the file would drop a lock on it."""
+
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def update_manifest(
+    value: str | Path, change: Callable[[dict[str, Any]], None]
+) -> dict[str, Any]:
+    """Apply ``change`` to the current manifest, then validate and atomically replace it."""
+
+    path = resolve_manifest_path(value).resolve()
+    try:
+        with _locked_directory(path.parent):
+            manifest = load_manifest(path)
+            change(manifest)
+            manifest = normalize_manifest(manifest)
+            descriptor, temporary_name = tempfile.mkstemp(
+                prefix=f".{MANIFEST_NAME}-", dir=path.parent
+            )
+            temporary_path = Path(temporary_name)
+            try:
+                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                    json.dump(manifest, handle, ensure_ascii=False, indent=2)
+                    handle.write("\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.chmod(temporary_path, stat.S_IMODE(path.stat().st_mode))
+                os.replace(temporary_path, path)
+            finally:
+                temporary_path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise ProjectManifestError(f"项目清单写入失败：{path}（{exc}）") from exc
+    return manifest
+
+
 __all__ = [
     "MANIFEST_NAME",
     "SCHEMA_VERSION",
@@ -84,4 +130,5 @@ __all__ = [
     "load_manifest",
     "normalize_manifest",
     "resolve_manifest_path",
+    "update_manifest",
 ]
