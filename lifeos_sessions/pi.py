@@ -32,10 +32,11 @@ from .scan_io import (
     try_reuse_checkpoint,
     validate_scan_window,
 )
+from .semantics import BRANCH_LEFT_FLAG
 
 
 ADAPTER_NAME = "pi"
-ADAPTER_VERSION = "2"
+ADAPTER_VERSION = "3"
 SOURCE_FORMAT = "pi-session-jsonl-v2-v3"
 _SUPPORTED_SESSION_VERSIONS = {2, 3}
 _NOISE_TYPES = frozenset(
@@ -72,7 +73,6 @@ class _FileRead:
     turn_warnings: Dict[str, List[str]]
     turn_quality_flags: Dict[str, List[str]] = field(default_factory=dict)
     turn_partial: set[str] = field(default_factory=set)
-    pruned_branches: int = 0
 
 
 def _text_blocks(value: Any) -> List[Mapping[str, str]]:
@@ -128,56 +128,38 @@ def _changed_targets(tool_name: str, arguments: Any) -> List[str]:
     return [path] if path else []
 
 
-def _active_branch_ids(
-    entries: Sequence[Mapping[str, Any]],
-    by_id: Mapping[str, Mapping[str, Any]],
-    turn_for: Any,
-) -> Tuple[set[str], int]:
-    """Keep entries on the active leaf lineage (plus same-turn branch_summary links).
+def _left_turns(
+    entries: Sequence[Mapping[str, Any]], by_id: Mapping[str, Mapping[str, Any]]
+) -> set[str]:
+    """Return the user entries that are not on the way from the last entry to the root.
 
-    Rolled-back or abandoned user branches in Pi's ``/tree`` history are not
-    ancestors of the active leaf and are excluded so rolled-back prompts and
-    errors do not reappear as active turns.
+    Pi's ``/tree`` moves back to an earlier entry and goes on from there.  What
+    was said and done after that entry still happened, so those turns are
+    marked, never dropped.
     """
 
-    if not entries:
-        return set(), 0
-    leaf = entries[-1]
-    kept: set[str] = set()
-    queue: List[str] = [clean_text(leaf.get("id"))]
-    # Walk parentId back to root; when a branch_summary on the active lineage
-    # summarises a retry under the *same* user turn, keep that branch's tool
-    # evidence as well.
-    while queue:
-        current_id = queue.pop()
-        if not current_id or current_id in kept:
-            continue
-        node = by_id.get(current_id)
-        if node is None:
-            continue
-        kept.add(current_id)
-        parent_id = clean_text(node.get("parentId"))
-        if parent_id and parent_id in by_id and parent_id not in kept:
-            queue.append(parent_id)
-        if str(node.get("type") or "").strip() == "branch_summary":
-            from_id = clean_text(node.get("fromId"))
-            if from_id and from_id in by_id and from_id not in kept:
-                if turn_for(node) and turn_for(node) == turn_for(by_id[from_id]):
-                    queue.append(from_id)
-
-    pruned_users = sum(
-        1
+    lineage: set[str] = set()
+    current: Optional[Mapping[str, Any]] = entries[-1] if entries else None
+    while current is not None:
+        entry_id = clean_text(current.get("id"))
+        if entry_id in lineage:
+            return set()
+        lineage.add(entry_id)
+        parent_id = clean_text(current.get("parentId"))
+        current = by_id.get(parent_id)
+        if parent_id and current is None:
+            # A broken link says nothing about the entries before it.
+            return set()
+    return {
+        clean_text(entry.get("id"))
         for entry in entries
-        if entry.get("type") == "message"
-        and _message_role(entry) == "user"
-        and clean_text(entry.get("id")) not in kept
-    )
-    return kept, pruned_users
+        if entry.get("type") == "message" and _message_role(entry) == "user"
+    } - lineage
 
 
 def _project_records(
     records: Sequence[Mapping[str, Any]], locator: str
-) -> Tuple[List[Mapping[str, Any]], List[str], Dict[str, List[str]], Dict[str, List[str]], set[str], int]:
+) -> Tuple[List[Mapping[str, Any]], List[str], Dict[str, List[str]], Dict[str, List[str]], set[str]]:
     warnings: List[str] = []
     turn_warnings: Dict[str, List[str]] = {}
     turn_quality_flags: Dict[str, List[str]] = {}
@@ -254,15 +236,8 @@ def _project_records(
             turn_cache[value] = resolved
         return resolved
 
-    active_ids, pruned_branches = _active_branch_ids(entries, by_id, turn_for)
-    # Keep session_info title updates regardless of branch position, and prune
-    # abandoned message branches.
-    active_entries = [
-        entry
-        for entry in entries
-        if str(entry.get("type") or "").strip() == "session_info"
-        or clean_text(entry.get("id")) in active_ids
-    ]
+    for left in _left_turns(entries, by_id):
+        turn_quality_flags.setdefault(left, []).append(BRANCH_LEFT_FLAG)
 
     projected: List[Mapping[str, Any]] = [
         {
@@ -276,7 +251,7 @@ def _project_records(
         }
     ]
 
-    for record in active_entries:
+    for record in entries:
         entry_type = str(record.get("type") or "").strip()
         entry_id = clean_text(record.get("id"))
         timestamp = iso_from_ms(_entry_timestamp(record))
@@ -520,13 +495,13 @@ def _project_records(
             original = candidates[0] if len(candidates) == 1 else None
         if original:
             record["_evidence_record"] = original
-    return projected, warnings, turn_warnings, turn_quality_flags, turn_partial, pruned_branches
+    return projected, warnings, turn_warnings, turn_quality_flags, turn_partial
 
 
 def _read_jsonl(path: Path, root: Path) -> _FileRead:
     locator = relative_locator(root, path)
     scanned = read_jsonl_records(path, locator, timestamp_fn=_entry_timestamp)
-    projected, projection_warnings, turn_warnings, turn_quality_flags, turn_partial, pruned_branches = _project_records(
+    projected, projection_warnings, turn_warnings, turn_quality_flags, turn_partial = _project_records(
         scanned.records, locator
     )
     if scanned.incomplete_tail:
@@ -547,7 +522,6 @@ def _read_jsonl(path: Path, root: Path) -> _FileRead:
         turn_warnings=turn_warnings,
         turn_quality_flags=turn_quality_flags,
         turn_partial=turn_partial,
-        pruned_branches=pruned_branches,
     )
 
 
@@ -659,7 +633,6 @@ class PiAdapter:
         turn_warnings: Dict[Tuple[str, str], List[str]] = {}
         turn_quality_flags: Dict[Tuple[str, str], List[str]] = {}
         turn_partial: set[Tuple[str, str]] = set()
-        session_pruned: Dict[str, int] = {}
         for read in reads:
             header = next((item for item in read.records if item.get("type") == "session"), {})
             conversation_id = clean_text(header.get("id")) or f"file-{sha256_canonical(read.locator)[:24]}"
@@ -669,8 +642,6 @@ class PiAdapter:
                 turn_quality_flags[(conversation_id, turn_id)] = list(flags)
             for turn_id in read.turn_partial:
                 turn_partial.add((conversation_id, turn_id))
-            if read.pruned_branches:
-                session_pruned[conversation_id] = read.pruned_branches
             source_meta: Dict[str, Any] = {
                 "source_format": SOURCE_FORMAT,
                 "session_version": header.get("version"),
@@ -707,12 +678,9 @@ class PiAdapter:
             item = dict(raw_slice)
             conversation = item.get("conversation") if isinstance(item.get("conversation"), Mapping) else {}
             native = item.get("native_unit") if isinstance(item.get("native_unit"), Mapping) else {}
-            cid = str(conversation.get("id"))
-            key = (cid, str(native.get("id")))
+            key = (str(conversation.get("id")), str(native.get("id")))
             extra = turn_warnings.get(key, [])
             extra_flags = list(turn_quality_flags.get(key, []))
-            if session_pruned.get(cid):
-                extra_flags.append(f"pi_branches_pruned:{session_pruned[cid]}")
             if extra:
                 item["warnings"] = list(dict.fromkeys([*(item.get("warnings") or []), *extra]))
             if key in turn_partial:

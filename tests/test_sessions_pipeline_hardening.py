@@ -496,7 +496,7 @@ class OtherAdaptersHardeningTest(unittest.TestCase):
             self.assertEqual(["取消这轮"], [b["text"] for b in _as_dict(res.slices[1])["blocks"]])
             self.assertEqual(["src/main.py"], _as_dict(res.slices[0])["execution_evidence"]["changed_targets"])
 
-    def test_pi_prunes_rolled_back_user_branch(self):
+    def test_pi_keeps_and_marks_the_turns_a_tree_jump_left_behind(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             _write_jsonl(
@@ -505,18 +505,26 @@ class OtherAdaptersHardeningTest(unittest.TestCase):
                     {"type": "session", "version": 3, "id": "pi-b", "timestamp": "2026-08-31T01:00:00Z", "cwd": "/repo/pi"},
                     {"type": "message", "id": "u-1", "parentId": None, "timestamp": "2026-08-31T01:00:01Z", "message": {"role": "user", "content": "第一轮"}},
                     {"type": "message", "id": "a-1", "parentId": "u-1", "timestamp": "2026-08-31T01:00:02Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "答复一"}], "stopReason": "stop"}},
-                    # Abandoned branch u-abandoned -> a-abandoned
-                    {"type": "message", "id": "u-abandoned", "parentId": "a-1", "timestamp": "2026-08-31T01:01:00Z", "message": {"role": "user", "content": "被回滚的提问"}},
-                    {"type": "message", "id": "a-abandoned", "parentId": "u-abandoned", "timestamp": "2026-08-31T01:01:01Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "被回滚的答复"}], "stopReason": "stop"}},
-                    # Active rewritten branch starting from a-1
-                    {"type": "message", "id": "u-active", "parentId": "a-1", "timestamp": "2026-08-31T01:02:00Z", "message": {"role": "user", "content": "重写后的提问"}},
-                    {"type": "message", "id": "a-active", "parentId": "u-active", "timestamp": "2026-08-31T01:02:01Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "重写后的答复"}], "stopReason": "stop"}},
+                    # Work done before the person jumped back to a-1
+                    {"type": "message", "id": "u-left", "parentId": "a-1", "timestamp": "2026-08-31T01:01:00Z", "message": {"role": "user", "content": "跳回前的提问"}},
+                    {"type": "message", "id": "a-left", "parentId": "u-left", "timestamp": "2026-08-31T01:01:01Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "跳回前的答复"}], "stopReason": "stop"}},
+                    # Where they went on from a-1
+                    {"type": "message", "id": "u-on", "parentId": "a-1", "timestamp": "2026-08-31T01:02:00Z", "message": {"role": "user", "content": "跳回后的提问"}},
+                    {"type": "message", "id": "a-on", "parentId": "u-on", "timestamp": "2026-08-31T01:02:01Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "跳回后的答复"}], "stopReason": "stop"}},
                 ],
             )
             res = PiAdapter(root).scan(SourceScanRequest(_window("2026-08-31T00:00:00Z", "2026-09-01T00:00:00Z")))
-            texts = [b["text"] for item in res.slices for b in _as_dict(item)["blocks"]]
-            self.assertIn("重写后的提问", texts)
-            self.assertNotIn("被回滚的提问", texts)
+            self.assertEqual(
+                [
+                    (["第一轮", "答复一"], []),
+                    (["跳回前的提问", "跳回前的答复"], ["branch_left"]),
+                    (["跳回后的提问", "跳回后的答复"], []),
+                ],
+                [
+                    ([b["text"] for b in item["blocks"]], item["quality_flags"])
+                    for item in map(_as_dict, res.slices)
+                ],
+            )
 
     def test_antigravity_strips_t3_wrappers_handles_literal_tag_and_stdout_exit_line(self):
         with tempfile.TemporaryDirectory() as temporary:

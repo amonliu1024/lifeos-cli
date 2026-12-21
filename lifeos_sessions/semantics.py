@@ -783,6 +783,8 @@ def action_labels(value: Any) -> Tuple[List[str], str]:
 
 # The person stopped the turn before it did anything; their request is kept.
 INTERRUPTED_FLAG = "interrupted_without_result"
+# The person later jumped back to an earlier point and went on from there.
+BRANCH_LEFT_FLAG = "branch_left"
 
 
 def has_own_words(slice_value: Mapping[str, Any]) -> bool:

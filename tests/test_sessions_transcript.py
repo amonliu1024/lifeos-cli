@@ -100,6 +100,16 @@ class TranscriptTest(unittest.TestCase):
         for expected in ("本人 10:05：把导出按钮加上，先别推送", "〔全文 808 字〕", "git push origin（失败 1）", item["slice_id"]):
             self.assertIn(expected, text)
 
+    def test_a_stopped_request_and_a_left_branch_say_so(self):
+        self.commit(
+            turn("stopped", 0, "先查一下", None, turn_completion="incomplete",
+                 quality_flags=["interrupted_without_result"]),
+            turn("left", 1, "改成灰色", "改好了", quality_flags=["branch_left"]),
+        )
+        text = render_transcript(build_transcript(self.store, DAY))
+        self.assertIn("### 10:00 · 30 秒 · 被中断\n本人 10:00：先查一下", text)
+        self.assertIn("### 10:01 · 30 秒 · 本人后来跳回更早处另起\n本人 10:01：改成灰色", text)
+
     def test_long_message_keeps_both_ends_and_says_what_it_dropped(self):
         paste = "报错如下：" + "x" * 5000 + "先别改代码，只告诉我原因"
         self.commit(turn("turn-1", 0, paste))

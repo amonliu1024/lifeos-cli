@@ -114,7 +114,7 @@ Sessions checkpoint 的 `cache_generation` 由来源 Adapter revision、shared e
 
 Sessions 的工具状态由 `tool_results` 统一判定，适配器在同一 Turn 内按调用 ID 关联返回结果。工具记录只保存源文件相对位置、字节范围和内容哈希；`evidence` 负责 `sessions show --evidence-ref` 的来源目录检查、记录哈希核验与分页回读。原文留在来源文件，引用随 Slice revision 保存；Codex 原文被就地压缩为 `.jsonl.zst` 时自动回退读取；来源变化时需重新采集，来源已被轮换删除时报告来源已轮换（仅保留库内 Slice）。
 
-Pi Adapter 读取 `~/.pi/agent/sessions` 的 v2/v3 树形 JSONL，以原生 user message ID 作为 Turn 身份，通过 `parentId` 归并真实分支事件；compaction、branch summary、扩展注入和 thinking 不进入正文。它与 Codex、Claude、SmartWork、DeepSeek、AntiGravity 共用同一 Slice、checkpoint 与清洗接口，不建立 Pi 专用存储。
+Pi Adapter 读取 `~/.pi/agent/sessions` 的 v2/v3 树形 JSONL，以原生 user message ID 作为 Turn 身份，通过 `parentId` 归并真实分支事件；用 `/tree` 跳回更早处后，被跳过的轮次照常保留，只加 `branch_left` 标记；compaction、branch summary、扩展注入和 thinking 不进入正文。它与 Codex、Claude、SmartWork、DeepSeek、AntiGravity 共用同一 Slice、checkpoint 与清洗接口，不建立 Pi 专用存储。
 
 AntiGravity Adapter 只读读取 `~/.gemini/antigravity-cli` 与 `~/.t3/userdata/providers/antigravity/*/antigravity-acp` 下 `brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl`（缺失时回退 `transcript.jsonl`）及同根目录的 `conversation_summaries.db`（无 `-wal` 伴随文件时回退 `immutable=1` 只读），以 `USER_INPUT` step 作为 Turn 身份，剥离系统包装标签与 `thinking`，将 `tool_calls` 与后续 `GENERIC` step 关联为有界工具证据和原记录引用，不读取 `history.jsonl` 或二进制状态。
 
