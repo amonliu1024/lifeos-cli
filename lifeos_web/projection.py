@@ -133,35 +133,6 @@ def _report_index(reports_root: Path) -> list[dict[str, Any]]:
     return sorted(reports, key=lambda item: item["day"], reverse=True)
 
 
-def _time_ledger(path: Path) -> dict[str, Any] | None:
-    """A ledger the browser can show, or ``None``; validate reports broken files."""
-
-    if not path.is_file() or report_store.check_time_ledger(path):
-        return None
-    return report_store.read_time_ledger(path)
-
-
-def _time_ledger_index(reports_root: Path) -> list[dict[str, Any]]:
-    """Per-day totals; the per-project rows travel with each day's report detail."""
-
-    rows: list[dict[str, Any]] = []
-    for day_text, path in report_store.time_ledgers(reports_root):
-        ledger = _time_ledger(path)
-        if ledger is None:
-            continue
-        categories: dict[str, int] = {}
-        for row in ledger.get("projects") or []:
-            category = str(row.get("category") or "")
-            categories[category] = categories.get(category, 0) + int(row.get("minutes") or 0)
-        rows.append({
-            "day": day_text,
-            "total_minutes": ledger.get("total_minutes"),
-            "off_hours_minutes": ledger.get("off_hours_minutes"),
-            "categories": categories,
-        })
-    return sorted(rows, key=lambda item: item["day"], reverse=True)
-
-
 def build_snapshot(
     current_data: tuple[dict[str, Any], ...],
     reports_root: Path,
@@ -208,7 +179,6 @@ def build_snapshot(
         "urgent_window_days": URGENT_WINDOW_DAYS,
         "entries": entries,
         "reports": _report_index(reports_root),
-        "time_ledgers": _time_ledger_index(reports_root),
         "company_time": company_time if company_time is not None else {},
     }
 
@@ -234,7 +204,6 @@ def _read_report(
 
 def report_detail(reports_root: Path, day_text: str) -> dict[str, Any]:
     _path, meta, body = _read_report(reports_root, day_text)
-    ledger = _time_ledger(report_store.time_ledger_path(reports_root, parse_day(day_text)))
     return {
         "day": day_text,
         "status": meta.get("status"),
@@ -248,10 +217,6 @@ def report_detail(reports_root: Path, day_text: str) -> dict[str, Any]:
             "unresolved": meta.get("unresolved", "0"),
         },
         "body": body,
-        "time_ledger": (
-            {key: ledger.get(key) for key in ("total_minutes", "off_hours_minutes", "work_hours", "projects", "meetings", "warnings")}
-            if ledger is not None else None
-        ),
     }
 
 

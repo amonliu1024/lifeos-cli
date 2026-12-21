@@ -113,7 +113,7 @@ Sessions、Git、DChat 和 Calendar 四类证据全部只读来源、只写私�
 
 ## 日报与周期报
 
-日报正文由 Skill 的 Daily 分支生成，CLI 只拥有它的落点、权限、frontmatter、确认状态，以及重做时的旧稿留存。启用日历后，日报多一节「会议」，记当天你确认参加的会、每场服务哪个项目和总时长；日历只提供当天排了什么，去没去每次都由你确认，循环会议可以用 `lab lifeos calendar series set` 记下默认去或不去，作为下次提议的起点；单场会议用 `lab lifeos calendar attendance set` 记去没去，单场记录优先，两者都可以用 `--project` 记这场会计入哪个项目。`lab lifeos reports time --day YYYY-MM-DD` 按会话、日历出席与上班簿算出当天按项目的本人时间账，并行工作不重复计时，上下班外的分钟单独标出；加 `--write` 存到日报旁，随 `lab lifeos push` 进入镜像，工作台在日报页底部显示。周期报不重新扫描会话、提交或聊天，只读取目标周期内已确认的日报。`lab lifeos reports path` 与 `lab lifeos reports prepare` 是只读状态与上下文准备入口；`lab lifeos reports lint` 检查新旧日报正文卫生，写作时自动拦截泄漏的内部 ID、完整 SHA、本机路径与超限条目。重做留下的旧稿快照用 `lab lifeos reports prune` 查看，加 `--apply` 才删除，当前报告不在范围内。
+日报正文由 Skill 的 Daily 分支生成，CLI 只拥有它的落点、权限、frontmatter、确认状态，以及重做时的旧稿留存。启用日历后，日报多一节「会议」，记当天你确认参加的会、每场服务哪个项目和总时长；日历只提供当天排了什么，去没去每次都由你确认，循环会议可以用 `lab lifeos calendar series set` 记下默认去或不去，作为下次提议的起点；单场会议用 `lab lifeos calendar attendance set` 记去没去，单场记录优先，两者都可以用 `--project` 记这场会计入哪个项目。周期报不重新扫描会话、提交或聊天，只读取目标周期内已确认的日报。`lab lifeos reports path` 与 `lab lifeos reports prepare` 是只读状态与上下文准备入口；`lab lifeos reports lint` 检查新旧日报正文卫生，写作时自动拦截泄漏的内部 ID、完整 SHA、本机路径与超限条目。重做留下的旧稿快照用 `lab lifeos reports prune` 查看，加 `--apply` 才删除，当前报告不在范围内。
 
 ## Agent Skill
 

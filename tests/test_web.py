@@ -203,31 +203,6 @@ class WebProjectionTest(unittest.TestCase):
         )
         self.assertEqual([0, 1, 2, 3], [item["quadrant"] for item in ranked])
 
-    def test_time_ledger_travels_with_the_snapshot_and_the_report_detail(self):
-        ledger = {
-            "schema_version": 1, "day": "2026-08-29", "total_minutes": 75, "off_hours_minutes": 15,
-            "work_hours": {"status": "recorded"}, "meetings": [], "warnings": [],
-            "projects": [
-                {"category": "work", "project_key": "alpha", "title": "工作项目", "minutes": 60, "off_hours_minutes": 0},
-                {"category": "personal", "project_key": "beta", "title": "个人工具", "minutes": 15, "off_hours_minutes": 15},
-            ],
-        }
-        store.write_time_ledger(self.reports_root, date(2026, 8, 29), json.dumps(ledger).encode("utf-8"))
-
-        snapshot = build_snapshot(fixture_current_data(), self.reports_root)
-        self.assertEqual(
-            [{"day": "2026-08-29", "total_minutes": 75, "off_hours_minutes": 15, "categories": {"work": 60, "personal": 15}}],
-            snapshot["time_ledgers"],
-        )
-        self.assertEqual(["2026-08-29"], [item["day"] for item in snapshot["reports"]])
-        detail = report_detail(self.reports_root, "2026-08-29")
-        self.assertEqual(ledger["projects"], detail["time_ledger"]["projects"])
-
-        # A broken ledger is left to validate, never half shown.
-        store.time_ledger_path(self.reports_root, date(2026, 8, 29)).write_text("{", encoding="utf-8")
-        self.assertEqual([], build_snapshot(fixture_current_data(), self.reports_root)["time_ledgers"])
-        self.assertIsNone(report_detail(self.reports_root, "2026-08-29")["time_ledger"])
-
     def test_report_detail_is_date_derived_and_rejects_paths(self):
         before = self.report_path.read_bytes()
         detail = report_detail(self.reports_root, "2026-08-29")

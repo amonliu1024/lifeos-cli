@@ -485,28 +485,6 @@ function markdown(value) {
   return output.join("");
 }
 
-const LEDGER_CATEGORIES = { work: "工作", personal: "个人", unmapped: "未映射", meeting_unassigned: "会议", meeting_pending: "未定" };
-const LEDGER_CONFIDENCE = { high: "高", medium: "中", low: "低" };
-const clock = (minutes) => `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`;
-
-// 时间账是日记忆旁的确定性计算结果：只按项目列时长、上下班外、来源可信度，不加解读。
-function timeLedgerMarkup(ledger) {
-  if (!ledger?.projects?.length) return "";
-  const off = ledger.off_hours_minutes;
-  const total = `合计 ${clock(ledger.total_minutes)}${off == null ? " · 上下班时间未知" : off ? ` · 上下班外 ${clock(off)}` : ""}`;
-  const rows = ledger.projects.map((row) => `<tr>
-    <td class="report-time-name">${esc(row.title || row.project_key || "")}</td>
-    <td>${esc(LEDGER_CATEGORIES[row.category] || row.category)}</td>
-    <td class="report-time-num">${clock(row.minutes)}</td>
-    <td class="report-time-num">${row.off_hours_minutes ? clock(row.off_hours_minutes) : ""}</td>
-    <td>${esc(LEDGER_CONFIDENCE[row.confidence] || "")}</td>
-  </tr>`).join("");
-  return `<section class="report-time" aria-label="时间账">
-    <div class="report-time-head"><h2 class="report-time-title">时间账</h2><span>${esc(total)}</span></div>
-    <table class="report-time-table"><thead><tr><th>项目</th><th>类别</th><th class="report-time-num">时长</th><th class="report-time-num">上下班外</th><th>可信度</th></tr></thead><tbody>${rows}</tbody></table>
-  </section>`;
-}
-
 function renderDaily() {
   const reports = state.snapshot.reports;
   if (!reports.length) {
@@ -517,7 +495,6 @@ function renderDaily() {
   const paper = report ? `<article class="report-paper">
     <header class="report-header"><div><h2 class="report-date">${esc(report.day)}</h2><div class="report-meta">${status(report.status)}<span>${esc(report.counts.activities)} activities</span><span>·</span><span>${esc(report.counts.work_events)} work events</span></div></div>${state.snapshot?.published ? "" : '<button class="open-source" data-action="open-report">打开原文 ↗</button>'}</header>
     <div class="report-body">${markdown(report.body)}</div>
-    ${timeLedgerMarkup(report.time_ledger)}
   </article>` : `<article class="report-paper report-skeleton" aria-label="正在读取日报"><span class="skeleton skeleton-report-date"></span><span class="skeleton skeleton-report-line"></span><span class="skeleton skeleton-report-line is-short"></span><span class="skeleton skeleton-report-line"></span></article>`;
   app.innerHTML = `${viewHeading("日报", reports.length)}
     <section class="daily-layout">${calendarMarkup()}${paper}</section>`;

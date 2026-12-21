@@ -52,13 +52,11 @@ $LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
 | 本地提交证据 | Git Evidence Runtime | `lab lifeos git` |
 | DChat 原始 revision 与索引 | DChat Runtime | `lab lifeos dchat scan` |
 | 日历日程快照、循环会议出席名单与单场出席记录 | Calendar Runtime | `lab lifeos calendar scan`、`lab lifeos calendar series set`、`lab lifeos calendar attendance set` |
-| 日报、周期报与每日时间账 | Reports Runtime | `lab lifeos reports` 与 Agent Skill；时间账仅 `lab lifeos reports time --write` |
+| 日报与周期报 | Reports Runtime | `lab lifeos reports` 与 Agent Skill |
 | 镜像目标地址 | 私有配置 `modules.mirror` | `lab lifeos config mirror` |
 | 镜像目标内容 | 本机 Runtime（镜像端只读） | 仅 `lab lifeos push` 整体替换 `data/` 与 `site/` |
 
 Reports Runtime 以 `daily/` 保存由本机辅助证据生成的自然日日报，以 `periodic/` 保存只消费 confirmed 日报的周、月、季度、半年和年度报告。两类报告复用同一互斥锁、私有权限、原子替换与 draft/confirmed 状态；CLI 拥有周期窗口与状态，Agent Skill 拥有正文。逐日来源覆盖只在生成时由 CLI 计算和返回，不写入周期报。
-
-每日时间账 `daily/<日期>.time.json` 是派生数据，由 `lifeos_reports.timeledger` 从当天就绪的 Sessions scan、日历索引与出席记录、上班簿确定性算出，不含生成时刻，同一输入逐字节一致；重算覆盖旧文件，不留 superseded 快照。一天的每分钟只归一个去处：已出席会议先占实际时长并计入所属项目，会话按本人每条消息所在的 15 分钟格计入，格内剩余分钟在活跃项目间轮流分配，未答复的会议只补空闲分钟并标为低可信度；上班簿只标上下班外，不增减分钟。归类按项目所在的项目群目录：`personal/` 为个人，其余项目群为工作，项目群内未对上项目的工作区按群计「未归项目」，项目根之外与临时目录为未映射。子代理、审阅与自动化线程不计入，只读会话元数据与消息时刻。
 
 `lab lifeos web serve` 是本地读取 adapter，不是新的数据 Owner。它只接受回环地址，浏览器通过同源接口取得一次性投影；打开日报原文时，服务端根据日期从 Reports Runtime 根目录重新推导规范路径，不接受浏览器传入文件路径。静态资源来自仓内固定 package，不提供通用文件服务。周期报暂不投影到 Web。
 

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lifeos_calendar.client import CalendarClientError, DwsCalendarAdapter  # noqa: E402
 from lifeos_calendar.core import CalendarService, TimeWindow  # noqa: E402
 from lifeos_calendar.evidence import build_index  # noqa: E402
-from lifeos_calendar.store import CalendarStore  # noqa: E402
+from lifeos_calendar.store import CalendarStore, CalendarStoreError  # noqa: E402
 from lifeos_config.core import default_payload  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parent.parent / "lifeos.py"
@@ -205,6 +205,34 @@ class CalendarStoreTest(unittest.TestCase):
         self.assertEqual({}, self.store.series_rules())
         self.assertEqual(2, len(self.store.series_path.read_text(encoding="utf-8").splitlines()))
 
+    def test_instance_record_overrides_series_default_and_clears_back(self):
+        self.store.write_scan(CalendarService(FakeCalendarClient()).scan(self.window))
+        self.store.set_series("uid-weekly", "attend", "国际化行政固定周会", project="alpha")
+        values = self.window.to_dict()
+
+        def weekly():
+            payload = build_index(self.store, values["from"], values["to"])
+            return next(item for item in payload["events"] if item["event_id"] == "E-WEEKLY"), payload["summary"]
+
+        event, _ = weekly()
+        self.assertEqual({"rule": "attend", "source": "series", "project": "alpha"}, event["attendance"])
+
+        self.store.set_attendance(event["instance_id"], "skip")
+        event, summary = weekly()
+        self.assertEqual({"rule": "skip", "source": "instance", "project": None}, event["attendance"])
+        self.assertEqual("attend", event["series_rule"])
+        self.assertEqual({"events": 3, "attend": 0, "skip": 1, "unlisted": 2}, summary)
+
+        self.store.set_attendance(event["instance_id"], None)
+        self.assertEqual("series", weekly()[0]["attendance"]["source"])
+        self.assertEqual(2, len(self.store.attendance_path.read_text(encoding="utf-8").splitlines()))
+
+        with self.assertRaises(CalendarStoreError):
+            self.store.set_attendance("CAL-000000000000", "attend")
+        with self.assertRaises(CalendarStoreError):
+            self.store.set_attendance(event["instance_id"], "skip", project="alpha")
+        self.assertEqual([], self.store.validate())
+
     def test_index_without_scan_reports_unknown_source(self):
         values = self.window.to_dict()
         payload = build_index(self.store, values["from"], values["to"])
@@ -311,6 +339,29 @@ class CalendarCLITest(unittest.TestCase):
         self.assertIn(f"calendar_scan_id: {scanned['scan_id']}", report)
         self.assertIn("calendar_events: 3", report)
         self.assertTrue(json.loads(self.run_lifeos("reports", "validate", "--json").stdout)["ok"])
+
+    def test_attendance_is_filed_only_under_a_known_project(self):
+        root = Path(self.temporary.name) / "Ai" / "crm" / "alpha"
+        root.mkdir(parents=True)
+        (root / "lifeos-project.json").write_text(json.dumps({
+            "schema_version": 1, "project_key": "alpha", "name": "alpha", "aliases": [], "scope": "project",
+            "sources": {"dchat": {"groups": []}, "cooper": {"resources": []}},
+        }), encoding="utf-8")
+        self.run_lifeos("config", "project-root", "add", str(root.parent.parent))
+        self.run_lifeos("calendar", "configure")
+        window = ("--from", "2026-08-24", "--to", "2026-08-25", "--json")
+        self.run_lifeos("calendar", "scan", *window)
+        events = json.loads(self.run_lifeos("calendar", "index", *window).stdout)["events"]
+        review = next(item["instance_id"] for item in events if item["event_id"] == "E-REVIEW")
+        record = ("calendar", "attendance", "set", "--instance", review, "--rule", "attend", "--project")
+
+        rejected = self.run_lifeos(*record, "nobody", check=False)
+        self.assertEqual(1, rejected.returncode)
+        self.assertIn("项目清单里没有 nobody", rejected.stderr)
+
+        self.run_lifeos(*record, "alpha", "--title", "空闲回收需求评审")
+        [listed] = json.loads(self.run_lifeos("calendar", "attendance", "list", "--json").stdout)["attendance"]
+        self.assertEqual((review, "attend", "alpha"), (listed["instance_id"], listed["rule"], listed["project"]))
 
     def test_report_without_calendar_keeps_old_frontmatter_shape(self):
         self.run_lifeos("reports", "begin", "--day", "2026-08-24")

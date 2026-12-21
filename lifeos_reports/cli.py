@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from lifeos_calendar.store import CalendarStore, CalendarStoreError
-from lifeos_config.core import ConfigError, load_config
+from lifeos_config.core import ConfigError
 from lifeos_projects.manifest import ProjectManifestError
 from lifeos_projects.registry import project_map_payload
 from lifeos_sessions.core import TimeWindow
@@ -27,7 +27,6 @@ from lifeos_sessions.store import SessionsStore, StoreError as SessionsStoreErro
 
 from . import prepare as prepare_module
 from . import store
-from . import timeledger
 from .store import ReportError
 
 
@@ -681,62 +680,6 @@ def command_prepare(args: Any) -> None:
     )
 
 
-CATEGORY_LABELS = {
-    "work": "工作",
-    "personal": "个人",
-    "unmapped": "未映射",
-    "meeting_unassigned": "会议",
-    "meeting_pending": "未定",
-}
-CONFIDENCE_LABELS = {"high": "高", "medium": "中", "low": "低"}
-
-
-def _clock(minutes: int) -> str:
-    return f"{minutes // 60}:{minutes % 60:02d}"
-
-
-def command_time(args: Any) -> None:
-    try:
-        config = load_config(allow_missing=False)
-        project_map = ProjectMap.from_dict(project_map_payload(args.data_dir))
-        payload = timeledger.compute_time_ledger(args.data_dir, args.day, config, project_map)
-    except (ConfigError, ProjectManifestError, ValueError, SessionsStoreError, CalendarStoreError,
-            timeledger.TimeLedgerError) as exc:
-        _fail(str(exc))
-    path = store.time_ledger_path(args.reports_root, args.day)
-    changed = None
-    if args.write:
-        try:
-            changed = store.write_time_ledger(args.reports_root, args.day, timeledger.render_ledger(payload))
-        except (OSError, ReportError) as exc:
-            _fail(f"时间账写入失败：{exc}")
-    if args.json:
-        print(json.dumps(
-            {**payload, "path": str(path), "written": args.write, "changed": changed},
-            ensure_ascii=False, indent=2, sort_keys=True,
-        ))
-        return
-    off = payload["off_hours_minutes"]
-    print(
-        f"{payload['day']} 时间账 · 合计 {_clock(payload['total_minutes'])}"
-        + (f" · 上下班外 {_clock(off)}" if off is not None else " · 上下班时间未知")
-    )
-    for row in payload["projects"]:
-        extra = f"（上下班外 {_clock(row['off_hours_minutes'])}）" if row["off_hours_minutes"] else ""
-        print(
-            f"  {_clock(row['minutes'])} {CATEGORY_LABELS[row['category']]} · {row['title']}{extra}"
-            f" · 会话 {row['sources']['sessions']} 分 · 会议 {row['sources']['meetings']} 分"
-            f" · 可信度{CONFIDENCE_LABELS[row['confidence']]}"
-        )
-    pending = [item for item in payload["meetings"] if item["attendance"] is None]
-    if pending:
-        print(f"未定会议 {len(pending)} 场：" + "；".join(item["summary"] or item["instance_id"] for item in pending))
-    if payload["warnings"]:
-        print("提示：" + "、".join(payload["warnings"]))
-    if args.write:
-        print(f"已写入 {path}" if changed else f"{path} 未变化。")
-
-
 def command_lint(args: Any) -> None:
     reports_root: Path = args.reports_root
     targets: List[Path] = []
@@ -833,8 +776,8 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
         ),
         epilog=(
             "自然日按 Asia/Shanghai 的 [00:00, 24:00) 计算。"
-            "begin/write/confirm 会写入日报，time --write 写入时间账，周期报使用 periodic 子命令；"
-            "prepare/time/path/list/validate/lint 与 periodic sources/path/list 只读；"
+            "begin/write/confirm 会写入日报，周期报使用 periodic 子命令；"
+            "prepare/path/list/validate/lint 与 periodic sources/path/list 只读；"
             "所有正文都由 lifeos Skill 生成。"
         ),
     )
@@ -858,28 +801,6 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
     )
     command.add_argument("--json", action="store_true", help="以 JSON 输出准备上下文")
     command.set_defaults(handler=command_prepare)
-
-    command = commands.add_parser(
-        "time",
-        help="计算某自然日按项目的本人时间账（默认只读；--write 落盘）",
-        description=(
-            "按当天就绪的会话扫描、日历扫描与出席记录、上班簿确定性计算时间账："
-            "已出席会议先按实际时长计入所属项目；会话按本人每条消息所在的 15 分钟格计入，"
-            "同一格内多个项目平分剩余分钟，不重复计时；未答复的会议只补空闲分钟，记为未定、低可信度。"
-            "上下班时间之外的分钟单独标出。只读会话元数据与消息时刻，不读正文。"
-        ),
-        epilog="--write 写入 reports/daily/<日期>.time.json，内容不变时不改文件。同一输入重复计算结果逐字节一致。",
-    )
-    command.add_argument(
-        "--day",
-        type=_validate_day,
-        required=True,
-        metavar="YYYY-MM-DD",
-        help="目标自然日（Asia/Shanghai）",
-    )
-    command.add_argument("--write", action="store_true", help="写入当天时间账文件")
-    command.add_argument("--json", action="store_true", help="以 JSON 输出时间账")
-    command.set_defaults(handler=command_time)
 
     command = commands.add_parser(
         "begin",
