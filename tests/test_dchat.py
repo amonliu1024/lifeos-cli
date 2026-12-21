@@ -130,6 +130,36 @@ class DChatScopeTest(unittest.TestCase):
         self.assertEqual("inventory_latest_ts", old_dm["windows"][0]["strategy"])
         self.assertFalse(old_dm["windows"][0]["queried"])
 
+    def test_inventory_that_rules_out_every_conversation_is_reread_before_it_is_trusted(self):
+        window = TimeWindow.from_values("2026-08-24", "2026-08-25")
+        stale = [
+            {"vchannel_id": "dm", "type": "p2p", "latest_ts": "2026-08-23T20:00:00+08:00"},
+            {"vchannel_id": "ops", "type": "channel", "latest_ts": "2026-08-24T10:00:00+08:00"},
+        ]
+        fresh = [{**stale[0], "latest_ts": "2026-08-24T09:00:00+08:00"}, stale[1]]
+        messages = {"dm": [message("dm-1", "2026-08-24T01:00:00+00:00", "synthetic")]}
+
+        client = FakeDChatClient(stale, messages)
+        with patch("lifeos_dchat.core.sleep", side_effect=lambda _: setattr(client, "chats", fresh)) as wait:
+            recovered = DChatService(client, set()).scan(window)
+        self.assertEqual(("complete", 1), (recovered["status"], recovered["summary"]["messages"]))
+        self.assertEqual(1, wait.call_count)
+
+        with patch("lifeos_dchat.core.sleep") as wait:
+            unproven = DChatService(FakeDChatClient(stale, messages), set()).scan(window)
+        self.assertEqual(2, wait.call_count)
+        self.assertEqual("failed", unproven["status"])
+        self.assertEqual(["all_conversations_skipped"], unproven["warnings"])
+        self.assertEqual(1, unproven["summary"]["skipped_before_window"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = DChatStore(directory)
+            store.write_scan(recovered)
+            before = store.load_conversations()
+            failed = store.write_scan(unproven)
+            self.assertEqual(before, store.load_conversations())
+            self.assertEqual(["all_conversations_skipped"], store.read_scan(failed["scan_id"])["warnings"])
+
     def test_limit_recursively_splits_or_reports_truncation(self):
         chat = [{"vchannel_id": "dm", "type": "p2p"}]
         client = FakeDChatClient(chat, {

@@ -5,7 +5,7 @@ DChat 是 Daily 的可选 supporting evidence，补足私聊与项目核心群�
 ## 采集门与异常
 
 1. **优先复用 `prepare` 结果**：`reports prepare` 已报告 `sources.dchat.ready=true` 时，直接读 `dchat index`，不重复跑 `validate` 或 `scans`。
-2. **`ready=false` 或排查异常时**：若 `enabled=false` 跳过本分支；需要重扫时执行 `lab lifeos dchat scan --from <from> --to <to> --json`，必要时用 `lab lifeos dchat validate --json` 检查私有归档完整性。`partial` 或失败不等于没有消息，先读 warning，无法证明的范围留为缺口。
+2. **`ready=false` 或排查异常时**：若 `enabled=false` 跳过本分支；需要重扫时执行 `lab lifeos dchat scan --from <from> --to <to> --json`，必要时用 `lab lifeos dchat validate --json` 检查私有归档完整性。`partial` 或失败不等于没有消息，先读 warning，无法证明的范围留为缺口。`all_conversations_skipped` 表示一条消息都没读（多半是 D-Chat 会话目录没刷新），不能写成当天没人说话；隔几分钟重扫同一窗口。
 3. **IPC 权限报错**：DWS 返回 `client_ipc_forbidden` 或 debug 出现 `workspace-server` socket 的 `Permission denied / Operation not permitted` 时，保持原命令与范围不变，在交互环境下申请沙箱外重跑（不启动、切换或操作桌面客户端）；无人值守定时任务直接降级 `--draft` 并注明缺 DChat。
 4. **索引完整性**：读取无会话过滤的完整 `lab lifeos dchat index --from <from> --to <to> --json`；`source_status=unknown` 时不得把空结果当成当天无消息。
 

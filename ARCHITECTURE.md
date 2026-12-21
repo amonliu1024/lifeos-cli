@@ -107,7 +107,7 @@ Git 注册的本地仓库统一保存在私有配置 `config.json` 的 `modules.
 
 DChat 的 `p2p / extp2p` 私聊全部进入正文采集；`channel / extchannel` 只有 VID 至少由一份当前有效项目清单声明时进入。多个项目声明同一 VID 时只采集一次，索引保留全部项目关联；VID 从全部清单退出只停止后续正文读取，既有记录继续保留。`dchat groups add/delete` 直接改对应项目的清单：登记前从 DChat 会话目录确认 VID 是群聊并取群名，写入时锁项目根目录、校验后原子替换。会话元数据每个会话只留最新一行（`dchat_conversations`），消息正文经 `zlib` 压缩按 `(conversation_id, message_id)` 去重存于 `dchat_messages`，支持任意时间窗口 `index` 与 `pack` 查询。
 
-DChat Service 负责最多三路会话读取，同一会话的窗口拆分保持顺序执行；工作线程返回独立结果，主流程按目录顺序汇总并上报进度，整轮结束后由 Store 在事务内统一写入 `evidence.sqlite`。CLI 将进度写入 stderr，最终输出格式保持不变。
+DChat Service 负责最多三路会话读取，同一会话的窗口拆分保持顺序执行；工作线程返回独立结果，主流程按目录顺序汇总并上报进度，整轮结束后由 Store 在事务内统一写入 `evidence.sqlite`。会话目录里最后一条消息早于窗口起点的会话不读；如果全部会话都因此跳过，目录可能还没刷新，Service 会重读目录两次，仍是全部跳过就把这次扫描记为 `failed`（`all_conversations_skipped`），不更新任何会话。CLI 将进度写入 stderr，最终输出格式保持不变。
 
 日历经 DChat 同一个已批准的 dws wrapper 只读 D-Chat 日程：按自然日窗口采集，`search` 单页上限 10 条时递归拆分窗口，每条日程只保留标题、起止时间、类型和参会人姓名，按 `(event_id, dtstart, dtend)` 去重写入 `calendar_events`；回复状态、组织者、描述和链接不进 Runtime。循环会议的出席名单与单场出席记录统一存在 `calendar_rules` 表中，单场记录优先于系列名单，`attend` 可带所属项目（须在项目清单中）。`calendar index` 直接按任意时间窗口查询事件并计算生效的出席、来源与项目。
 

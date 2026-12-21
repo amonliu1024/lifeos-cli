@@ -5,7 +5,7 @@ from __future__ import annotations
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
@@ -32,6 +32,8 @@ DEFAULT_LIMIT = 500
 MAX_MISSING_TIME_DETAILS = 8
 SCAN_CONCURRENCY = 3
 PROGRESS_INTERVAL_SECONDS = 5
+INVENTORY_RETRY_DELAYS = (5, 15)
+ALL_SKIPPED_WARNING = "all_conversations_skipped"
 
 
 class DChatError(RuntimeError):
@@ -93,10 +95,11 @@ class DChatService:
         }
         self.limit = limit
 
-    def scan(
-        self, window: TimeWindow, *, progress: Optional[Callable[[Dict[str, Any]], None]] = None
-    ) -> Dict[str, Any]:
-        started = monotonic()
+    def _select_conversations(
+        self, window: TimeWindow
+    ) -> tuple[List[Dict[str, Any]], List[int], int]:
+        """Read the inventory and return its rows, the rows to read and the skipped count."""
+
         try:
             inventory = self.client.list_chats()
         except DChatClientError as exc:
@@ -142,6 +145,21 @@ class DChatService:
                     continue
                 jobs.append(len(rows))
             rows.append(row)
+        return rows, jobs, skipped_before_window
+
+    def scan(
+        self, window: TimeWindow, *, progress: Optional[Callable[[Dict[str, Any]], None]] = None
+    ) -> Dict[str, Any]:
+        started = monotonic()
+        rows, jobs, skipped_before_window = self._select_conversations(window)
+        # DChat may serve an inventory it has not refreshed yet.  When that inventory
+        # rules out every conversation, nothing was read, so it cannot prove silence.
+        for delay in INVENTORY_RETRY_DELAYS:
+            if jobs or not skipped_before_window:
+                break
+            sleep(delay)
+            rows, jobs, skipped_before_window = self._select_conversations(window)
+        all_skipped = bool(skipped_before_window and not jobs)
 
         completed = failed_reads = partial_reads = 0
         active: Dict[Any, tuple[int, float]] = {}
@@ -191,13 +209,15 @@ class DChatService:
         total_messages = sum(len(row["messages"]) for row in rows)
         failed = sum(1 for row in rows if row["status"] == "failed")
         partial = sum(1 for row in rows if row["status"] == "partial")
-        status = "failed" if rows and failed == len(rows) else "partial" if failed or partial else "complete"
+        status = "failed" if all_skipped or (rows and failed == len(rows)) else "partial" if failed or partial else "complete"
         return {
             "schema_version": DCHAT_SCHEMA_VERSION,
             "status": status,
             "window": window.to_dict(),
             "evidence_level": "supporting",
-            "conversations": rows,
+            # A distrusted inventory must not overwrite the stored conversation state.
+            "conversations": [] if all_skipped else rows,
+            "warnings": [ALL_SKIPPED_WARNING] if all_skipped else [],
             "summary": {
                 "conversations_total": len(rows),
                 "collect_body": sum(row["scope"] == "collect_body" for row in rows),

@@ -16,7 +16,7 @@ from lifeos_projects.registry import dchat_project_rows, project_map_payload
 from lifeos_sessions.projects import ProjectMap
 
 from .client import DChatClientError, DwsDChatAdapter
-from .core import DChatError, DChatService, TimeWindow
+from .core import ALL_SKIPPED_WARNING, DChatError, DChatService, TimeWindow
 from .evidence import build_index, build_pack
 from .model import GROUP_TYPES, conversation_id, conversation_type
 from .store import DChatStore, DChatStoreError
@@ -96,6 +96,12 @@ def command_scan(args: Any) -> None:
     except (ConfigError, DChatError, DChatStoreError, ValueError) as exc:
         _fail(str(exc))
     summary = payload["summary"]
+    if ALL_SKIPPED_WARNING in payload["warnings"]:
+        print(
+            "[DChat] 会话目录重读后仍显示，窗口开始以来所有会话都没有新消息，所以一条消息都没读。"
+            "多半是 D-Chat 还没刷新，不能当成没人说话；稍后重扫同一窗口。",
+            file=sys.stderr, flush=True,
+        )
     _emit(args, payload, [
         f"{payload['scan_id']} · {payload['status']} · 会话 {summary['conversations_total']} · 消息 {summary['messages']}"
     ])

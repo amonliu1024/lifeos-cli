@@ -72,7 +72,8 @@ class DChatStore:
         window = dict(result["window"])
         summary = dict(result.get("summary") or {})
         conversations_out: List[Dict[str, Any]] = []
-        scan_warnings: List[str] = []
+        source_warnings = list(result.get("warnings") or [])
+        scan_warnings: List[str] = list(source_warnings)
 
         try:
             with self.db.connect_write() as conn:
@@ -174,6 +175,7 @@ class DChatStore:
             "window": window,
             "evidence_level": "supporting",
             "conversations": conversations_out,
+            "warnings": source_warnings,
             "summary": summary,
         }
 
