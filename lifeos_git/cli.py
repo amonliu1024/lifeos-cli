@@ -12,7 +12,7 @@ from lifeos_config.core import ConfigError
 from lifeos_projects.catalog import ProjectCatalog, discover_projects
 
 from .activity import read_activity
-from .core import GitEvidenceError, GitScanner, GitWindow
+from .core import GitEvidenceError, GitScanner, GitWindow, own_emails
 from .repositories import collected_repositories, discovered_repositories
 from .store import GitStore, GitStoreError
 
@@ -60,8 +60,12 @@ def command_repos_list(args: Any) -> None:
 def command_scan(args: Any) -> None:
     try:
         window = GitWindow.from_values(args.from_value, args.to_value)
-        repositories = collected_repositories(_catalog(), args.repo_keys)
-        payload = _store(args).write_scan(GitScanner().scan(repositories, window))
+        catalog = _catalog()
+        repositories = collected_repositories(catalog, args.repo_keys)
+        mine = own_emails(catalog.repositories)
+        if repositories and not mine:
+            _fail("所有仓库都没有配置 user.email，分不出哪些是本人提交")
+        payload = _store(args).write_scan(GitScanner().scan(repositories, window, mine))
     except (GitEvidenceError, GitStoreError, ValueError) as exc:
         _fail(str(exc))
     summary = payload["summary"]
@@ -254,7 +258,7 @@ def register_git_parser(domains: Any, data_dir: Path) -> None:
         ),
         epilog=(
             "仓库不需要登记，名字就是目录名；已归档项目的仓库不再采集。"
-            "scan 只读本地历史，按仓库的 user.email 认出本人提交，写入去重提交与扫描记录；"
+            "scan 只读本地历史，任一仓库配置过的 user.email 都算本人，写入去重提交与扫描记录；"
             "提交只证明 commit 阶段，不能推出测试、推送或部署状态。"
         ),
     )

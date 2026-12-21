@@ -118,25 +118,28 @@ class GitCLITest(unittest.TestCase):
         self.assertEqual([commit["sha"]], [item["sha"] for item in listed["commits"]])
         self.assertEqual([], self.run_json("git", "validate")["findings"])
 
-    def test_scan_keeps_only_commits_made_with_the_checkout_email(self):
+    def test_scan_keeps_commits_made_under_any_of_my_addresses_only(self):
         repository = self.checkout(self.project("alpha") / "app")
-        self.commit(repository, "mine", author=("Other Name", MINE[1].upper()))
-        self.commit(repository, "theirs", author=COLLEAGUE)
-        payload = self.run_json("git", "scan", *WINDOW)
+        other = ("Synthetic User", "personal@example.invalid")
+        self.checkout(self.projects_root / "alpha" / "personal", identity=other)
+        self.commit(repository, "mine", "2026-08-15T09:00:00+08:00", author=("Other Name", MINE[1].upper()))
+        self.commit(repository, "other address", "2026-08-15T10:00:00+08:00", author=other)
+        self.commit(repository, "theirs", "2026-08-15T11:00:00+08:00", author=COLLEAGUE)
+        payload = self.run_json("git", "scan", *WINDOW, "--repo-key", "app")
         self.assertEqual(
-            ["mine\n\nSynthetic body"],
-            [item["commit_message"] for item in payload["repositories"][0]["commits"]],
+            ["mine", "other address"],
+            [item["commit_message"].splitlines()[0] for item in payload["repositories"][0]["commits"]],
         )
 
+    def test_scan_refuses_when_no_checkout_says_who_i_am(self):
+        self.checkout(self.project("alpha") / "app", identity=None)
+        result = self.run_lifeos("git", "scan", *WINDOW, check=False)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("都没有配置 user.email", result.stderr)
+
     def test_one_unusable_repository_does_not_stop_the_others(self):
-        healthy = self.checkout(self.project("alpha") / "app")
-        self.commit(healthy, "mine")
-        anonymous = self.checkout(self.projects_root / "alpha" / "no-email", identity=None)
-        (anonymous / "file.txt").write_text("x", encoding="utf-8")
-        self.run_git("-C", anonymous, "add", "file.txt")
-        self.run_git(
-            "-C", anonymous, "-c", "user.name=x", "-c", "user.email=x@example.invalid", "commit", "-m", "x"
-        )
+        self.commit(self.checkout(self.project("alpha") / "app"), "mine")
+        (self.projects_root / "alpha" / "broken" / ".git").mkdir(parents=True)
 
         result = self.run_lifeos("git", "scan", *WINDOW, "--json", check=False)
 
@@ -145,8 +148,8 @@ class GitCLITest(unittest.TestCase):
         self.assertEqual("partial", payload["status"])
         by_key = {item["repo_key"]: item for item in payload["repositories"]}
         self.assertEqual(1, len(by_key["app"]["commits"]))
-        self.assertEqual("failed", by_key["no-email"]["status"])
-        self.assertIn("user.email", by_key["no-email"]["warnings"][0])
+        self.assertEqual("failed", by_key["broken"]["status"])
+        self.assertTrue(by_key["broken"]["warnings"])
 
     def test_archived_projects_are_listed_but_not_scanned(self):
         for key, status in (("alpha", "active"), ("retired", "archived")):

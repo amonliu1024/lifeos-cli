@@ -104,7 +104,7 @@ Project Catalog 扫描全部配置根，不跟随符号链接，也不从 Work �
 
 来源适配器保留来源身份；输入不完整或未知时直接报告，不做猜测。Sessions、Git、DChat 和日历证据不会写入 Work。日报工作流可以组合这些证据；周期报只消费已落定的日报正文，不回到这些底层来源。两类报告里的候选工作都只有经过用户单独授权后才能成为 Work 事实。
 
-Git 仓库不登记：Catalog 遍历时遇到 `.git` 目录就算一个检出（`.git` 是文件的 worktree 与 submodule 不算），`repo_key` 是目录名，归属取最近的项目清单。`git scan` 只读本地历史，只收作者邮箱与该仓 `user.email` 一致的提交，按 `(repo_key, commit_id)` 去重存入 `git_commits`，支持通过 `lab lifeos git list --from ... --to ...` 跨日按时间窗口或项目检索；两个在采集的检出同名时，这一项记为失败并写明两个路径；发现根没扫完整时整次拒绝，避免漏仓。
+Git 仓库不登记：Catalog 遍历时遇到 `.git` 目录就算一个检出（`.git` 是文件的 worktree 与 submodule 不算），`repo_key` 是目录名，归属取最近的项目清单。`git scan` 只读本地历史，只收本人的提交：作者邮箱等于任一已发现仓库的 `user.email`，这样在一个仓里误用另一个身份提交也不会漏，按 `(repo_key, commit_id)` 去重存入 `git_commits`，支持通过 `lab lifeos git list --from ... --to ...` 跨日按时间窗口或项目检索；两个在采集的检出同名时，这一项记为失败并写明两个路径；发现根没扫完整时整次拒绝，避免漏仓。
 
 同事的提交不进证据库，由 `lab lifeos git activity` 现查：最多四个仓并行 `git fetch`，不等待口令输入，单仓 60 秒超时，再读本地与远端跟踪分支上所有人的提交。这是 Git 模块唯一联系远端的入口，只更新远端跟踪引用，不改工作区和本地分支。拉取失败时恢复原有的 `FETCH_HEAD`，让代码更新时间保持为上次成功拉取的时间。
 

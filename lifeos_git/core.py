@@ -13,7 +13,7 @@ import subprocess
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Collection, Dict, Iterable, List, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from lifeos_sessions.projects import normalize_path
@@ -172,18 +172,18 @@ def verify_repository_root(root: os.PathLike[str] | str, runner: GitRunner = run
     return normalize_path(reported)
 
 
-def own_email(root: Path, runner: GitRunner = run_git) -> str:
-    """The address this checkout commits with; it decides which commits are mine."""
+def own_emails(roots: Iterable[str], runner: GitRunner = run_git) -> frozenset[str]:
+    """Every address my checkouts commit with; a commit made under any of them is mine."""
 
-    try:
-        email = runner(root, ["config", "user.email"], GIT_TIMEOUT_SECONDS).strip()
-    except GitCommandError as exc:
-        if exc.returncode != 1:
-            raise
-        email = ""
-    if not email:
-        raise GitEvidenceError("仓库没有配置 user.email，分不出哪些是本人提交")
-    return email
+    emails = set()
+    for root in roots:
+        try:
+            emails.add(runner(Path(root), ["config", "user.email"], GIT_TIMEOUT_SECONDS).strip().casefold())
+        except GitCommandError:
+            # Unset, or an unreadable checkout that the scan itself reports.
+            continue
+    emails.discard("")
+    return frozenset(emails)
 
 
 def read_commits(
@@ -258,8 +258,11 @@ class GitScanner:
         self,
         repositories: Iterable[Repository],
         window: GitWindow,
+        mine: Collection[str],
     ) -> Dict[str, Any]:
-        rows = [self._scan_repository(repository, window) for repository in repositories]
+        """Collect commits whose author email is in ``mine`` (see ``own_emails``)."""
+
+        rows = [self._scan_repository(repository, window, mine) for repository in repositories]
 
         failed = sum(1 for row in rows if row["status"] == "failed")
         complete = len(rows) - failed
@@ -282,7 +285,9 @@ class GitScanner:
             },
         }
 
-    def _scan_repository(self, repository: Repository, window: GitWindow) -> Dict[str, Any]:
+    def _scan_repository(
+        self, repository: Repository, window: GitWindow, mine: Collection[str]
+    ) -> Dict[str, Any]:
         root = Path(repository.root)
         base = {
             "repo_key": repository.key,
@@ -302,13 +307,12 @@ class GitScanner:
                 base["status"] = "complete"
                 base["warnings"] = ["head_unborn"]
                 return base
-            mine = own_email(root, self.runner).casefold()
             # HEAD covers detached worktrees; --branches covers local branches but
             # excludes remote refs. Colleagues' commits are read live by ``activity``.
             for commit in read_commits(root, window, ["HEAD", "--branches"], self.runner):
                 email = commit.pop("author_email")
                 commit.pop("author")
-                if email.casefold() == mine:
+                if email.casefold() in mine:
                     base["commits"].append({
                         "repo_key": repository.key,
                         "project_key": repository.project_key,

@@ -106,7 +106,7 @@ Work 的当前事实保存在 `$LIFEOS_HOME/work/entries.json`，只有按天记
 
 ## 辅助证据
 
-Sessions、Git、DChat 和 Calendar 四类证据全部只读来源，统一写入本机单一私有数据库 `$LIFEOS_HOME/evidence.sqlite`（WAL 模式、属主 `0600` 权限、正文载荷 `zlib` 压缩），既不改动来源，也不写入 Work，且不随 `lab lifeos push` 离开本机。Sessions 适配器只读来源文件；Git 仓库在发现项目时一并找到，不需要登记，名字就是目录名；`git scan` 只读本地历史，按仓库的 `user.email` 留下本人的提交，可用 `lab lifeos git list --from ... --to ...` 跨日检索；DChat 群聊只在当前有效 `lifeos-project.json` 的 `sources.dchat.groups` 中声明时读取正文。Calendar 只读日程并保存私有快照，出席规则只存本人说过的，支持任意时间窗口查询。各来源的采集窗口、列表与 JSON 输出以 `lab lifeos sessions/git/dchat/calendar --help` 为准。
+Sessions、Git、DChat 和 Calendar 四类证据全部只读来源，统一写入本机单一私有数据库 `$LIFEOS_HOME/evidence.sqlite`（WAL 模式、属主 `0600` 权限、正文载荷 `zlib` 压缩），既不改动来源，也不写入 Work，且不随 `lab lifeos push` 离开本机。Sessions 适配器只读来源文件；Git 仓库在发现项目时一并找到，不需要登记，名字就是目录名；`git scan` 只读本地历史，任一仓库配置过的 `user.email` 都算本人，只留下本人的提交，可用 `lab lifeos git list --from ... --to ...` 跨日检索；DChat 群聊只在当前有效 `lifeos-project.json` 的 `sources.dchat.groups` 中声明时读取正文。Calendar 只读日程并保存私有快照，出席规则只存本人说过的，支持任意时间窗口查询。各来源的采集窗口、列表与 JSON 输出以 `lab lifeos sessions/git/dchat/calendar --help` 为准。
 
 同事的提交不归档。核对进度时用 `lab lifeos git activity --project KEY --from ... --to ...`，它先对项目下每个仓库执行 `git fetch`，再按人列出所有提交，并写明每个仓库的代码更新到何时；拉取失败会标出来并以退出码 1 结束，不会显示成没有提交。
 

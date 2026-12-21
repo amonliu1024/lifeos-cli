@@ -7,7 +7,7 @@
 ### 不兼容变更
 
 - `lifeos-project.json` 新增必填字段 `status`，取值 `active`（在用）或 `archived`（已归档），缺少时清单校验不通过。归档项目仍认得名字，不再采集群聊和提交；是否归档不再看目录位置。
-- Git 仓库改为自动发现，移除 `git repos add/update/delete`，私有配置不再接受 `modules.git`，升级前需删掉这一段。仓库名固定为目录名。`git scan` 只收本人的提交（作者邮箱与仓库的 `user.email` 一致）；`reports prepare` 的 Git 状态去掉 `repos_enabled`，`repos_total` 是会采集的仓库数。
+- Git 仓库改为自动发现，移除 `git repos add/update/delete`，私有配置不再接受 `modules.git`，升级前需删掉这一段。仓库名固定为目录名。`git scan` 只收本人的提交（作者邮箱是任一仓库配置过的 `user.email`）；`reports prepare` 的 Git 状态去掉 `repos_enabled`，`repos_total` 是会采集的仓库数。
 - 移除项目跟踪表 `work/projects.json` 及 `work projects`、`work project-track`、`work project-update`。待办等记录直接挂扫描到的项目；项目后来找不到时记录照常可读可改，`work validate` 只提醒。`work show` 不再接受项目键。
 - `$LIFEOS_HOME` 目录按域重整：Work 事实文件（`entries.json`、`events.jsonl`）收进 `work/` 子目录，各域锁文件与事务备份统一收进隐藏目录 `.state/locks/` 与 `.state/backups/`；同步更新 `lab lifeos push` 镜像路径为 `data/work/`。
 - 移除无消费方的 4 个磁盘派生 Markdown 视图（`now.md`、`projects.md`、`insights.md`、`glossary.md`）及 `lab lifeos work refresh` 命令；终端浏览继续使用 `work brief`、`work now`、`work entries` 与 Web 工作台。
