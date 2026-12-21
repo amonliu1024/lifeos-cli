@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 from .core import AdapterResult, adapter_cache_generation, canonical_json
-from .evidence import zstd_available
 from .responses import (
     SourceProfile,
     build_session_document,
@@ -36,6 +35,7 @@ from .scan_io import (
     stat_fields,
     try_reuse_checkpoint,
     validate_scan_window,
+    zstd_available,
 )
 
 

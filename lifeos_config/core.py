@@ -21,6 +21,7 @@ SUPPORTED_SESSION_SOURCES = SESSION_SOURCE_NAMES
 SUPPORTED_PROJECT_SOURCES = ("dchat", "cooper")
 DEFAULT_PROJECT_EXCLUDES = (".git", ".venv", "archive", "node_modules")
 MIRROR_TARGET_PATTERN = re.compile(r"[A-Za-z0-9._@-]+:[A-Za-z0-9._~/][A-Za-z0-9._~/-]*")
+GIT_REPO_KEY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
 class ConfigError(ValueError):
@@ -39,6 +40,16 @@ class CalendarConfig:
 
 
 @dataclass(frozen=True)
+class GitRepositoryConfig:
+    key: str
+    root: str
+    enabled: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"key": self.key, "root": self.root, "enabled": self.enabled}
+
+
+@dataclass(frozen=True)
 class LifeOSConfig:
     path: Path
     exists: bool
@@ -50,6 +61,7 @@ class LifeOSConfig:
     project_excludes: tuple[str, ...]
     mirror_target: Optional[str] = None
     calendar: CalendarConfig = CalendarConfig(False)
+    git_repositories: tuple[GitRepositoryConfig, ...] = ()
 
 
 def resolve_config_path(value: Optional[str | os.PathLike[str]] = None) -> Path:
@@ -154,6 +166,46 @@ def _mirror_target(value: Any) -> str:
     return value.strip()
 
 
+def _normalize_repo_root(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError("modules.git.repositories[].root 不能为空")
+    expanded = os.path.expanduser(value.strip())
+    if not os.path.isabs(expanded):
+        raise ConfigError(f"modules.git.repositories[].root 必须是绝对路径：{value}")
+    return os.path.realpath(expanded)
+
+
+def _git_repositories(value: Any) -> tuple[GitRepositoryConfig, ...]:
+    if not isinstance(value, list):
+        raise ConfigError("modules.git.repositories 必须是数组")
+    repos: list[GitRepositoryConfig] = []
+    seen_keys: set[str] = set()
+    seen_roots: set[str] = set()
+    for index, raw in enumerate(value):
+        item = _object(
+            raw,
+            f"modules.git.repositories[{index}]",
+            {"key", "root", "enabled"},
+            {"key", "root"},
+        )
+        key = str(item.get("key") or "").strip()
+        if not GIT_REPO_KEY_PATTERN.fullmatch(key):
+            raise ConfigError(f"仓库 key 非法：{key!r}")
+        root = _normalize_repo_root(item.get("root"))
+        enabled = item.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ConfigError(f"仓库 enabled 必须是布尔值：{key}")
+        folded_root = root.casefold()
+        if key in seen_keys:
+            raise ConfigError(f"仓库 key 重复：{key}")
+        if folded_root in seen_roots:
+            raise ConfigError(f"仓库 root 重复：{root}")
+        seen_keys.add(key)
+        seen_roots.add(folded_root)
+        repos.append(GitRepositoryConfig(key=key, root=root, enabled=enabled))
+    return tuple(sorted(repos, key=lambda repo: repo.key))
+
+
 def normalize_config(payload: Any, path: Path, *, exists: bool) -> LifeOSConfig:
     root = _object(
         payload,
@@ -175,7 +227,7 @@ def normalize_config(payload: Any, path: Path, *, exists: bool) -> LifeOSConfig:
     modules = _object(
         root.get("modules"),
         "modules",
-        {"dchat", "sessions", "project_sources", "projects", "mirror", "calendar"},
+        {"dchat", "sessions", "project_sources", "projects", "mirror", "calendar", "git"},
         {"dchat", "sessions", "project_sources"},
     )
     calendar_enabled = False
@@ -184,6 +236,10 @@ def normalize_config(payload: Any, path: Path, *, exists: bool) -> LifeOSConfig:
         calendar_enabled = calendar.get("enabled")
         if not isinstance(calendar_enabled, bool):
             raise ConfigError("modules.calendar.enabled 必须是布尔值")
+    git_repos: tuple[GitRepositoryConfig, ...] = ()
+    if modules.get("git") is not None:
+        git_section = _object(modules.get("git"), "modules.git", {"repositories"}, {"repositories"})
+        git_repos = _git_repositories(git_section.get("repositories"))
     dchat = _object(
         modules.get("dchat"),
         "modules.dchat",
@@ -242,6 +298,7 @@ def normalize_config(payload: Any, path: Path, *, exists: bool) -> LifeOSConfig:
         project_excludes=_project_excludes(projects.get("exclude")),
         mirror_target=mirror_target,
         calendar=CalendarConfig(calendar_enabled),
+        git_repositories=git_repos,
     )
 
 
@@ -441,18 +498,98 @@ def configure_project_root(
     }
 
 
+def configure_git_repo_add(
+    key: str,
+    root: str | os.PathLike[str],
+    *,
+    enabled: bool = True,
+    value: Optional[str | os.PathLike[str]] = None,
+) -> dict[str, Any]:
+    repo_key = str(key or "").strip()
+    if not GIT_REPO_KEY_PATTERN.fullmatch(repo_key):
+        raise ConfigError(f"仓库 key 非法：{repo_key!r}")
+    normalized_root = _normalize_repo_root(str(root))
+    path = resolve_config_path(value)
+    with _locked_config(path):
+        payload = _payload_for_update(path)
+        modules = dict(payload["modules"])
+        current = _git_repositories((modules.get("git") or {}).get("repositories") or [])
+        if any(item.key == repo_key for item in current):
+            raise ConfigError(f"仓库 key 已存在：{repo_key}")
+        added = GitRepositoryConfig(key=repo_key, root=normalized_root, enabled=bool(enabled))
+        updated = sorted([*current, added], key=lambda item: item.key)
+        modules["git"] = {"repositories": [item.to_dict() for item in updated]}
+        payload["modules"] = modules
+        _atomic_write_config(path, payload)
+    return {"changed": True, "repository": added.to_dict(), "path": str(path)}
+
+
+def configure_git_repo_update(
+    key: str,
+    *,
+    root: Optional[str | os.PathLike[str]] = None,
+    enabled: Optional[bool] = None,
+    value: Optional[str | os.PathLike[str]] = None,
+) -> dict[str, Any]:
+    repo_key = str(key or "").strip()
+    path = resolve_config_path(value)
+    with _locked_config(path):
+        payload = _payload_for_update(path)
+        modules = dict(payload["modules"])
+        current = _git_repositories((modules.get("git") or {}).get("repositories") or [])
+        existing = next((item for item in current if item.key == repo_key), None)
+        if existing is None:
+            raise ConfigError(f"仓库 key 不存在：{repo_key}")
+        revised = GitRepositoryConfig(
+            key=existing.key,
+            root=_normalize_repo_root(str(root)) if root is not None else existing.root,
+            enabled=existing.enabled if enabled is None else bool(enabled),
+        )
+        changed = revised != existing
+        updated = [revised if item.key == repo_key else item for item in current]
+        modules["git"] = {"repositories": [item.to_dict() for item in updated]}
+        payload["modules"] = modules
+        if changed:
+            _atomic_write_config(path, payload)
+    return {"changed": changed, "repository": revised.to_dict(), "path": str(path)}
+
+
+def configure_git_repo_delete(
+    key: str,
+    value: Optional[str | os.PathLike[str]] = None,
+) -> dict[str, Any]:
+    repo_key = str(key or "").strip()
+    path = resolve_config_path(value)
+    with _locked_config(path):
+        payload = _payload_for_update(path)
+        modules = dict(payload["modules"])
+        current = _git_repositories((modules.get("git") or {}).get("repositories") or [])
+        remaining = [item for item in current if item.key != repo_key]
+        if len(remaining) == len(current):
+            raise ConfigError(f"仓库 key 不存在：{repo_key}")
+        modules["git"] = {"repositories": [item.to_dict() for item in remaining]}
+        payload["modules"] = modules
+        _atomic_write_config(path, payload)
+    return {"changed": True, "key": repo_key, "path": str(path)}
+
+
 __all__ = [
     "CONFIG_SCHEMA_VERSION",
     "CalendarConfig",
     "ConfigError",
     "DEFAULT_PROJECT_EXCLUDES",
     "DChatConfig",
+    "GIT_REPO_KEY_PATTERN",
+    "GitRepositoryConfig",
     "LifeOSConfig",
     "SUPPORTED_PROJECT_SOURCES",
     "SUPPORTED_SESSION_SOURCES",
     "default_payload",
     "configure_calendar",
     "configure_dchat",
+    "configure_git_repo_add",
+    "configure_git_repo_delete",
+    "configure_git_repo_update",
     "configure_mirror",
     "configure_project_root",
     "initialize_config",

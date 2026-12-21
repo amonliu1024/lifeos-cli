@@ -10,7 +10,6 @@ from pathlib import Path
 from unittest import mock
 
 from lifeos_sessions.codex import CodexAdapter
-from lifeos_sessions.evidence import read_evidence
 
 from tests.test_sessions_codex import as_dict, epoch_ms, request, write_jsonl
 
@@ -103,7 +102,7 @@ class CodexTypedItemsTest(unittest.TestCase):
         self.assertNotIn("PRIVATE_DIFF_SHOULD_NOT_APPEAR", dumped)
 
     @unittest.skipUnless(shutil.which("zstd"), "zstd is required to build the compressed fixture")
-    def test_compressed_rollout_yields_the_same_slice_and_evidence_still_reads_back(self):
+    def test_compressed_rollout_yields_the_same_slice(self):
         plain_root = Path(self.temp.name) / "plain"
         write_jsonl(plain_root / ROLLOUT, current_format_rollout())
         write_jsonl(self.root / ROLLOUT, current_format_rollout())
@@ -116,11 +115,6 @@ class CodexTypedItemsTest(unittest.TestCase):
         plain = self.scan(plain_root)
         self.assertEqual("complete", compressed.status, compressed.warnings)
         self.assertEqual([as_dict(value) for value in plain.slices], [as_dict(value) for value in compressed.slices])
-
-        [item] = [as_dict(value) for value in compressed.slices]
-        ref = item["execution_evidence"]["source_refs"][0]
-        page = read_evidence(item, ref, self.root)
-        self.assertTrue(page["source_verified"])
 
     def test_without_zstd_the_scan_counts_unread_compressed_sessions(self):
         write_jsonl(self.root / ROLLOUT, current_format_rollout())

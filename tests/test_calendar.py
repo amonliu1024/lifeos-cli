@@ -171,7 +171,8 @@ class DwsCalendarAdapterTest(unittest.TestCase):
 class CalendarStoreTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
-        self.store = CalendarStore(Path(self.temporary.name) / "lifeos" / "calendar")
+        self.data_dir = Path(self.temporary.name) / "lifeos"
+        self.store = CalendarStore(self.data_dir)
         self.window = TimeWindow.from_values("2026-08-24", "2026-08-25")
 
     def tearDown(self):
@@ -203,7 +204,8 @@ class CalendarStoreTest(unittest.TestCase):
 
         self.store.set_series("uid-weekly", None)
         self.assertEqual({}, self.store.series_rules())
-        self.assertEqual(2, len(self.store.series_path.read_text(encoding="utf-8").splitlines()))
+        self.assertTrue((self.data_dir / "evidence.sqlite").is_file())
+        self.assertFalse((self.data_dir / "calendar").exists())
 
     def test_instance_record_overrides_series_default_and_clears_back(self):
         self.store.write_scan(CalendarService(FakeCalendarClient()).scan(self.window))
@@ -225,13 +227,17 @@ class CalendarStoreTest(unittest.TestCase):
 
         self.store.set_attendance(event["instance_id"], None)
         self.assertEqual("series", weekly()[0]["attendance"]["source"])
-        self.assertEqual(2, len(self.store.attendance_path.read_text(encoding="utf-8").splitlines()))
 
         with self.assertRaises(CalendarStoreError):
             self.store.set_attendance("CAL-000000000000", "attend")
         with self.assertRaises(CalendarStoreError):
             self.store.set_attendance(event["instance_id"], "skip", project="alpha")
         self.assertEqual([], self.store.validate())
+
+    def test_index_supports_multi_day_windows_directly(self):
+        self.store.write_scan(CalendarService(FakeCalendarClient()).scan(self.window))
+        payload = build_index(self.store, "2026-08-23T00:00:00+08:00", "2026-08-26T00:00:00+08:00")
+        self.assertEqual(3, payload["summary"]["events"])
 
     def test_index_without_scan_reports_unknown_source(self):
         values = self.window.to_dict()
@@ -282,7 +288,7 @@ class CalendarCLITest(unittest.TestCase):
         result = self.run_lifeos("calendar", "validate", "--json", check=False)
         self.assertEqual(1, result.returncode)
         self.assertEqual("config", json.loads(result.stdout)["findings"][0]["scope"])
-        self.assertFalse((self.data_dir / "calendar").exists())
+        self.assertFalse((self.data_dir / "evidence.sqlite").exists())
         capabilities = json.loads(self.run_lifeos("capabilities", "--json").stdout)
         self.assertEqual("disabled", capabilities["modules"]["calendar"]["status"])
 

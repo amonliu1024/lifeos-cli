@@ -31,7 +31,7 @@ def _emit(args: Any, payload: Dict[str, Any], lines: Sequence[str]) -> None:
 
 
 def _store(args: Any) -> CalendarStore:
-    return CalendarStore(args.calendar_root)
+    return CalendarStore(args.data_dir)
 
 
 def _window(args: Any) -> TimeWindow:
@@ -217,7 +217,7 @@ def register_calendar_parser(domains: Any, data_dir: Path) -> None:
             "不读取回复状态，不写 Work，也不写日报正文。"
         ),
     )
-    calendar.set_defaults(calendar_root=data_dir / "calendar", data_dir=data_dir)
+    calendar.set_defaults(data_dir=data_dir)
     commands = calendar.add_subparsers(dest="command", required=True)
 
     command = commands.add_parser("configure", help="启用或禁用日历来源（写入私有配置）")
@@ -235,7 +235,7 @@ def register_calendar_parser(domains: Any, data_dir: Path) -> None:
     _json(command)
     command.set_defaults(handler=command_scans)
 
-    command = commands.add_parser("index", help="读取某窗口最新 scan 的日程索引（只读）")
+    command = commands.add_parser("index", help="按时间窗口读取日程与生效出席（只读）")
     _window_arguments(command)
     _json(command)
     command.set_defaults(handler=command_index)

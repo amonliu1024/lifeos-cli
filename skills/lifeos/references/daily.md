@@ -36,10 +36,10 @@ lab lifeos reports prepare --day <YYYY-MM-DD> --json
 
 ## 三、读完当天
 
-1. **对话稿**：`lab lifeos sessions transcript --day <YYYY-MM-DD>`，按页尾 `--offset` 读到没有下一页。这是主要材料，每一轮都在；只看 `index` 的概貌会漏事。侧聊会重复带上母会话的前几轮，只算一次。答复被截断又关系到结论时，用该轮的 Slice ID 执行 `sessions show`。
+1. **对话稿**：`lab lifeos sessions transcript --day <YYYY-MM-DD>`，按页尾 `--offset` 读到没有下一页。这是主要材料，每一轮都在。侧聊会重复带上母会话的前几轮，只算一次。答复被截断或需要核对工具摘要时，用该轮的 Slice ID 执行 `sessions show <slice-id>`；按关键词查特定轮次用 `sessions list --query`。
 2. **聊天**：先看 `dchat index`，本人发过言的会话都用 `dchat pack` 读原文。很多事是在聊天里定的，会话里没有。
 3. **日历**：按 [`calendar-evidence.md`](calendar-evidence.md) 分成记入、不记和拿不准。
-4. **Work**：`work.same_day_entries` 与 `work.window_events`。本人当天记下的每一笔都是他自己给的重点。
+4. **提交与 Work**：需要核对本地提交时用 `git list --from <from> --to <to>`；Work 看 `work.same_day_entries` 与 `work.window_events`，本人当天记下的每一笔都是他自己给的重点。
 
 ✓ 对话稿已到最后一页，本人发过言的聊天都读过；没读到的来源写得出名字。
 

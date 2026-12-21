@@ -20,7 +20,7 @@ from lifeos_sessions.core import (
     stable_slice_id,
     validate_slice,
 )
-from lifeos_sessions.store import SessionsStore, StoreError
+from lifeos_sessions.store import SessionNotFound, SessionsStore, StoreError
 
 
 def make_slice(source="codex", conversation="thread-1", native_id="turn-1", *, text="hello", at="2026-08-08T00:00:00Z", ended="2026-08-08T00:01:00Z", **extra):
@@ -159,9 +159,8 @@ class StoreAndServiceTest(unittest.TestCase):
             self.assertEqual([item.slice_id], [row["slice_id"] for row in store.list_slices({"query": "复核通过"})])
             self.assertEqual([], store.validate())
             store.commit_scan("SCN-synthetic-restored", [result], window)
-            self.assertEqual(0o700, stat.S_IMODE(root.stat().st_mode))
-            self.assertEqual(0o600, stat.S_IMODE((root / "index.sqlite3").stat().st_mode))
-            self.assertTrue(all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in (root / "slices").rglob("*") if path.is_dir()))
+            self.assertEqual(0o600, stat.S_IMODE((root / "evidence.sqlite").stat().st_mode))
+            self.assertFalse((root / "slices").exists())
             self.assertEqual({"offset": 4}, store.load_checkpoint("codex"))
 
             cached = store.commit_scan(
@@ -182,7 +181,7 @@ class StoreAndServiceTest(unittest.TestCase):
             self.assertEqual(1, stats["matched"])
             self.assertEqual(1, stats["created"])
             self.assertEqual(1, stats["duplicate_candidates"])
-            self.assertEqual(1, len(store.list_slices({"scan": "SCN-duplicate-candidates"})))
+            self.assertEqual(2, len(store.list_slices({"scan": "SCN-duplicate-candidates"})))
 
     def test_conflicting_candidate_error_identifies_source(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -199,97 +198,29 @@ class StoreAndServiceTest(unittest.TestCase):
                     window,
                 )
 
-    def test_validate_reports_integrity_and_corrupt_json_without_raising(self):
+    def test_validate_reports_permission_and_missing_scan(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary) / "sessions"
+            root = Path(temporary) / "lifeos"
             store = SessionsStore(root, create=True)
             window = TimeWindow.from_values("2026-08-08T00:00:00Z", "2026-08-09T00:00:00Z")
             item = make_slice(text="只应出现在真实索引中").finalize()
             store.commit_scan("SCN-integrity", [AdapterResult("codex", slices=[item])], window)
-            source_dir = root / "slices" / "codex"
-            os.chmod(source_dir, 0o755)
-            connection = sqlite3.connect(root / "index.sqlite3")
-            try:
-                connection.execute("UPDATE slice_fts SET text = ? WHERE slice_id = ?", ("被篡改的索引", item.slice_id))
-                connection.commit()
-            finally:
-                connection.close()
+            os.chmod(root / "evidence.sqlite", 0o644)
             errors = store.validate()
-            self.assertTrue(any("expected 0700" in error and str(source_dir) in error for error in errors))
-            self.assertTrue(any("FTS content mismatch" in error for error in errors))
+            self.assertTrue(any("文件权限" in error for error in errors))
+            os.chmod(root / "evidence.sqlite", 0o600)
+            self.assertEqual([], store.validate("SCN-integrity"))
+            self.assertTrue(any("不存在" in error for error in store.validate("SCN-missing")))
+
+    def test_checkpoint_reuse_refuses_missing_slice_id(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary) / "sessions"
+            root = Path(temporary) / "lifeos"
             store = SessionsStore(root, create=True)
             window = TimeWindow.from_values("2026-08-08T00:00:00Z", "2026-08-09T00:00:00Z")
-            item = make_slice().finalize()
-            store.commit_scan("SCN-invalid-schema", [AdapterResult("codex", slices=[item])], window)
-            revision_path = next((root / "slices").rglob("*.json"))
-            payload = json.loads(revision_path.read_text(encoding="utf-8"))
-            payload.pop("blocks")
-            revision_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-            errors = store.validate()
-            self.assertTrue(any(str(revision_path) in error and "blocks" in error for error in errors))
-            self.assertTrue(any("cannot derive FTS payload" in error for error in errors))
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary) / "sessions"
-            store = SessionsStore(root, create=True)
-            window = TimeWindow.from_values("2026-08-08T00:00:00Z", "2026-08-09T00:00:00Z")
-            item = make_slice().finalize()
-            store.commit_scan("SCN-non-object", [AdapterResult("codex", slices=[item])], window)
-            revision_path = next((root / "slices").rglob("*.json"))
-            manifest_path = root / "scans" / "SCN-non-object.json"
-            revision_path.write_text("[]\n", encoding="utf-8")
-            manifest_path.write_text("[]\n", encoding="utf-8")
-            errors = store.validate()
-            self.assertTrue(any(str(revision_path) in error and "expected object" in error for error in errors))
-            self.assertTrue(any(str(manifest_path) in error and "expected object" in error for error in errors))
-            with self.assertRaisesRegex(StoreError, "must contain an object"):
-                store.show(item.slice_id)
-
-    def test_manifest_write_failure_returns_and_persists_partial_status(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary) / "sessions"
-            store = SessionsStore(root, create=True)
-            window = TimeWindow.from_values("2026-08-08T00:00:00Z", "2026-08-09T00:00:00Z")
-            item = make_slice().finalize()
-            original = store._atomic_json
-
-            def fail_manifest(path, value):
-                if path.parent == store.scans_dir:
-                    raise OSError("synthetic manifest failure")
-                return original(path, value)
-
-            with mock.patch.object(store, "_atomic_json", side_effect=fail_manifest):
-                manifest = store.commit_scan(
-                    "SCN-manifest-failure",
-                    [AdapterResult("codex", slices=[item])],
-                    window,
-                )
-            self.assertEqual("partial", manifest["status"])
-            self.assertIn("synthetic manifest failure", manifest["manifest_error"])
-            self.assertTrue(any("missing scan manifest" in error for error in store.validate("SCN-manifest-failure")))
-            connection = sqlite3.connect(root / "index.sqlite3")
-            try:
-                persisted = connection.execute(
-                    "SELECT status FROM scans WHERE scan_id = ?",
-                    ("SCN-manifest-failure",),
-                ).fetchone()[0]
-            finally:
-                connection.close()
-            self.assertEqual("partial", persisted)
-
-    def test_checkpoint_reuse_refuses_missing_revision_content(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary) / "sessions"
-            store = SessionsStore(root, create=True)
-            window = TimeWindow.from_values("2026-08-08T00:00:00Z", "2026-08-09T00:00:00Z")
-            item = make_slice().finalize()
-            store.commit_scan("SCN-reuse-source", [AdapterResult("codex", slices=[item])], window)
-            next((root / "slices").rglob("*.json")).unlink()
-            with self.assertRaisesRegex(StoreError, "reused slice content is unavailable"):
+            with self.assertRaisesRegex(StoreError, "reused slice is missing"):
                 store.commit_scan(
                     "SCN-reuse-missing",
-                    [AdapterResult("codex", reused_slice_ids=[item.slice_id])],
+                    [AdapterResult("codex", reused_slice_ids=["SLC-missing"])],
                     window,
                 )
 
@@ -321,14 +252,14 @@ class StoreAndServiceTest(unittest.TestCase):
 
     def test_read_only_commands_do_not_create_a_never_used_store(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary) / "sessions"
+            root = Path(temporary) / "lifeos"
             store = SessionsStore(root)
-            self.assertTrue(store.validate())
-            self.assertFalse(root.exists())
+            self.assertEqual([], store.validate())
+            self.assertFalse((root / "evidence.sqlite").exists())
             self.assertEqual([], store.list_slices())
-            with self.assertRaises(KeyError):
+            with self.assertRaises(SessionNotFound):
                 store.show("SLC-missing")
-            self.assertFalse(root.exists())
+            self.assertFalse((root / "evidence.sqlite").exists())
 
 
 if __name__ == "__main__":

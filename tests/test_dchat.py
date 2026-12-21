@@ -263,8 +263,8 @@ class DChatConcurrencyTest(unittest.TestCase):
 class DChatStoreTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary.name) / "lifeos" / "dchat"
-        self.store = DChatStore(self.root)
+        self.data_dir = Path(self.temporary.name) / "lifeos"
+        self.store = DChatStore(self.data_dir)
         self.window = TimeWindow.from_values("2026-08-24", "2026-08-25")
 
     def tearDown(self):
@@ -277,20 +277,20 @@ class DChatStoreTest(unittest.TestCase):
         )
         return self.store.write_scan(DChatService(client, set(), limit=10).scan(self.window))
 
-    def test_raw_revisions_are_immutable_and_views_are_supporting(self):
+    def test_messages_deduplicate_and_update_in_evidence_sqlite(self):
         first = self.scan("original")
         repeated = self.scan("original")
         self.assertNotEqual(first["scan_id"], repeated["scan_id"])
-        self.assertEqual(1, self.store.usage()["revisions"])
+        self.assertEqual(1, self.store.usage()["messages"])
+        self.assertEqual(1, self.store.usage()["conversations"])
 
         changed = self.scan("edited")
         self.assertEqual("complete", changed["status"])
-        self.assertEqual(2, self.store.usage()["revisions"])
+        self.assertEqual(1, self.store.usage()["messages"])
         start, end = self.window.query_bounds()
-        rows = self.store.query_messages(start, end)
+        rows = self.store.query_messages(start, end, include_payload=True)
         self.assertEqual(1, len(rows))
-        current = self.store.read_revision(rows[0]["json_path"])
-        self.assertEqual("edited", current["payload"]["text"])
+        self.assertEqual("edited", rows[0]["payload"]["text"])
 
         index = build_index(self.store, start, end)
         self.assertEqual("supporting", index["evidence_level"])
@@ -335,96 +335,19 @@ class DChatStoreTest(unittest.TestCase):
 
     def test_runtime_permissions_and_validation(self):
         self.scan("private")
-        self.assertEqual(0o700, stat.S_IMODE(self.root.stat().st_mode))
-        for path in self.root.rglob("*"):
-            expected = 0o700 if path.is_dir() else 0o600
-            self.assertEqual(expected, stat.S_IMODE(path.stat().st_mode), path)
+        db_path = self.data_dir / "evidence.sqlite"
+        self.assertTrue(db_path.is_file())
+        self.assertEqual(0o600, stat.S_IMODE(db_path.stat().st_mode))
         self.assertEqual([], self.store.validate(set()))
-        self.assertFalse((self.root.parent / "work").exists())
-        self.assertFalse((self.root.parent / "sessions").exists())
-        self.assertFalse((self.root.parent / "git").exists())
-        self.assertFalse((self.root.parent / "reports").exists())
+        self.assertFalse((self.data_dir / "dchat").exists())
+        self.assertFalse((self.data_dir / "work").exists())
+        self.assertFalse((self.data_dir / "sessions").exists())
+        self.assertFalse((self.data_dir / "git").exists())
+        self.assertFalse((self.data_dir / "reports").exists())
 
-    def test_validate_ignores_finder_metadata_but_keeps_managed_file_permission_checks(self):
-        manifest = self.scan("private")
-        usage = self.store.usage()
-        finder_files = [self.root / ".DS_Store", self.root / "messages" / ".DS_Store"]
-        for path in finder_files:
-            path.write_bytes(b"synthetic finder metadata")
-            os.chmod(path, 0o644)
-
-        self.assertEqual([], self.store.validate(set()))
-        self.assertEqual(usage, self.store.usage())
-
-        manifest_path = self.root / "scans" / f"{manifest['scan_id']}.json"
-        os.chmod(manifest_path, 0o644)
+        os.chmod(db_path, 0o644)
         findings = self.store.validate(set())
-        self.assertTrue(any(
-            item["scope"] == str(manifest_path) and item["problem"] == "文件权限应为 0o600"
-            for item in findings
-        ))
-
-    def test_validate_reports_broken_scan_manifest_before_daily_reads_it(self):
-        manifest = self.scan("private")
-        path = self.root / "scans" / f"{manifest['scan_id']}.json"
-        path.write_text("{broken", encoding="utf-8")
-        findings = self.store.validate(set())
-        self.assertTrue(any(item["problem"] == "scan manifest 不可读" for item in findings))
-
-    def test_persisted_json_requires_an_explicit_schema1(self):
-        manifest = self.scan("private")
-        manifest_path = self.root / "scans" / f"{manifest['scan_id']}.json"
-        original_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        for version in (None, 2):
-            candidate = dict(original_manifest)
-            if version is None:
-                candidate.pop("schema_version")
-            else:
-                candidate["schema_version"] = version
-            manifest_path.write_text(json.dumps(candidate), encoding="utf-8")
-            with self.subTest(kind="scan", version=version):
-                with self.assertRaisesRegex(DChatStoreError, "schema_version 必须为 1"):
-                    self.store.read_scan(manifest["scan_id"])
-                self.assertTrue(any(
-                    "scan manifest schema_version 必须为 1" in item["problem"]
-                    for item in self.store.validate(set())
-                ))
-        manifest_path.write_text(json.dumps(original_manifest), encoding="utf-8")
-
-        start, end = self.window.query_bounds()
-        revision_row = self.store.query_messages(start, end)[0]
-        revision_path = self.root / revision_row["json_path"]
-        original_revision = json.loads(revision_path.read_text(encoding="utf-8"))
-        for version in (None, 2):
-            candidate = dict(original_revision)
-            if version is None:
-                candidate.pop("schema_version")
-            else:
-                candidate["schema_version"] = version
-            revision_path.write_text(json.dumps(candidate), encoding="utf-8")
-            with self.subTest(kind="revision", version=version):
-                with self.assertRaisesRegex(DChatStoreError, "schema_version 必须为 1"):
-                    self.store.read_revision(revision_row["json_path"])
-                self.assertTrue(any(
-                    "revision schema_version 必须为 1" in item["problem"]
-                    for item in self.store.validate(set())
-                ))
-        revision_path.write_text(json.dumps(original_revision), encoding="utf-8")
-
-        metadata_path = self.root / original_manifest["metadata_ref"]
-        original_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-        for version in (None, 2):
-            metadata = dict(original_metadata)
-            if version is None:
-                metadata.pop("schema_version")
-            else:
-                metadata["schema_version"] = version
-            metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
-            with self.subTest(kind="metadata", version=version):
-                self.assertTrue(any(
-                    item["problem"] == "metadata snapshot schema_version 必须为 1"
-                    for item in self.store.validate(set())
-                ))
+        self.assertTrue(any("文件权限" in item["problem"] for item in findings))
 
 
 class DChatConfigTest(unittest.TestCase):
@@ -669,7 +592,7 @@ class DChatCLITest(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertFalse(payload["ok"])
         self.assertEqual("config", payload["findings"][0]["scope"])
-        self.assertFalse((self.data_dir / "dchat").exists())
+        self.assertFalse((self.data_dir / "evidence.sqlite").exists())
 
     def test_read_only_commands_do_not_initialize_an_unused_store(self):
         commands = [
@@ -681,7 +604,7 @@ class DChatCLITest(unittest.TestCase):
         ]
         for command in commands:
             self.run_lifeos(*command)
-            self.assertFalse((self.data_dir / "dchat").exists(), command)
+            self.assertFalse((self.data_dir / "evidence.sqlite").exists(), command)
 
     def test_project_mapping_write_command_is_removed(self):
         rejected = self.run_lifeos(

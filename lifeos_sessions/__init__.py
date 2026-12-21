@@ -17,12 +17,11 @@ from .core import (
     canonical_json,
     canonical_revision,
     parse_iso_datetime,
-    stable_slice_id,
     stable_omission_id,
+    stable_slice_id,
     validate_slice,
 )
 from .store import SessionNotFound, SessionsStore, StoreError
-from .pack import build_analysis_pack
 
 __all__ = [
     "AdapterResult",
@@ -39,8 +38,7 @@ __all__ = [
     "canonical_json",
     "canonical_revision",
     "parse_iso_datetime",
-    "stable_slice_id",
     "stable_omission_id",
+    "stable_slice_id",
     "validate_slice",
-    "build_analysis_pack",
 ]

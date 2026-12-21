@@ -31,7 +31,7 @@ def _emit(args: Any, payload: Dict[str, Any], lines: Sequence[str]) -> None:
 
 
 def _store(args: Any) -> GitStore:
-    return GitStore(args.git_root)
+    return GitStore(args.data_dir)
 
 
 def _project_map(args: Any) -> ProjectMap:
@@ -106,7 +106,7 @@ def command_repos_delete(args: Any) -> None:
         payload = _store(args).delete_repository(args.key)
     except GitStoreError as exc:
         _fail(str(exc))
-    _emit(args, payload, [f"已移除 Git 仓库注册：{args.key}（历史 scan 快照保留）"])
+    _emit(args, payload, [f"已移除 Git 仓库注册：{args.key}（历史提交记录保留）"])
 
 
 def command_scan(args: Any) -> None:
@@ -133,25 +133,52 @@ def command_scan(args: Any) -> None:
         raise SystemExit(1)
 
 
-def _filter_scans(rows: List[Dict[str, Any]], args: Any) -> List[Dict[str, Any]]:
-    if not args.from_value and not args.to_value:
-        return rows
-    if not args.from_value or not args.to_value:
-        _fail("--from 与 --to 必须同时提供")
-    window = GitWindow.from_values(args.from_value, args.to_value).to_dict()
-    return [row for row in rows if row.get("window") == window]
+def command_list(args: Any) -> None:
+    try:
+        if (args.from_value is None) != (args.to_value is None):
+            _fail("--from 与 --to 必须同时提供")
+        window = (
+            GitWindow.from_values(args.from_value, args.to_value).to_dict()
+            if args.from_value and args.to_value
+            else None
+        )
+        commits = _store(args).query_commits(
+            window["from"] if window else None,
+            window["to"] if window else None,
+            project_key=args.project,
+            repo_key=args.repo_key,
+        )
+    except (GitEvidenceError, GitStoreError, ValueError) as exc:
+        _fail(str(exc))
+    payload = {
+        "window": window,
+        "total": len(commits),
+        "commits": commits,
+    }
+    lines = [
+        f"{item['committed_at']} · {item['repo_key']} · {item['sha'][:8]} · "
+        f"{item['commit_message'].splitlines()[0]}"
+        for item in commits
+    ] or ["没有符合条件的 Git 提交。"]
+    _emit(args, payload, lines)
 
 
 def command_scans(args: Any) -> None:
     try:
-        rows = _filter_scans(_store(args).list_scans(), args)
+        if (args.from_value is None) != (args.to_value is None):
+            _fail("--from 与 --to 必须同时提供")
+        if args.from_value and args.to_value:
+            window = GitWindow.from_values(args.from_value, args.to_value).to_dict()
+            rows = _store(args).list_scans(window["from"], window["to"])
+        else:
+            rows = _store(args).list_scans()
     except (GitEvidenceError, GitStoreError) as exc:
         _fail(str(exc))
     _emit(
         args,
         {"scans": rows, "total": len(rows)},
         [
-            f"{row.get('scan_id', row.get('path'))} · {row.get('status', 'invalid')}"
+            f"{row.get('scan_id')} · {row.get('status', 'invalid')}"
             f" · 提交 {((row.get('summary') or {}).get('commits', '?'))}"
             for row in rows
         ] or ["没有符合条件的 Git scan。"],
@@ -170,7 +197,7 @@ def command_show(args: Any) -> None:
             f"{payload['scan_id']} · {payload['status']} · "
             f"窗口 {payload['window']['from']} → {payload['window']['to']}",
             *[
-                f"  {repository['repo_key']} · {repository['status']} · 提交 {len(repository['commits'])}"
+                f"  {repository['repo_key']} · 提交 {len(repository['commits'])}"
                 for repository in payload["repositories"]
             ],
         ],
@@ -186,9 +213,6 @@ def command_validate(args: Any) -> None:
     try:
         repositories = store.load_registry()
     except GitStoreError:
-        # ``store.validate`` already returns the registry problem in a
-        # structured finding.  A malformed registry cannot be inspected
-        # further without guessing its contents.
         repositories = []
     for repository in repositories:
         if not repository.enabled:
@@ -226,19 +250,19 @@ def register_git_parser(domains: Any, data_dir: Path) -> None:
         "git",
         help="读取本地 Git 提交作为日报辅助证据",
         description=(
-            "管理显式注册的本地 Git 仓库和不可变提交证据快照。"
+            "管理显式注册的本地 Git 仓库（写入全局配置）并将提交归档进统一本地证据库。"
             "只读取本地历史，不修改仓库、不访问 remote、不写 Work。"
         ),
         epilog=(
-            "scan 会在 Private Runtime 写入 Git evidence 快照；"
+            "scan 会在 evidence.sqlite 写入去重提交与扫描记录；"
             "提交只证明 commit 阶段，不能推出测试、推送或部署状态。"
         ),
     )
-    git.set_defaults(git_root=data_dir / "git", data_dir=data_dir)
+    git.set_defaults(data_dir=data_dir)
     commands = git.add_subparsers(dest="command", required=True)
 
     repos = commands.add_parser(
-        "repos", help="管理显式注册的本地 Git 仓库（不修改仓库）"
+        "repos", help="管理显式注册的本地 Git 仓库（写入全局配置，不修改仓库）"
     )
     repos.set_defaults(command_group="repos")
     repo_commands = repos.add_subparsers(dest="repo_command", required=True)
@@ -262,13 +286,13 @@ def register_git_parser(domains: Any, data_dir: Path) -> None:
     _add_json(command)
     command.set_defaults(handler=command_repos_update)
 
-    command = repo_commands.add_parser("delete", help="移除仓库注册（历史 scan 保留）")
+    command = repo_commands.add_parser("delete", help="移除仓库注册（历史提交记录保留）")
     command.add_argument("key")
     _add_json(command)
     command.set_defaults(handler=command_repos_delete)
 
     command = commands.add_parser(
-        "scan", help="扫描窗口内提交并写入一个 Private Runtime 快照"
+        "scan", help="扫描窗口内提交并写入统一本地证据库"
     )
     command.add_argument("--from", dest="from_value", required=True, help="窗口起点（YYYY-MM-DD 或带时区 ISO）")
     command.add_argument("--to", dest="to_value", required=True, help="窗口终点（YYYY-MM-DD 或带时区 ISO）")
@@ -276,18 +300,26 @@ def register_git_parser(domains: Any, data_dir: Path) -> None:
     _add_json(command)
     command.set_defaults(handler=command_scan)
 
-    command = commands.add_parser("scans", help="列出已写入的 Git scan 快照")
+    command = commands.add_parser("list", help="按时间窗口或项目直接列出已归档提交（只读）")
+    command.add_argument("--from", dest="from_value", help="窗口起点（YYYY-MM-DD 或带时区 ISO）")
+    command.add_argument("--to", dest="to_value", help="窗口终点（YYYY-MM-DD 或带时区 ISO）")
+    command.add_argument("--project", help="按 project_key 过滤")
+    command.add_argument("--repo-key", dest="repo_key", help="按 repo_key 过滤")
+    _add_json(command)
+    command.set_defaults(handler=command_list)
+
+    command = commands.add_parser("scans", help="列出已写入的 Git 扫描记录")
     command.add_argument("--from", dest="from_value", help="精确窗口起点")
     command.add_argument("--to", dest="to_value", help="精确窗口终点")
     _add_json(command)
     command.set_defaults(handler=command_scans)
 
-    command = commands.add_parser("show", help="读取一个 Git scan 快照")
+    command = commands.add_parser("show", help="按 scan_id 查看该次扫描摘要及窗口内提交")
     command.add_argument("scan_id")
     _add_json(command)
     command.set_defaults(handler=command_show)
 
-    command = commands.add_parser("validate", help="校验仓库注册表和 Git scan 快照")
-    command.add_argument("--scan", dest="scan_id", help="只校验一个 scan 快照")
+    command = commands.add_parser("validate", help="校验仓库配置与 Git 证据库")
+    command.add_argument("--scan", dest="scan_id", help="校验指定 scan_id 是否存在")
     _add_json(command)
     command.set_defaults(handler=command_validate)

@@ -982,9 +982,6 @@ def _carry_forward(active: Any, staging: Any, window: TimeWindow) -> dict[str, A
     rescan did not produce at all, is carried over unchanged.
     """
 
-    if hasattr(staging, "copy_pruned_days_from"):
-        staging.copy_pruned_days_from(active)
-
     staged = staging.current_slice_identities()
     staged_slices = {row["slice_id"] for row in staged}
     staged_omissions = staging.list_omissions()
@@ -1247,9 +1244,10 @@ class SessionsService:
             or includes
         ):
             raise SessionError("rebuild --apply requires all registered sources and no --include")
-        staging_parent = target.root.parent
-        stage_directory = Path(tempfile.mkdtemp(prefix=f".{target.root.name}.rebuild-", dir=str(staging_parent)))
-        staging_store = SessionsStore(stage_directory, staging=True)
+        staging_parent = target.db.data_dir
+        staging_parent.mkdir(parents=True, exist_ok=True)
+        stage_directory = Path(tempfile.mkdtemp(prefix=".evidence-rebuild-", dir=str(staging_parent)))
+        staging_store = SessionsStore(stage_directory / "evidence.sqlite")
         try:
             staging_store.ensure_initialized()
             staged_service = SessionsService(self.adapters, staging_store)
@@ -1263,7 +1261,6 @@ class SessionsService:
                 ],
             )
             carried = _carry_forward(target, staging_store, window)
-            staging_store.finalize_staging()
             validation_errors = staging_store.validate()
             result["rebuild"] = {
                 "apply_requested": bool(apply),
@@ -1285,17 +1282,12 @@ class SessionsService:
             if not apply:
                 result["rebuild"]["reason"] = "preview_only"
                 return result
-            activation = target.activate_staging(stage_directory)
+            activation = target.replace_from_staging(staging_store)
             result["rebuild"].update(activation)
             result["rebuild"].update({"active_unchanged": False, "applied": True})
             return result
         finally:
-            try:
-                if stage_directory.exists():
-                    import shutil
+            if stage_directory.exists():
+                import shutil
 
-                    shutil.rmtree(stage_directory)
-            finally:
-                # Only this rebuild uses the temporary store; its sibling
-                # lock is no longer needed even after activation moved the tree.
-                staging_store.switch_lock_path.unlink(missing_ok=True)
+                shutil.rmtree(stage_directory)

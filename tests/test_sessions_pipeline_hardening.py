@@ -23,8 +23,6 @@ from lifeos_sessions.core import (
     TimeWindow,
 )
 from lifeos_sessions.deepseek import DeepseekAdapter
-from lifeos_sessions.evidence import read_evidence
-from lifeos_sessions.pack import build_activity_index, build_analysis_pack
 from lifeos_sessions.pi import PiAdapter
 from lifeos_sessions.projects import ProjectMap
 from lifeos_sessions.responses import SourceProfile, build_session_document, normalize_sessions
@@ -313,10 +311,6 @@ class ResponsesAndCodexHardeningTest(unittest.TestCase):
             self.assertEqual("查一下失败原因", item["blocks"][0]["text"])
             self.assertEqual(["pytest -q: failed"], item["execution_evidence"]["verifications"])
             self.assertTrue(any("AssertionError: real tail error" in f for f in item["execution_evidence"]["failures"]))
-            # Evidence readback against untouched raw file on disk still verifies SHA-256!
-            ev_ref = item["source_meta"]["evidence_records"][-1]["ref"]
-            page = read_evidence(item, ev_ref, root)
-            self.assertTrue(page["source_verified"])
 
 
 class ClaudeHardeningTest(unittest.TestCase):
@@ -576,31 +570,7 @@ class OtherAdaptersHardeningTest(unittest.TestCase):
             self.assertEqual([], item["execution_evidence"]["failures"])
 
 
-class EvidenceProjectsStorePackHardeningTest(unittest.TestCase):
-    def test_codex_evidence_falls_back_to_archived_sessions(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            record = json.dumps({"type": "event_msg", "payload": {"type": "test"}}, separators=(",", ":")).encode("utf-8") + b"\n"
-            import hashlib
-            digest = hashlib.sha256(record).hexdigest()
-            archived = root / "archived_sessions" / "rollout-old.jsonl"
-            archived.parent.mkdir(parents=True, exist_ok=True)
-            archived.write_bytes(record)
-            slice_item = {
-                "slice_id": "SLC-test",
-                "source": "codex",
-                "source_meta": {"evidence_records": [{
-                    "ref": "codex://t/turn/u/event/e",
-                    "locator": "sessions/2026/08/08/rollout-old.jsonl",
-                    "offset": 0,
-                    "length": len(record),
-                    "sha256": digest,
-                }]},
-            }
-            out = read_evidence(slice_item, "codex://t/turn/u/event/e", root)
-            self.assertTrue(out["source_verified"])
-            self.assertEqual("event_msg", json.loads(out["text"])["type"])
-
+class EvidenceProjectsStoreHardeningTest(unittest.TestCase):
     def test_project_map_resolves_subdirectory_inside_worktree(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
@@ -618,9 +588,9 @@ class EvidenceProjectsStorePackHardeningTest(unittest.TestCase):
             self.assertEqual("my-proj", res.project_key)
             self.assertEqual("project", res.kind)
 
-    def test_store_fts_excludes_injected_indexes_delegations_preserves_pruned_days_and_scoped_validate(self):
+    def test_store_fts_excludes_injected_indexes_delegations_and_strips_injected_blocks(self):
         with tempfile.TemporaryDirectory() as temporary:
-            active_root = Path(temporary) / "sessions"
+            active_root = Path(temporary)
             store = SessionsStore(active_root, create=True)
             window = _window("2026-08-08T00:00:00Z", "2026-08-09T00:00:00Z")
             item = make_slice(
@@ -635,101 +605,28 @@ class EvidenceProjectsStorePackHardeningTest(unittest.TestCase):
                     "status": "complete", "source_refs": ["codex:sub"],
                 }],
             ).finalize()
-            old_item = make_slice(
-                conversation="old-conv", native_id="turn-old", text="历史旧记录",
-                at="2026-07-01T00:00:00Z", ended="2026-07-01T00:01:00Z",
-            ).finalize()
-            store.commit_scan("SCN-old", [AdapterResult("codex", slices=[old_item])], _window("2026-07-01T00:00:00Z", "2026-07-02T00:00:00Z"))
             store.commit_scan("SCN-new", [AdapterResult("codex", slices=[item])], window)
 
-            # Injected text excluded; user text & delegation task/result searchable.
+            # Injected text dropped on store & excluded from FTS; user text & delegation searchable.
+            stored = store.show(item.slice_id)
+            self.assertEqual(1, len(stored["blocks"]))
+            self.assertEqual(1, stored["source_meta"]["system_injected_dropped"])
             self.assertEqual([], store.list_slices({"query": "SecretNoiseToken"}))
             self.assertEqual([item.slice_id], [r["slice_id"] for r in store.list_slices({"query": "VisiblePrompt"})])
             self.assertEqual([item.slice_id], [r["slice_id"] for r in store.list_slices({"query": "DelegationQueryKey"})])
             self.assertEqual([item.slice_id], [r["slice_id"] for r in store.list_slices({"query": "DelegationResultKey"})])
 
-            # Re-committing unchanged revision does not rewrite fts_rowid.
-            conn = sqlite3.connect(active_root / "index.sqlite3")
-            before_rowid = conn.execute("SELECT fts_rowid FROM slices_current WHERE slice_id = ?", (item.slice_id,)).fetchone()[0]
+            # Re-committing unchanged revision keeps the same rowid.
+            conn = sqlite3.connect(active_root / "evidence.sqlite")
+            before_rowid = conn.execute("SELECT rowid FROM session_turns WHERE slice_id = ?", (item.slice_id,)).fetchone()[0]
             conn.close()
             store.commit_scan("SCN-repeat", [AdapterResult("codex", slices=[item])], window)
-            conn = sqlite3.connect(active_root / "index.sqlite3")
-            after_rowid = conn.execute("SELECT fts_rowid FROM slices_current WHERE slice_id = ?", (item.slice_id,)).fetchone()[0]
+            conn = sqlite3.connect(active_root / "evidence.sqlite")
+            after_rowid = conn.execute("SELECT rowid FROM session_turns WHERE slice_id = ?", (item.slice_id,)).fetchone()[0]
             conn.close()
             self.assertEqual(before_rowid, after_rowid)
-
-            # Prune old slice -> tombstone must survive rebuild!
-            store.prune(slices_before_ms=int(datetime(2026, 8, 1, tzinfo=timezone.utc).timestamp() * 1000), dry_run=False)
-            self.assertEqual(1, len(store.pruned_overlap()))
-
-            class _KeepAdapter:
-                def __init__(self, name, slices=()):
-                    self.name = name
-                    self.adapter_version = "1"
-                    self._slices = slices
-                def scan(self, _req):
-                    return AdapterResult(source=self.name, slices=self._slices)
-
-            adapters = {s: _KeepAdapter(s) for s in ("codex", "claude", "smartwork", "deepseek", "pi", "antigravity")}
-            adapters["codex"] = _KeepAdapter("codex", [item])
-            rebuilt = SessionsService(adapters, store).rebuild(window, sources=list(adapters), apply=True)
-            self.assertTrue(rebuilt["rebuild"]["applied"])
-            self.assertEqual(1, len(store.pruned_overlap()))
             self.assertEqual([], store.validate())
-            self.assertEqual([], store.validate(rebuilt["scan_ids"][0]))
-
-    def test_pack_keeps_short_prompt_accounts_unreadable_and_prefers_project_workspace(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            base = Path(temporary)
-            proj_dir = base / "my-proj"
-            proj_dir.mkdir()
-            pmap = ProjectMap.from_dict({
-                "schema_version": 1,
-                "projects": [{"key": "my-proj", "title": "My Proj", "roots": [str(proj_dir)]}],
-            })
-            store = SessionsStore(base / "sessions", create=True)
-            window = _window("2026-08-08T00:00:00Z", "2026-08-09T00:00:00Z")
-            log = "\n".join(f'  File "/app/m_{i}.py", line {i}' for i in range(40))
-            slices = []
-            for idx in range(6):
-                slices.append(make_slice(
-                    conversation=f"t-short-{idx}",
-                    native_id=f"turn-{idx}",
-                    workspace="/tmp",
-                    text="继续\n\n" + log,
-                    at=f"2026-08-08T0{idx}:00:00Z",
-                    ended=f"2026-08-08T0{idx}:01:00Z",
-                ).finalize())
-            # Add a second turn in t-short-0 inside the real project directory.
-            slices.append(make_slice(
-                conversation="t-short-0",
-                native_id="turn-0b",
-                workspace=str(proj_dir),
-                text="改完主逻辑了",
-                at="2026-08-08T00:05:00Z",
-                ended="2026-08-08T00:06:00Z",
-            ).finalize())
-            # Add a completely unreadable cluster.
-            slices.append(make_slice(
-                conversation="t-empty",
-                native_id="turn-empty",
-                blocks=[],
-                at="2026-08-08T07:00:00Z",
-                ended="2026-08-08T07:01:00Z",
-            ).finalize())
-            store.commit_scan("SCN-pack-hard", [AdapterResult("codex", slices=slices)], window)
-
-            index = build_activity_index(store, window, project_map=pmap)
-            self.assertEqual(1, index["suppressed_activities"]["no_quotable_text"])
-            by_conv = {row["opening"]: row for row in index["activities"]}
-            self.assertIn("继续", by_conv)
-            proj_rows = [row for row in index["activities"] if row["project_key"] == "my-proj"]
-            self.assertEqual(1, len(proj_rows))
-
-            pack = build_analysis_pack(store, window, project_map=pmap, max_bytes=320_000)
-            act0 = next(a for a in pack["activities"] if a["conversation"]["id"] == "t-short-0")
-            self.assertEqual("my-proj", act0["project_key"])
-            self.assertEqual("继续", act0["content"][0]["text"])
+            self.assertEqual([], store.validate("SCN-repeat"))
 
 
 if __name__ == "__main__":

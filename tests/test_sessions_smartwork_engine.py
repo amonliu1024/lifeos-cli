@@ -7,10 +7,9 @@ from pathlib import Path
 
 from unittest import mock
 
-from lifeos_sessions.adapters import build_adapters, source_roots
+from lifeos_sessions.adapters import build_adapters
 from lifeos_sessions.claude import ClaudeAdapter
 from lifeos_sessions.core import SourceScanRequest, TimeWindow
-from lifeos_sessions.evidence import read_evidence
 
 
 ENGINE_EVENTS = [
@@ -77,9 +76,6 @@ class SmartworkEngineTest(unittest.TestCase):
         # The same transcript read as Claude must not collide with it.
         claude = ClaudeAdapter(self.root / "engins" / "claude", name="claude").scan(request())
         self.assertNotEqual(item["slice_id"], slice_dict(claude.slices[0])["slice_id"])
-
-        ref = item["source_meta"]["evidence_records"][0]["ref"]
-        self.assertTrue(read_evidence(item, ref, source_roots("smartwork"))["source_verified"])
 
         only = adapter.scan(request(includes=("smartwork:sw-engine",)))
         self.assertEqual([item["slice_id"]], [slice_dict(value)["slice_id"] for value in only.slices])

@@ -237,21 +237,19 @@ class _FakeAdapter:
 
 
 class RebuildAndOmissionTest(unittest.TestCase):
-    def test_rebuild_cleans_temporary_tree_and_lock_on_every_exit(self):
+    def test_rebuild_cleans_temporary_staging_dir_on_every_exit(self):
         for outcome in ("preview", "apply", "failed_scan", "init_error", "scan_error", "activation_error"):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as temporary:
                 parent = Path(temporary)
-                active = SessionsStore(parent / "sessions", create=True)
+                active = SessionsStore(parent, create=True)
                 adapter = _FakeAdapter("codex", "failed" if outcome == "failed_scan" else "complete")
                 service = SessionsService({"codex": adapter}, active)
                 if outcome == "init_error":
-                    # Initialization has already created the sibling lock
-                    # when the database setup fails.
-                    patch = mock.patch.object(SessionsStore, "_initialize_db", side_effect=RuntimeError("init"))
+                    patch = mock.patch.object(SessionsStore, "ensure_initialized", side_effect=RuntimeError("init"))
                 elif outcome == "scan_error":
                     patch = mock.patch.object(SessionsService, "scan", side_effect=RuntimeError("scan"))
                 elif outcome == "activation_error":
-                    patch = mock.patch.object(active, "activate_staging", side_effect=RuntimeError("activation"))
+                    patch = mock.patch.object(active, "replace_from_staging", side_effect=RuntimeError("activation"))
                 else:
                     patch = mock.patch.object(adapter, "scan", wraps=adapter.scan)
                 with patch:
@@ -261,9 +259,7 @@ class RebuildAndOmissionTest(unittest.TestCase):
                     else:
                         result = service.rebuild(WINDOW, apply=outcome != "preview")
                         self.assertEqual(outcome == "apply", result["rebuild"]["applied"])
-                self.assertEqual([], list(parent.glob(".sessions.rebuild-*")))
-                self.assertEqual([], list(parent.glob("..sessions.rebuild-*.switch.lock")))
-                self.assertTrue(active.switch_lock_path.is_file())
+                self.assertEqual([], list(parent.glob(".evidence-rebuild-*")))
                 self.assertEqual([], active.validate())
 
     def test_omission_is_idempotent_and_never_enters_fts(self):
@@ -295,13 +291,9 @@ class RebuildAndOmissionTest(unittest.TestCase):
 
     def test_apply_requires_all_sources_and_failed_staging_keeps_active_unchanged(self):
         with tempfile.TemporaryDirectory() as temporary:
-            active_root = Path(temporary) / "sessions"
+            active_root = Path(temporary)
             active = SessionsStore(active_root, create=True)
-            before = {
-                str(path.relative_to(active_root)): path.read_bytes()
-                for path in active_root.rglob("*")
-                if path.is_file()
-            }
+            before_ids = active.current_slice_identities()
             failed_adapters = {
                 source: _FakeAdapter(source, "failed" if source == "claude" else "complete")
                 for source in ("codex", "claude", "smartwork", "deepseek", "pi", "antigravity")
@@ -310,37 +302,21 @@ class RebuildAndOmissionTest(unittest.TestCase):
             result = service.rebuild(WINDOW, sources=list(failed_adapters), apply=True)
             self.assertFalse(result["rebuild"]["applied"])
             self.assertEqual(["claude"], result["rebuild"]["failed_sources"])
-            after = {
-                str(path.relative_to(active_root)): path.read_bytes()
-                for path in active_root.rglob("*")
-                if path.is_file()
-            }
-            self.assertEqual(before, after)
+            self.assertEqual(before_ids, active.current_slice_identities())
             with self.assertRaises(SessionError):
                 service.rebuild(WINDOW, sources=["codex"], apply=True)
 
-    def test_successful_apply_switches_whole_tree_and_cli_rejects_failed_apply(self):
+    def test_successful_apply_replaces_session_tables_and_cli_rejects_failed_apply(self):
         with tempfile.TemporaryDirectory() as temporary:
-            active_root = Path(temporary) / "sessions"
+            active_root = Path(temporary)
             active = SessionsStore(active_root, create=True)
-            (active_root / "projects.json").write_text(
-                '{"schema_version":1,"projects":[{"key":"kept","roots":["/kept"]}]}',
-                encoding="utf-8",
-            )
-            (active_root / "retention.json").write_text(
-                '{"schema_version":1,"keep_slices_days":null,"fts_days":null}',
-                encoding="utf-8",
-            )
             adapters = {source: _FakeAdapter(source) for source in ("codex", "claude", "smartwork", "deepseek", "pi", "antigravity")}
             result = SessionsService(adapters, active).rebuild(
                 WINDOW, sources=list(adapters), apply=True
             )
             self.assertTrue(result["rebuild"]["applied"])
             self.assertFalse(result["rebuild"]["active_unchanged"])
-            self.assertTrue(result["rebuild"]["backup"])
             self.assertEqual([], active.validate())
-            self.assertFalse((active_root / "projects.json").exists())
-            self.assertTrue((active_root / "retention.json").is_file())
 
             failing_service = mock.Mock()
             failing_service.rebuild.return_value = {
@@ -360,7 +336,7 @@ class RebuildAndOmissionTest(unittest.TestCase):
                 include=[],
                 apply=True,
                 json=True,
-                sessions_root=Path(temporary) / "cli-sessions",
+                data_dir=Path(temporary) / "cli-runtime",
             )
             with mock.patch(
                 "lifeos_sessions.cli._sources",
@@ -369,127 +345,6 @@ class RebuildAndOmissionTest(unittest.TestCase):
                 with self.assertRaises(SystemExit) as raised:
                     command_rebuild(args)
             self.assertEqual(1, raised.exception.code)
-
-    def test_activation_failure_restores_the_old_active_directory(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary) / "sessions"
-            store = SessionsStore(root, create=True)
-            marker = root / "active-marker"
-            marker.write_text("old", encoding="utf-8")
-            before = {
-                str(path.relative_to(root)): path.read_bytes()
-                for path in root.rglob("*")
-                if path.is_file()
-            }
-            staging = Path(temporary) / "staging"
-            staging.mkdir()
-            (staging / "new-marker").write_text("new", encoding="utf-8")
-            original_replace = __import__("os").replace
-            calls = {"count": 0}
-
-            def replace_with_failure(source, target):
-                calls["count"] += 1
-                if calls["count"] == 2:
-                    raise OSError("synthetic activation failure")
-                return original_replace(source, target)
-
-            with mock.patch("lifeos_sessions.store.os.replace", side_effect=replace_with_failure):
-                with self.assertRaises(OSError):
-                    store.activate_staging(staging)
-            after = {
-                str(path.relative_to(root)): path.read_bytes()
-                for path in root.rglob("*")
-                if path.is_file()
-            }
-            self.assertEqual(before, after)
-            self.assertTrue(staging.exists())
-
-    def test_activation_stable_lock_blocks_writer_while_active_tree_is_moved(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary) / "sessions"
-            store = SessionsStore(root, create=True)
-            marker = root / "active-marker"
-            marker.write_text("old", encoding="utf-8")
-
-            staging = Path(temporary) / "staging"
-            staging.mkdir()
-            (staging / "new-marker").write_text("new", encoding="utf-8")
-
-            original_replace = __import__("os").replace
-            old_tree_moved = threading.Event()
-            release_switch = threading.Event()
-            activation_done = threading.Event()
-            writer_started = threading.Event()
-            writer_done = threading.Event()
-            errors = []
-            writer_results = []
-            calls = {"count": 0}
-
-            def replace_with_pause(source, target):
-                calls["count"] += 1
-                result = original_replace(source, target)
-                if calls["count"] == 1:
-                    old_tree_moved.set()
-                    if not release_switch.wait(5):
-                        raise OSError("timed out waiting to complete activation")
-                return result
-
-            def activate():
-                try:
-                    store.activate_staging(staging)
-                except BaseException as exc:  # pragma: no cover - surfaced below
-                    errors.append(("activation", exc))
-                finally:
-                    activation_done.set()
-
-            def write_after_switch_starts():
-                writer_started.set()
-                try:
-                    result = store.commit_scan(
-                        "SCN-concurrent-writer",
-                        [AdapterResult("codex")],
-                        WINDOW,
-                    )
-                    writer_results.append(result)
-                except BaseException as exc:  # pragma: no cover - surfaced below
-                    errors.append(("writer", exc))
-                finally:
-                    writer_done.set()
-
-            activation_thread = threading.Thread(target=activate)
-            writer_thread = None
-            with mock.patch("lifeos_sessions.store.os.replace", side_effect=replace_with_pause):
-                activation_thread.start()
-                try:
-                    self.assertTrue(old_tree_moved.wait(5))
-                    self.assertFalse(root.exists())
-
-                    writer_thread = threading.Thread(target=write_after_switch_starts)
-                    writer_thread.start()
-                    self.assertTrue(writer_started.wait(5))
-                    self.assertFalse(writer_done.wait(0.2))
-                    # ``ensure_initialized`` is also behind the stable lock,
-                    # so a waiting writer cannot recreate the active path in
-                    # this gap.
-                    self.assertFalse(root.exists())
-
-                    release_switch.set()
-                    self.assertTrue(activation_done.wait(5))
-                    self.assertTrue(writer_done.wait(5))
-                finally:
-                    release_switch.set()
-                    activation_thread.join(5)
-                    if writer_thread is not None:
-                        writer_thread.join(5)
-
-            self.assertFalse(activation_thread.is_alive())
-            self.assertIsNotNone(writer_thread)
-            self.assertFalse(writer_thread.is_alive())
-            self.assertEqual([], errors)
-            self.assertEqual(1, len(writer_results))
-            self.assertEqual("new", (root / "new-marker").read_text(encoding="utf-8"))
-            self.assertTrue(store.switch_lock_path.exists())
-            self.assertEqual([], store.validate())
 
 
 if __name__ == "__main__":

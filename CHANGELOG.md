@@ -6,6 +6,8 @@
 
 ### 不兼容变更
 
+- 四路本地辅助证据（Sessions、DChat、Git、Calendar）统一收敛到单一私有 SQLite 数据库 `$LIFEOS_HOME/evidence.sqlite`（WAL 模式、`zlib` 压缩正文、属主 `0600` 权限），不再按条写入散落 JSON 文件或独立域数据库；Git 本地仓库清单并入私有配置 `config.json` 的 `modules.git.repositories`，移除孤立的 `dchat/config.json`。
+- 移除 `sessions index`、`sessions pack`、`sessions prune` 及 `sessions show --evidence-ref`（含 Activity 聚合与 `source_meta.evidence_records`）；按天阅读统一使用 `sessions transcript --day`，关键词检索用 `sessions list --query`，单轮深读用 `sessions show <slice-id>`。
 - 待办改用「未开始、进行中、完成、划掉」。进行中始终在办，未开始的事项在截止前 14 天进入在办。用 `entry-update --status` 修改这两个状态，旧的按月排期入口移除。已有账本通过 `work migrate-task-status` 备份并迁移，旧月份留在历史中。
 - 移除写入命令的 `--actor-kind` 与 `--actor-name`，`LIFEOS_ACTOR` 环境变量也不再读取：新写入的审计事件不再记录操作者，记录出处看 `--source`。已有事件里的操作者字段保持原样。
 - 移除 `lifeos work migrate-v2`：v1 Runtime 不再能用当前版本迁移，普通命令遇到 v1 Runtime 也不再提示迁移，只报告 Runtime 尚未初始化。
@@ -17,6 +19,7 @@
 
 ### 新增
 
+- 新增 `lab lifeos git list --from <ISO> --to <ISO> [--project <key>] [--repo-key <key>]`，直接按任意时间窗口、项目或仓库检索已采集的去重本地提交。
 - 上班簿可用 `lifeos company-time set` 记录上下班时间与全天、半天假，用 `show` 按天查看。工作台区分休息、请假与未记录，半天假以「假」角标标在上班时间旁，随 `lifeos push` 镜像。
 - `lifeos sessions transcript --day YYYY-MM-DD [--offset N] [--max-chars CHARS] [--json]` 输出某个自然日的完整对话稿：每一轮都在，按会话分组列出本人说的话、中断、最终答复开头、动作清单和时间，超出一页时给出下一页的 `--offset`。
 - `lifeos calendar attendance set|list` 记单场会议去没去，优先于循环会议名单；`attendance set` 与 `series set` 都可用 `--project` 指定会议计入的项目。日历索引每场会多一个 `attendance` 字段，`summary` 的 attend/skip/unlisted 按生效出席统计。
@@ -29,6 +32,7 @@
 
 ### 变更
 
+- `sessions list --query` 改用轻量无内容表 FTS5 索引（支持中文任意连续词组检索，不额外保存全文副本）；`calendar index` 与 `dchat index`/`pack` 支持直接按任意时间窗口查询 `evidence.sqlite`。
 - 会话里还没做出结果就被中断的一轮，现在保留你的提问原文并标为「被中断」；以前只留一条没有正文的记录。只有程序代发、你没说过话的空中断才不留正文。
 - 同一个 `--idempotency-key` 再次用于内容不同的写入时报错，不再显示「未重复写入」后静默跳过；内容相同的重试照旧不重复写。之前写下、没有请求指纹的事件保持原来的处理。
 - 简报里有进展的待办，下面多一行「进展：…」；当前简报、提醒和晚间收口都一样，每天看的那一行就能看出下一步在谁手上。

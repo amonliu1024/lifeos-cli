@@ -121,7 +121,16 @@ class GitCLITest(unittest.TestCase):
 
         scan_id = payload["scan_id"]
         shown = json.loads(self.run_lifeos("git", "show", scan_id, "--json").stdout)
-        self.assertEqual(payload, shown)
+        self.assertEqual(scan_id, shown["scan_id"])
+        self.assertEqual(1, len(shown["commits"]))
+        self.assertEqual(commit["sha"], shown["commits"][0]["sha"])
+        listed = json.loads(
+            self.run_lifeos("git", "list", "--from", "2026-08-15", "--to", "2026-08-16", "--json").stdout
+        )
+        self.assertEqual(1, listed["total"])
+        self.assertEqual(commit["sha"], listed["commits"][0]["sha"])
+        self.assertTrue((self.data_dir / "evidence.sqlite").is_file())
+        self.assertFalse((self.data_dir / "git").exists())
         self.assertEqual([], json.loads(self.run_lifeos("git", "validate", "--json").stdout)["findings"])
 
     def test_scan_failure_isolated_to_one_registered_repository(self):
@@ -134,16 +143,16 @@ class GitCLITest(unittest.TestCase):
             "--root",
             str(self.repo_dir),
         )
-        registry = self.data_dir / "git" / "repos.json"
-        payload = json.loads(registry.read_text(encoding="utf-8"))
-        payload["repositories"].append(
+        config_path = Path(self.environment["LIFEOS_CONFIG"])
+        cfg = json.loads(config_path.read_text(encoding="utf-8"))
+        cfg["modules"]["git"]["repositories"].append(
             {
                 "key": "missing-checkout",
                 "root": str(Path(self.temporary_directory.name) / "missing"),
                 "enabled": True,
             }
         )
-        registry.write_text(json.dumps(payload), encoding="utf-8")
+        config_path.write_text(json.dumps(cfg), encoding="utf-8")
 
         result = self.run_lifeos(
             "git",
@@ -163,7 +172,7 @@ class GitCLITest(unittest.TestCase):
         self.assertEqual("failed", failed["status"])
         self.assertTrue(failed["warnings"])
 
-    def test_validate_reports_widened_private_directory_permissions(self):
+    def test_validate_reports_widened_evidence_db_permissions(self):
         self.run_lifeos(
             "git",
             "repos",
@@ -183,26 +192,26 @@ class GitCLITest(unittest.TestCase):
             "--json",
         )
         scan_id = json.loads(scan.stdout)["scan_id"]
-        os.chmod(self.data_dir / "git", 0o755)
+        os.chmod(self.data_dir / "evidence.sqlite", 0o644)
 
         result = self.run_lifeos(
             "git", "validate", "--scan", scan_id, "--json", check=False
         )
         self.assertEqual(1, result.returncode)
         findings = json.loads(result.stdout)["findings"]
-        self.assertTrue(any("目录权限" in item["problem"] for item in findings))
+        self.assertTrue(any("文件权限" in item["problem"] for item in findings))
 
     def test_validate_reports_an_enabled_repository_with_a_stale_root(self):
         self.run_lifeos(
             "git", "repos", "add", "--key", "lifeos-cli",
             "--root", str(self.repo_dir),
         )
-        registry_path = self.data_dir / "git" / "repos.json"
-        registry = json.loads(registry_path.read_text(encoding="utf-8"))
-        registry["repositories"][0]["root"] = str(
+        config_path = Path(self.environment["LIFEOS_CONFIG"])
+        cfg = json.loads(config_path.read_text(encoding="utf-8"))
+        cfg["modules"]["git"]["repositories"][0]["root"] = str(
             Path(self.temporary_directory.name) / "missing-checkout"
         )
-        registry_path.write_text(json.dumps(registry), encoding="utf-8")
+        config_path.write_text(json.dumps(cfg), encoding="utf-8")
 
         result = self.run_lifeos("git", "validate", "--json", check=False)
 
@@ -213,42 +222,20 @@ class GitCLITest(unittest.TestCase):
             for item in findings
         ))
 
-    def test_registry_and_scan_require_an_explicit_schema1(self):
-        store = GitStore(self.data_dir / "git")
+    def test_rescan_deduplicates_commits_in_evidence_sqlite(self):
         self.run_lifeos(
             "git", "repos", "add", "--key", "lifeos-cli",
             "--root", str(self.repo_dir),
         )
-        registry_path = self.data_dir / "git" / "repos.json"
-        registry = json.loads(registry_path.read_text(encoding="utf-8"))
-        for version in (None, 2):
-            candidate = dict(registry)
-            if version is None:
-                candidate.pop("schema_version")
-            else:
-                candidate["schema_version"] = version
-            registry_path.write_text(json.dumps(candidate), encoding="utf-8")
-            with self.subTest(kind="registry", version=version):
-                with self.assertRaisesRegex(GitStoreError, "schema_version 必须为 1"):
-                    store.load_registry()
-
-        registry_path.write_text(json.dumps(registry), encoding="utf-8")
-        self.commit("schema scan", "2026-08-15T18:20:00+08:00", "schema.txt")
-        scan = json.loads(self.run_lifeos(
-            "git", "scan", "--from", "2026-08-15", "--to", "2026-08-16",
-            "--json",
-        ).stdout)
-        scan_path = self.data_dir / "git" / "scans" / f"{scan['scan_id']}.json"
-        for version in (None, 2):
-            candidate = dict(scan)
-            if version is None:
-                candidate.pop("schema_version")
-            else:
-                candidate["schema_version"] = version
-            scan_path.write_text(json.dumps(candidate), encoding="utf-8")
-            with self.subTest(kind="scan", version=version):
-                with self.assertRaisesRegex(GitStoreError, "schema_version 必须为 1"):
-                    store.read_scan(scan["scan_id"])
+        self.commit("dedupe commit", "2026-08-15T18:20:00+08:00", "dedupe.txt")
+        self.run_lifeos("git", "scan", "--from", "2026-08-15", "--to", "2026-08-16", "--json")
+        self.run_lifeos("git", "scan", "--from", "2026-08-15", "--to", "2026-08-16", "--json")
+        listed = json.loads(
+            self.run_lifeos("git", "list", "--from", "2026-08-15", "--to", "2026-08-16", "--json").stdout
+        )
+        self.assertEqual(1, listed["total"])
+        scans = json.loads(self.run_lifeos("git", "scans", "--json").stdout)
+        self.assertEqual(2, scans["total"])
 
 
 if __name__ == "__main__":

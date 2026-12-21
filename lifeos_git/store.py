@@ -1,50 +1,33 @@
-"""Private Git evidence registry and immutable scan snapshots."""
+"""Private Git commit evidence backed by unified ``evidence.sqlite`` and global config."""
 
 from __future__ import annotations
 
-import contextlib
-import fcntl
-import json
-import os
 import re
-import stat
-import tempfile
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
-from lifeos_sessions.projects import normalize_path
+from lifeos_config.core import (
+    ConfigError,
+    configure_git_repo_add,
+    configure_git_repo_delete,
+    configure_git_repo_update,
+    load_config,
+)
+from lifeos_evidence import EvidenceDB, EvidenceDBError, now_iso, parse_epoch_ms
 
 from .core import GIT_SHA_RE, REPO_KEY_RE, GitEvidenceError, Repository, _parse_git_datetime
 
 
 TIMEZONE = ZoneInfo("Asia/Shanghai")
 SCHEMA_VERSION = 1
-DIR_MODE = 0o700
-FILE_MODE = 0o600
 SCAN_ID_RE = re.compile(r"^GITSCAN-[0-9]{8}T[0-9]{6}[+-][0-9]{4}-[0-9a-f]{8}$")
 
 
 class GitStoreError(RuntimeError):
-    """Raised when Git evidence storage is missing or malformed."""
-
-
-def _now_iso() -> str:
-    return datetime.now(TIMEZONE).isoformat(timespec="seconds")
-
-
-def _mode(path: Path) -> int:
-    return stat.S_IMODE(path.stat().st_mode)
-
-
-def _default_registry() -> Dict[str, Any]:
-    return {"schema_version": SCHEMA_VERSION, "repositories": []}
-
-
-def _json_bytes(payload: Mapping[str, Any]) -> bytes:
-    return (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    """Raised when Git evidence storage or configuration is missing or malformed."""
 
 
 def _summary_count(summary: Mapping[str, Any], key: str) -> int:
@@ -55,104 +38,40 @@ def _summary_count(summary: Mapping[str, Any], key: str) -> int:
 
 
 class GitStore:
-    """Own the Git registry and immutable private scan manifests."""
+    """Manage Git commit evidence in ``evidence.sqlite`` and repository config in ``config.json``."""
 
-    def __init__(self, root: os.PathLike[str] | str):
-        self.root = Path(root).expanduser()
-        self.scans_dir = self.root / "scans"
-        self.registry_path = self.root / "repos.json"
-        self.lock_path = self.root.parent / ".lifeos-git.lock"
+    def __init__(
+        self,
+        data_dir: str | Path,
+        *,
+        config_path: Optional[str | Path] = None,
+    ):
+        self.data_dir = Path(data_dir).expanduser()
+        self.db = EvidenceDB(self.data_dir)
+        self.config_path = Path(config_path).expanduser() if config_path else None
 
-    @contextlib.contextmanager
-    def locked(self) -> Iterator[None]:
-        self.root.parent.mkdir(parents=True, exist_ok=True)
-        self.lock_path.touch(exist_ok=True, mode=FILE_MODE)
-        os.chmod(self.lock_path, FILE_MODE)
-        with self.lock_path.open("a+b") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-    def _ensure_layout(self) -> None:
-        self.root.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
-        self.scans_dir.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
-        os.chmod(self.root, DIR_MODE)
-        os.chmod(self.scans_dir, DIR_MODE)
-
-    def _atomic_write(self, path: Path, payload: Mapping[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
-        descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-        try:
-            with os.fdopen(descriptor, "wb") as handle:
-                handle.write(_json_bytes(payload))
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.chmod(temporary_name, FILE_MODE)
-            os.replace(temporary_name, path)
-            os.chmod(path, FILE_MODE)
-        finally:
-            if os.path.exists(temporary_name):
-                os.unlink(temporary_name)
+    # ---- repository registry (backed by global config.json) --------------
 
     def load_registry(self) -> List[Repository]:
-        if not self.registry_path.exists():
-            return []
         try:
-            payload = json.loads(self.registry_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise GitStoreError(f"仓库注册表不可读：{self.registry_path}（{exc}）") from exc
-        return self._parse_registry(payload)
-
-    def _parse_registry(self, payload: Any) -> List[Repository]:
-        if not isinstance(payload, Mapping) or payload.get("schema_version") != SCHEMA_VERSION:
-            raise GitStoreError(f"仓库注册表 schema_version 必须为 {SCHEMA_VERSION}：{self.registry_path}")
-        raw_repositories = payload.get("repositories") or []
-        if not isinstance(raw_repositories, list):
-            raise GitStoreError("仓库注册表 repositories 必须是数组")
-        repositories: List[Repository] = []
-        keys: set[str] = set()
-        roots: set[str] = set()
-        for index, raw in enumerate(raw_repositories):
-            if not isinstance(raw, Mapping):
-                raise GitStoreError(f"仓库注册表 repositories[{index}] 必须是对象")
-            key = str(raw.get("key") or "").strip()
-            root = normalize_path(raw.get("root"))
-            enabled = raw.get("enabled", True)
-            if not REPO_KEY_RE.fullmatch(key):
-                raise GitStoreError(f"仓库 key 非法：{key!r}")
-            if not root:
-                raise GitStoreError(f"仓库 root 不能为空：{key}")
-            if not isinstance(enabled, bool):
-                raise GitStoreError(f"仓库 enabled 必须是布尔值：{key}")
-            folded_root = normalize_path(root).casefold()
-            if key in keys:
-                raise GitStoreError(f"仓库 key 重复：{key}")
-            if folded_root in roots:
-                raise GitStoreError(f"仓库 root 重复：{root}")
-            keys.add(key)
-            roots.add(folded_root)
-            repositories.append(Repository(key=key, root=root, enabled=enabled))
-        return sorted(repositories, key=lambda item: item.key)
-
-    def _write_registry(self, repositories: Sequence[Repository]) -> None:
-        self._ensure_layout()
-        payload = {
-            "schema_version": SCHEMA_VERSION,
-            "repositories": [item.to_dict() for item in sorted(repositories, key=lambda item: item.key)],
-        }
-        self._parse_registry(payload)
-        self._atomic_write(self.registry_path, payload)
+            config = load_config(self.config_path, allow_missing=True)
+        except ConfigError as exc:
+            raise GitStoreError(str(exc)) from exc
+        return [
+            Repository(key=item.key, root=item.root, enabled=item.enabled)
+            for item in config.git_repositories
+        ]
 
     def add_repository(self, repository: Repository) -> Dict[str, Any]:
-        with self.locked():
-            repositories = self.load_registry()
-            if any(item.key == repository.key for item in repositories):
-                raise GitStoreError(f"仓库 key 已存在：{repository.key}")
-            repositories.append(repository)
-            self._write_registry(repositories)
-        return {"changed": True, "repository": repository.to_dict()}
+        try:
+            return configure_git_repo_add(
+                repository.key,
+                repository.root,
+                enabled=repository.enabled,
+                value=self.config_path,
+            )
+        except ConfigError as exc:
+            raise GitStoreError(str(exc)) from exc
 
     def update_repository(
         self,
@@ -161,28 +80,21 @@ class GitStore:
         root: Optional[str] = None,
         enabled: Optional[bool] = None,
     ) -> Dict[str, Any]:
-        with self.locked():
-            repositories = self.load_registry()
-            existing = next((item for item in repositories if item.key == key), None)
-            if existing is None:
-                raise GitStoreError(f"仓库 key 不存在：{key}")
-            updated = Repository(
-                key=existing.key,
-                root=normalize_path(root) if root is not None else existing.root,
-                enabled=existing.enabled if enabled is None else enabled,
+        try:
+            return configure_git_repo_update(
+                key,
+                root=root,
+                enabled=enabled,
+                value=self.config_path,
             )
-            repositories = [updated if item.key == key else item for item in repositories]
-            self._write_registry(repositories)
-        return {"changed": updated != existing, "repository": updated.to_dict()}
+        except ConfigError as exc:
+            raise GitStoreError(str(exc)) from exc
 
     def delete_repository(self, key: str) -> Dict[str, Any]:
-        with self.locked():
-            repositories = self.load_registry()
-            remaining = [item for item in repositories if item.key != key]
-            if len(remaining) == len(repositories):
-                raise GitStoreError(f"仓库 key 不存在：{key}")
-            self._write_registry(remaining)
-        return {"changed": True, "key": key}
+        try:
+            return configure_git_repo_delete(key, value=self.config_path)
+        except ConfigError as exc:
+            raise GitStoreError(str(exc)) from exc
 
     def select_repositories(self, keys: Optional[Sequence[str]] = None) -> List[Repository]:
         repositories = self.load_registry()
@@ -197,62 +109,11 @@ class GitStore:
             return selected
         return [item for item in repositories if item.enabled]
 
-    def write_scan(self, manifest: Mapping[str, Any]) -> Dict[str, Any]:
-        payload = dict(manifest)
-        payload.setdefault("captured_at", _now_iso())
-        scan_id = payload.get("scan_id") or self.new_scan_id()
-        if not isinstance(scan_id, str) or not SCAN_ID_RE.fullmatch(scan_id):
-            raise GitStoreError(f"scan_id 非法：{scan_id}")
-        payload["scan_id"] = scan_id
-        self.validate_scan(payload)
-        path = self.scans_dir / f"{scan_id}.json"
-        with self.locked():
-            self._ensure_layout()
-            if path.exists():
-                existing = self.read_scan(scan_id)
-                if _json_bytes(existing) != _json_bytes(payload):
-                    raise GitStoreError(f"scan_id 已存在但内容不同：{scan_id}")
-                return existing
-            self._atomic_write(path, payload)
-        return payload
+    # ---- scans & commits (backed by evidence.sqlite) ---------------------
 
     def new_scan_id(self) -> str:
         stamp = datetime.now(TIMEZONE).strftime("%Y%m%dT%H%M%S%z")
         return f"GITSCAN-{stamp}-{uuid.uuid4().hex[:8]}"
-
-    def read_scan(self, scan_id: str) -> Dict[str, Any]:
-        if not SCAN_ID_RE.fullmatch(str(scan_id or "")):
-            raise GitStoreError(f"scan_id 非法：{scan_id}")
-        path = self.scans_dir / f"{scan_id}.json"
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError as exc:
-            raise GitStoreError(f"scan 不存在：{scan_id}") from exc
-        except (OSError, json.JSONDecodeError) as exc:
-            raise GitStoreError(f"scan 不可读：{path}（{exc}）") from exc
-        self.validate_scan(payload)
-        return payload
-
-    def list_scans(self) -> List[Dict[str, Any]]:
-        if not self.scans_dir.is_dir():
-            return []
-        rows: List[Dict[str, Any]] = []
-        for path in sorted(self.scans_dir.glob("GITSCAN-*.json")):
-            try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-                self.validate_scan(payload)
-            except (OSError, json.JSONDecodeError, GitStoreError) as exc:
-                rows.append({"path": str(path), "error": str(exc)})
-                continue
-            rows.append({
-                "scan_id": payload["scan_id"],
-                "captured_at": payload.get("captured_at"),
-                "status": payload.get("status"),
-                "window": payload.get("window"),
-                "summary": payload.get("summary"),
-                "path": str(path),
-            })
-        return rows
 
     def validate_scan(self, payload: Any) -> None:
         if not isinstance(payload, Mapping):
@@ -306,9 +167,7 @@ class GitStore:
                 try:
                     _parse_git_datetime(str(commit["committed_at"]))
                 except (GitEvidenceError, TypeError, ValueError) as exc:
-                    raise GitStoreError(
-                        f"Git scan committed_at 非法：{key}@{sha}"
-                    ) from exc
+                    raise GitStoreError(f"Git scan committed_at 非法：{key}@{sha}") from exc
                 if not isinstance(commit.get("commit_message"), str):
                     raise GitStoreError(f"Git scan commit 缺少 commit_message：{key}@{sha}")
             total_commits += len(commits)
@@ -331,35 +190,178 @@ class GitStore:
         if payload["status"] != expected_status:
             raise GitStoreError(f"Git scan status 与仓库结果不一致：{payload['status']} != {expected_status}")
 
+    def write_scan(self, manifest: Mapping[str, Any]) -> Dict[str, Any]:
+        payload = dict(manifest)
+        captured_at = str(payload.get("captured_at") or now_iso())
+        payload["captured_at"] = captured_at
+        scan_id = payload.get("scan_id") or self.new_scan_id()
+        if not isinstance(scan_id, str) or not SCAN_ID_RE.fullmatch(scan_id):
+            raise GitStoreError(f"scan_id 非法：{scan_id}")
+        payload["scan_id"] = scan_id
+        self.validate_scan(payload)
+
+        warnings: List[str] = []
+        for repo in payload["repositories"]:
+            for warning in repo.get("warnings") or []:
+                warnings.append(f"{repo['repo_key']}: {warning}")
+
+        try:
+            with self.db.connect_write() as conn:
+                for repo in payload["repositories"]:
+                    for commit in repo.get("commits") or []:
+                        conn.execute(
+                            """
+                            INSERT INTO git_commits(
+                                repo_key, sha, project_key, committed_at,
+                                commit_message, truncated, captured_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(repo_key, sha) DO UPDATE SET
+                                project_key = excluded.project_key,
+                                committed_at = excluded.committed_at,
+                                commit_message = excluded.commit_message,
+                                truncated = excluded.truncated,
+                                captured_at = excluded.captured_at
+                            """,
+                            (
+                                commit["repo_key"],
+                                commit["sha"],
+                                commit["project_key"],
+                                commit["committed_at"],
+                                commit["commit_message"],
+                                1 if commit.get("commit_message_truncated") else 0,
+                                captured_at,
+                            ),
+                        )
+                self.db.record_scan_run(
+                    conn,
+                    scan_id=scan_id,
+                    domain="git",
+                    source="git",
+                    window_from=payload["window"]["from"],
+                    window_to=payload["window"]["to"],
+                    status=payload["status"],
+                    captured_at=captured_at,
+                    summary=payload["summary"],
+                    warnings=warnings,
+                )
+        except EvidenceDBError as exc:
+            raise GitStoreError(str(exc)) from exc
+        return payload
+
+    def list_scans(
+        self,
+        from_value: Optional[str] = None,
+        to_value: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        try:
+            return self.db.list_scan_runs(
+                domain="git",
+                window_from=from_value,
+                window_to=to_value,
+                limit=500,
+            )
+        except EvidenceDBError as exc:
+            raise GitStoreError(str(exc)) from exc
+
+    def latest_scan(self, from_value: str, to_value: str) -> Optional[Dict[str, Any]]:
+        try:
+            return self.db.latest_scan_run(
+                domain="git", window_from=from_value, window_to=to_value
+            )
+        except EvidenceDBError as exc:
+            raise GitStoreError(str(exc)) from exc
+
+    def query_commits(
+        self,
+        from_value: Optional[str] = None,
+        to_value: Optional[str] = None,
+        *,
+        project_key: Optional[str] = None,
+        repo_key: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        if not self.db.exists():
+            return []
+        query = "SELECT * FROM git_commits WHERE 1=1"
+        params: List[Any] = []
+        if project_key:
+            query += " AND project_key = ?"
+            params.append(project_key)
+        if repo_key:
+            query += " AND repo_key = ?"
+            params.append(repo_key)
+        query += " ORDER BY committed_at ASC, repo_key ASC, sha ASC"
+        from_ms = parse_epoch_ms(from_value) if from_value else None
+        to_ms = parse_epoch_ms(to_value) if to_value else None
+        try:
+            with self.db.connect_read() as conn:
+                rows = conn.execute(query, params).fetchall()
+        except EvidenceDBError as exc:
+            raise GitStoreError(str(exc)) from exc
+        result: List[Dict[str, Any]] = []
+        for row in rows:
+            ts_ms = parse_epoch_ms(row["committed_at"])
+            if from_ms is not None and ts_ms < from_ms:
+                continue
+            if to_ms is not None and ts_ms >= to_ms:
+                continue
+            item: Dict[str, Any] = {
+                "repo_key": row["repo_key"],
+                "project_key": row["project_key"],
+                "sha": row["sha"],
+                "committed_at": row["committed_at"],
+                "commit_message": row["commit_message"],
+            }
+            if row["truncated"]:
+                item["commit_message_truncated"] = True
+            result.append(item)
+        return result
+
+    def read_scan(self, scan_id: str) -> Dict[str, Any]:
+        if not SCAN_ID_RE.fullmatch(str(scan_id or "")):
+            raise GitStoreError(f"scan_id 非法：{scan_id}")
+        try:
+            run = self.db.get_scan_run(scan_id, domain="git")
+        except EvidenceDBError as exc:
+            raise GitStoreError(str(exc)) from exc
+        if run is None:
+            raise GitStoreError(f"scan 不存在：{scan_id}")
+        commits = self.query_commits(run["window"]["from"], run["window"]["to"])
+        by_repo: Dict[str, List[Dict[str, Any]]] = {}
+        for commit in commits:
+            by_repo.setdefault(commit["repo_key"], []).append(commit)
+        repositories = [
+            {
+                "repo_key": repo_key,
+                "project_key": items[0]["project_key"],
+                "commits": items,
+            }
+            for repo_key, items in sorted(by_repo.items())
+        ]
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "scan_id": run["scan_id"],
+            "captured_at": run["captured_at"],
+            "status": run["status"],
+            "window": run["window"],
+            "summary": run["summary"],
+            "warnings": run["warnings"],
+            "repositories": repositories,
+            "commits": commits,
+        }
+
     def validate(self, scan_id: Optional[str] = None) -> List[Dict[str, str]]:
         findings: List[Dict[str, str]] = []
         try:
             self.load_registry()
         except GitStoreError as exc:
             findings.append({"scope": "repos", "problem": str(exc)})
-        for directory in (self.root, self.scans_dir):
-            if directory.is_dir() and _mode(directory) != DIR_MODE:
-                findings.append({
-                    "scope": str(directory),
-                    "problem": f"目录权限应为 {oct(DIR_MODE)}",
-                })
-        if self.registry_path.is_file() and _mode(self.registry_path) != FILE_MODE:
-            findings.append({
-                "scope": str(self.registry_path),
-                "problem": f"文件权限应为 {oct(FILE_MODE)}",
-            })
-        if scan_id and not SCAN_ID_RE.fullmatch(scan_id):
-            raise GitStoreError(f"scan_id 非法：{scan_id}")
+        findings.extend(self.db.validate())
         if scan_id:
-            candidates = [self.scans_dir / f"{scan_id}.json"]
-        else:
-            candidates = sorted(self.scans_dir.glob("GITSCAN-*.json")) if self.scans_dir.is_dir() else []
-        for path in candidates:
+            if not SCAN_ID_RE.fullmatch(scan_id):
+                raise GitStoreError(f"scan_id 非法：{scan_id}")
             try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-                self.validate_scan(payload)
-                if _mode(path) != FILE_MODE:
-                    findings.append({"scope": str(path), "problem": f"文件权限应为 {oct(FILE_MODE)}"})
-            except (OSError, json.JSONDecodeError, GitStoreError) as exc:
-                findings.append({"scope": str(path), "problem": str(exc)})
+                if self.db.get_scan_run(scan_id, domain="git") is None:
+                    findings.append({"scope": scan_id, "problem": f"scan 不存在：{scan_id}"})
+            except EvidenceDBError as exc:
+                findings.append({"scope": scan_id, "problem": str(exc)})
         return findings

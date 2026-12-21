@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 from .core import AdapterResult, adapter_cache_generation
-from .evidence import is_zstd_name, zstd_available
 from .responses import (
     SourceProfile,
     build_session_document,
@@ -22,11 +21,13 @@ from .responses import (
 from .scan_io import (
     can_skip_unchanged_file,
     checkpoint_payload,
+    is_zstd_name,
     read_jsonl_records,
     relative_locator,
     stat_fields,
     try_reuse_checkpoint,
     validate_scan_window,
+    zstd_available,
 )
 
 
@@ -218,11 +219,7 @@ def _codex_needs_evidence(decoded: Mapping[str, Any]) -> bool:
 
 
 def _slim_codex_record(decoded: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Drop multi-megabyte noise/media/stdout blobs during streaming read.
-
-    Evidence offsets and SHA-256 digests are computed from the untouched raw
-    line before slimming, so ``sessions show --evidence-ref`` stays exact.
-    """
+    """Drop multi-megabyte noise/media/stdout blobs during streaming read."""
 
     outer = str(decoded.get("type") or "").lower()
     payload = decoded.get("payload")

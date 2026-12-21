@@ -2,8 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from lifeos_sessions.core import AdapterResult, SessionError, SessionsService, TimeWindow, TurnOmission
-from lifeos_sessions.evidence import read_evidence
+from lifeos_sessions.core import AdapterResult, SessionsService, TimeWindow, TurnOmission
 from lifeos_sessions.store import SessionsStore
 from tests.test_sessions_core import make_slice
 
@@ -166,20 +165,6 @@ class DayByDayRebuildTest(unittest.TestCase):
         self.assertEqual("failed", codex_result["status"])
         self.assertEqual("2026-08-06T16:00:00Z", codex_result["errors"][0]["window"]["from_iso"])
         self.assertEqual([], list(active.current_slice_identities()))
-
-
-class RotatedEvidenceTest(unittest.TestCase):
-    def test_missing_source_file_is_reported_as_rotated(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            item = {
-                "slice_id": "SLC-fixture",
-                "source": "claude",
-                "source_meta": {"evidence_records": [
-                    {"ref": "claude:s:r", "locator": "-project/s.jsonl", "offset": 0, "length": 10, "sha256": "0" * 64},
-                ]},
-            }
-            with self.assertRaisesRegex(SessionError, "rotated"):
-                read_evidence(item, "claude:s:r", Path(temporary))
 
 
 if __name__ == "__main__":

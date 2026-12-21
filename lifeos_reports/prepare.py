@@ -58,7 +58,7 @@ def _sessions_readiness(
     config: Optional[LifeOSConfig],
 ) -> Dict[str, Any]:
     enabled_sources = list(config.session_sources) if config else []
-    sessions_store = SessionsStore(data_dir / "sessions")
+    sessions_store = SessionsStore(data_dir)
     window = TimeWindow.from_values(window_from.isoformat(), window_to.isoformat())
     scans = sessions_store.list_scans(window=window)
     latest = scans[0] if scans else None
@@ -92,26 +92,23 @@ def _sessions_readiness(
     }
 
 
-def _git_readiness(data_dir: Path, window_from: datetime, window_to: datetime) -> Dict[str, Any]:
-    git_store = GitStore(data_dir / "git")
+def _git_readiness(
+    data_dir: Path,
+    window_from: datetime,
+    window_to: datetime,
+    config: Optional[LifeOSConfig],
+) -> Dict[str, Any]:
+    git_store = GitStore(data_dir)
     error: Optional[str] = None
-    repos_total = 0
-    repos_enabled = 0
+    repos = list(config.git_repositories) if config else []
+    repos_total = len(repos)
+    repos_enabled = sum(1 for item in repos if item.enabled)
+
+    latest: Optional[Dict[str, Any]] = None
     try:
-        repos = git_store.load_registry()
-        repos_total = len(repos)
-        repos_enabled = sum(1 for item in repos if item.enabled)
+        latest = git_store.latest_scan(window_from.isoformat(), window_to.isoformat())
     except GitStoreError as exc:
         error = str(exc)
-
-    expected_window = {"from": window_from.isoformat(), "to": window_to.isoformat()}
-    matching = [
-        item
-        for item in git_store.list_scans()
-        if not item.get("error") and item.get("window") == expected_window
-    ]
-    matching.sort(key=lambda item: (item.get("captured_at") or "", item.get("scan_id") or ""), reverse=True)
-    latest = matching[0] if matching else None
     ready = _supporting_scan_ready(latest, window_to)
     return {
         "repos_total": repos_total,
@@ -139,7 +136,7 @@ def _dchat_readiness(
 ) -> Dict[str, Any]:
     enabled = bool(config and config.dchat.enabled)
     configured = bool(enabled and config and config.dchat.dws_wrapper)
-    latest = DChatStore(data_dir / "dchat").latest_scan(
+    latest = DChatStore(data_dir).latest_scan(
         window_from.isoformat(), window_to.isoformat()
     ) if enabled else None
     ready = _supporting_scan_ready(latest, window_to)
@@ -167,7 +164,7 @@ def _calendar_readiness(
     config: Optional[LifeOSConfig],
 ) -> Dict[str, Any]:
     enabled = bool(config and config.calendar.enabled)
-    latest = CalendarStore(data_dir / "calendar").latest_scan(
+    latest = CalendarStore(data_dir).latest_scan(
         window_from.isoformat(), window_to.isoformat()
     ) if enabled else None
     ready = _supporting_scan_ready(latest, window_to)
@@ -282,7 +279,7 @@ def prepare_daily_context(data_dir: Path, day: date) -> Dict[str, Any]:
         "projects": _projects_summary(config),
         "sources": {
             "sessions": _sessions_readiness(data_dir, window_from, window_to, config),
-            "git": _git_readiness(data_dir, window_from, window_to),
+            "git": _git_readiness(data_dir, window_from, window_to, config),
             "dchat": _dchat_readiness(data_dir, window_from, window_to, config),
             "calendar": _calendar_readiness(data_dir, window_from, window_to, config),
         },

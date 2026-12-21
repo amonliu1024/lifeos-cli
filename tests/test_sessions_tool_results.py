@@ -12,8 +12,7 @@ from lifeos_sessions.claude import ClaudeAdapter
 from lifeos_sessions.codex import CodexAdapter
 from lifeos_sessions.deepseek import DeepseekAdapter
 from lifeos_sessions.pi import PiAdapter
-from lifeos_sessions.core import SessionError, SourceScanRequest, TimeWindow
-from lifeos_sessions.evidence import read_evidence
+from lifeos_sessions.core import SourceScanRequest, TimeWindow
 from lifeos_sessions.tool_results import is_text_block, paired_status, result_status
 
 
@@ -120,9 +119,6 @@ class ToolResultEvidenceTest(unittest.TestCase):
                 item = item.to_dict() if hasattr(item, "to_dict") else item
                 self.assertEqual([f"pytest: {status}"], item["execution_evidence"]["verifications"])
                 self.assertEqual(status in {"failed", "interrupted"}, bool(item["execution_evidence"]["failures"]))
-                if status != "pending":
-                    page = read_evidence(item, "claude:s:r", self.root)
-                    self.assertIn("tool_result", page["text"])
         # Native text blocks may carry a shell state below a successful
         # transport envelope.
         for text, expected in [
@@ -141,55 +137,7 @@ class ToolResultEvidenceTest(unittest.TestCase):
                 item = item.to_dict() if hasattr(item, "to_dict") else item
                 self.assertEqual([f"pytest: {expected}"], item["execution_evidence"]["verifications"])
 
-    def test_exact_read_pagination_append_and_changed_record(self):
-        item, path = self.scan_codex([
-            {"type": "function_call_output", "call_id": "a", "output": "结果" * 5000},
-        ])
-        ref = item["source_meta"]["evidence_records"][0]["ref"]
-        first = read_evidence(item, ref, self.root, limit=1000)
-        self.assertTrue(first["truncated"])
-        pieces = [first["text"]]
-        position = first["next_offset"]
-        while position is not None:
-            page = read_evidence(item, ref, self.root, offset=position, limit=1000)
-            pieces.append(page["text"])
-            position = page["next_offset"]
-        self.assertEqual("结果" * 5000, json.loads("".join(pieces))["payload"]["output"])
-        with path.open("a") as handle:
-            handle.write("{}\n")
-        self.assertEqual(first, read_evidence(item, ref, self.root, limit=1000))
-        path.write_text(path.read_text().replace("结果", "变更"))
-        with self.assertRaisesRegex(SessionError, "changed"):
-            read_evidence(item, ref, self.root)
-
-    def test_read_ref_rejects_unregistered_escape_symlink_missing_and_oversized(self):
-        item, path = self.scan_codex([{"type": "function_call_output", "call_id": "a", "output": "x"}])
-        entry = item["source_meta"]["evidence_records"][0]
-        ref = entry["ref"]
-        with self.assertRaises(SessionError):
-            read_evidence(item, "made-up-ref", self.root)
-        with self.assertRaises(SessionError):
-            read_evidence(item, ref, self.root, limit=32001)
-        for locator in ("../outside.jsonl", "/tmp/outside.jsonl", "auth.json"):
-            original = entry["locator"]
-            entry["locator"] = locator
-            with self.assertRaises(SessionError):
-                read_evidence(item, ref, self.root)
-            entry["locator"] = original
-        outside = self.root.parent / (self.root.name + "-outside.jsonl")
-        try:
-            outside.write_bytes(path.read_bytes())
-            path.unlink()
-            path.symlink_to(outside)
-            with self.assertRaises(SessionError):
-                read_evidence(item, ref, self.root)
-            path.unlink()
-            with self.assertRaises(SessionError):
-                read_evidence(item, ref, self.root)
-        finally:
-            outside.unlink(missing_ok=True)
-
-    def test_cli_scan_show_and_exact_read_use_only_temporary_home(self):
+    def test_cli_scan_and_show_drop_evidence_records_on_store(self):
         home = self.root / "home"
         source = home / ".codex" / "sessions" / "rollout-test.jsonl"
         source.parent.mkdir(parents=True)
@@ -212,10 +160,8 @@ class ToolResultEvidenceTest(unittest.TestCase):
         cli("scan", "--source", "codex", "--from", WINDOW.from_iso, "--to", WINDOW.to_iso, "--json")
         slices = cli("list", "--json")
         item = cli("show", slices[0]["slice_id"], "--json")
-        ref = item["source_meta"]["evidence_records"][0]["ref"]
-        page = cli("show", item["slice_id"], "--evidence-ref", ref, "--json")
-        self.assertTrue(page["source_verified"])
-        self.assertIn("exact evidence", page["text"])
+        self.assertNotIn("evidence_records", item.get("source_meta") or {})
+        self.assertTrue((self.root / "runtime" / "evidence.sqlite").is_file())
 
     def test_pi_projected_tool_records_read_original_messages(self):
         path = self.root / "s.jsonl"
@@ -236,10 +182,6 @@ class ToolResultEvidenceTest(unittest.TestCase):
         item = result.slices[0]
         item = item.to_dict() if hasattr(item, "to_dict") else item
         self.assertEqual(["pytest: failed"], item["execution_evidence"]["verifications"])
-        texts = [read_evidence(item, entry["ref"], self.root)["text"]
-                 for entry in item["source_meta"]["evidence_records"]]
-        self.assertTrue(any("pi original failure" in text for text in texts))
-        self.assertTrue(all('"type": "message"' in text for text in texts))
         for text, expected in [
             ("Exit code: 1\n1 failed", "failed"),
             ('{"exit_code":1}', "failed"),
@@ -276,10 +218,6 @@ class ToolResultEvidenceTest(unittest.TestCase):
         item = result.slices[0]
         item = item.to_dict() if hasattr(item, "to_dict") else item
         self.assertEqual(["pytest: passed"], item["execution_evidence"]["verifications"])
-        texts = [read_evidence(item, entry["ref"], self.root)["text"]
-                 for entry in item["source_meta"]["evidence_records"]]
-        self.assertTrue(any("deepseek original success" in text for text in texts))
-        self.assertTrue(any('"type": "tool/result"' in text for text in texts))
         for text, expected in [
             ("Exit code: 1\n1 failed", "failed"),
             ('{"exit_code":1}', "failed"),

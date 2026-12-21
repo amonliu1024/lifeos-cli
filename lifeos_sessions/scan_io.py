@@ -6,17 +6,58 @@ import contextlib
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, BinaryIO, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from .core import AdapterResult, MAX_BLOCK_TEXT, canonical_json
-from .evidence import is_zstd_name, record_locator, zstd_stream
 
 UTC = timezone.utc
 _NUMERIC_RE = re.compile(r"-?\d+(?:\.\d+)?")
 _DAMAGED_SKIP_MARGIN_MS = 24 * 60 * 60 * 1000
+
+
+def record_locator(locator: str, raw: bytes, offset: int) -> dict[str, Any]:
+    return {
+        "locator": locator,
+        "offset": offset,
+        "length": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def is_zstd_name(name: str) -> bool:
+    return name.endswith((".zst", ".zstd"))
+
+
+def zstd_available() -> bool:
+    return shutil.which("zstd") is not None
+
+
+@contextlib.contextmanager
+def zstd_stream(handle: BinaryIO, *, check: bool = False) -> Iterator[BinaryIO]:
+    """Stream-decompress an open zstd file with the installed ``zstd`` binary."""
+
+    process = subprocess.Popen(
+        ["zstd", "-dc"],
+        stdin=handle,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        assert process.stdout is not None
+        yield process.stdout
+        if check and process.wait() != 0:
+            raise OSError(f"zstd failed with exit code {process.returncode}")
+    finally:
+        if process.stdout:
+            process.stdout.close()
+        if process.poll() is None:
+            process.terminate()
+        process.wait()
 
 
 def sha256_canonical(value: Any) -> str:

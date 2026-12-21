@@ -45,13 +45,10 @@ $LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
 | 项目身份与来源链接 | 项目根 `lifeos-project.json` | 项目维护者写入，再执行 `lab lifeos project validate` |
 | 项目发现范围 | 私有配置 `modules.projects` | `lab lifeos config project-root` |
 | 当前项目目录 | 动态 Project Catalog | 只读完整扫描；不持久化为第二事实源 |
-| 已启用模块和本机路径 | 私有配置 | `lab lifeos config` 或模块配置命令 |
+| 已启用模块、Git 仓库清单与本机路径 | 私有配置 | `lab lifeos config` 或模块配置命令（含 `lab lifeos git repo-add/update/delete`） |
 | 个人工作事实 | Work Runtime | 仅通过 `lab lifeos work` |
 | 上下班时间 | 私有 Runtime 中的 `company-time.json` | 仅通过 `lab lifeos company-time set`，按归属日期锁内更新并原子替换 |
-| Agent 会话派生数据 | Sessions Runtime | `lab lifeos sessions scan/rebuild/prune` |
-| 本地提交证据 | Git Evidence Runtime | `lab lifeos git` |
-| DChat 原始 revision 与索引 | DChat Runtime | `lab lifeos dchat scan` |
-| 日历日程快照、循环会议出席名单与单场出席记录 | Calendar Runtime | `lab lifeos calendar scan`、`lab lifeos calendar series set`、`lab lifeos calendar attendance set` |
+| 四路辅助证据（Sessions / DChat / Git / Calendar） | 私有 Runtime 中的 `evidence.sqlite` | `lab lifeos sessions scan/rebuild`、`lab lifeos git scan`、`lab lifeos dchat scan`、`lab lifeos calendar scan/series/attendance` |
 | 日报与周期报 | Reports Runtime | `lab lifeos reports` 与 Agent Skill |
 | 镜像目标地址 | 私有配置 `modules.mirror` | `lab lifeos config mirror` |
 | 镜像目标内容 | 本机 Runtime（镜像端只读） | 仅 `lab lifeos push` 整体替换 `data/` 与 `site/` |
@@ -89,7 +86,7 @@ Project Catalog 扫描全部配置根，不跟随符号链接，也不从 Work �
 ## 证据流
 
 ```text
-本机来源 --> 只读适配器 --> 规范化的私有 revision / index
+本机来源 --> 只读适配器 --> $LIFEOS_HOME/evidence.sqlite（统一 scan_runs + 分域表）
                                       |
                                       v
                               有边界的 CLI 视图
@@ -98,19 +95,23 @@ Project Catalog 扫描全部配置根，不跟随符号链接，也不从 Work �
                         Agent 解释 / 日报 / 周期报
 ```
 
+四路辅助证据共用 `lifeos_evidence` 提供的单一 SQLite 底盘 `$LIFEOS_HOME/evidence.sqlite`（WAL 模式、属主 `0600` 权限、正文载荷 `zlib` 压缩）：统一由 `scan_runs` 记录四路扫描窗口与摘要，各域数据落入各自事实表（`session_turns` + 无内容表 `session_turns_fts`、`session_checkpoints`、`session_omissions`、`dchat_conversations`、`dchat_messages`、`git_commits`、`calendar_events`、`calendar_rules`），彻底取消按条散落 JSON 文件和历史多份快照。Work 事实、上班簿与报告继续保持纯文本文件，与证据库隔离。
+
 来源适配器保留来源身份；输入不完整或未知时直接报告，不做猜测。Sessions、Git、DChat 和日历证据不会写入 Work。日报工作流可以组合这些证据；周期报只消费已落定的日报正文，不回到这些底层来源。两类报告里的候选工作都只有经过用户单独授权后才能成为 Work 事实。
 
-DChat 的 `p2p / extp2p` 私聊全部进入正文采集；`channel / extchannel` 只有 VID 至少由一份当前有效项目清单声明时进入。多个项目声明同一 VID 时只采集一次，索引保留全部项目关联；VID 从全部清单退出只停止后续正文读取，既有不可变 revision 继续保留。
+Git 注册的本地仓库统一保存在私有配置 `config.json` 的 `modules.git.repositories` 中；扫描结果按 `(repo_key, commit_id)` 去重存入 `git_commits`，支持通过 `lab lifeos git list --from ... --to ...` 跨日按时间窗口或项目检索。
 
-DChat Service 负责最多三路会话读取，同一会话的窗口拆分保持顺序执行；工作线程返回独立结果，主流程按目录顺序汇总并上报进度，整轮结束后由 Store 统一保存。CLI 将进度写入 stderr，最终输出与持久化 Schema 保持不变。
+DChat 的 `p2p / extp2p` 私聊全部进入正文采集；`channel / extchannel` 只有 VID 至少由一份当前有效项目清单声明时进入。多个项目声明同一 VID 时只采集一次，索引保留全部项目关联；VID 从全部清单退出只停止后续正文读取，既有记录继续保留。会话元数据每个会话只留最新一行（`dchat_conversations`），消息正文经 `zlib` 压缩按 `(conversation_id, message_id)` 去重存于 `dchat_messages`，支持任意时间窗口 `index` 与 `pack` 查询。
 
-日历经 DChat 同一个已批准的 dws wrapper 只读 D-Chat 日程：按日报的自然日窗口采集，`search` 单页上限 10 条时递归拆分窗口，每条日程只保留标题、起止时间、类型和参会人姓名，内容寻址存成不可变快照，scan manifest 只引用快照；回复状态、组织者、描述和链接不进 Runtime。循环会议的出席名单（`series.jsonl`）与单场出席记录（`attendance.jsonl`）都是 Calendar Runtime 里的只追加日志，当前值取最后一条；单场记录优先于系列名单，`attend` 可带所属项目（须在项目清单中）。日历索引为每场会给出生效的出席、来源与项目。
+DChat Service 负责最多三路会话读取，同一会话的窗口拆分保持顺序执行；工作线程返回独立结果，主流程按目录顺序汇总并上报进度，整轮结束后由 Store 在事务内统一写入 `evidence.sqlite`。CLI 将进度写入 stderr，最终输出格式保持不变。
+
+日历经 DChat 同一个已批准的 dws wrapper 只读 D-Chat 日程：按自然日窗口采集，`search` 单页上限 10 条时递归拆分窗口，每条日程只保留标题、起止时间、类型和参会人姓名，按 `(event_id, dtstart, dtend)` 去重写入 `calendar_events`；回复状态、组织者、描述和链接不进 Runtime。循环会议的出席名单与单场出席记录统一存在 `calendar_rules` 表中，单场记录优先于系列名单，`attend` 可带所属项目（须在项目清单中）。`calendar index` 直接按任意时间窗口查询事件并计算生效的出席、来源与项目。
 
 Sessions checkpoint 的 `cache_generation` 由来源 Adapter revision、shared extraction revision 和 Slice Schema 共同决定。来源特有解析变化只提升对应 Adapter revision，共享提取或判断语义变化提升 shared extraction revision。
 
-同一份 Slice 有两类读取视图：`pack` 的 index 与 detail 按预算排序、抽样；`transcript` 按自然日完整输出，每轮的裁剪只取决于该轮自身，预算只决定在哪里分页，所以各页拼起来与不分页一致。自动审批放行的复核线程只计数，其余 Slice 一轮不缺。谁在说话由 `semantics` 在入库时判定：宿主放在前面的交接、侧聊、附件说明会剥掉，只留本人输入；其他 Agent、定时任务或宿主自动发出的提示仍开启一轮，但 `origin` 记为 `agent`。
+Sessions 入库前剥离 `origin=system_injected` 噪声块与原文件偏移引用，将规范化 Slice 经 `zlib` 压缩写入 `session_turns`；同时以无内容表 FTS5（`content=''`，`unicode61` 分词并做中日韩单字切分）只索引有界标题、本人提问与最终答复摘要，不保存第二份全文副本。读取入口统一为三类：`transcript` 按自然日完整输出全部轮次（自动审批放行的复核线程只计数），每轮裁剪只取决于该轮自身、分页拼接与不分页一致；`list` 支持按时间、来源、项目与 `--query` 全文检索；`show` 返回单轮完整解压内容与工具状态摘要。`sessions rebuild` 先在临时数据库中全量构建，再在单事务内原子替换目标表，并保留来源文件已被轮换删除的历史 Slice。
 
-Sessions 的工具状态由 `tool_results` 统一判定，适配器在同一 Turn 内按调用 ID 关联返回结果。工具记录只保存源文件相对位置、字节范围和内容哈希；`evidence` 负责 `sessions show --evidence-ref` 的来源目录检查、记录哈希核验与分页回读。原文留在来源文件，引用随 Slice revision 保存；Codex 原文被就地压缩为 `.jsonl.zst` 时自动回退读取；来源变化时需重新采集，来源已被轮换删除时报告来源已轮换（仅保留库内 Slice）。
+谁在说话由 `semantics` 在入库时判定：宿主放在前面的交接、侧聊、附件说明会剥掉，只留本人输入；其他 Agent、定时任务或宿主自动发出的提示仍开启一轮，但 `origin` 记为 `agent`。工具状态由 `tool_results` 在同一 Turn 内按调用 ID 关联判定；Codex 原文被就地压缩为 `.jsonl.zst` 时由 `scan_io` 自动回退流式读取。
 
 Pi Adapter 读取 `~/.pi/agent/sessions` 的 v2/v3 树形 JSONL，以原生 user message ID 作为 Turn 身份，通过 `parentId` 归并真实分支事件；用 `/tree` 跳回更早处后，被跳过的轮次照常保留，只加 `branch_left` 标记；compaction、branch summary、扩展注入和 thinking 不进入正文。它与 Codex、Claude、SmartWork、DeepSeek、AntiGravity 共用同一 Slice、checkpoint 与清洗接口，不建立 Pi 专用存储。
 
@@ -119,7 +120,7 @@ AntiGravity Adapter 只读读取 `~/.gemini/antigravity-cli` 与 `~/.t3/userdata
 ## 安全属性
 
 - 配置 Schema 拒绝未知字段和疑似凭据字段，不充当通用秘密存储。
-- Runtime 与配置默认位于仓库之外，并使用仅属主可访问的权限。
+- Runtime 与配置默认位于仓库之外，并使用仅属主可访问的权限；统一证据库 `$LIFEOS_HOME/evidence.sqlite` 以 `0600` 权限创建。
 - 只读能力检查不会创建配置目录或 Runtime 目录。
 - DChat 与日历在显式配置前保持禁用；日历只读，不创建、修改或回复任何日程。
-- 数据只在显式运行 `lab lifeos push` 时离开本机，范围由 `lifeos_mirror.core` 的白名单唯一决定；Sessions、Git、DChat、日历证据、备份与配置不在其中。
+- 数据只在显式运行 `lab lifeos push` 时离开本机，范围由 `lifeos_mirror.core` 的白名单唯一决定；`$LIFEOS_HOME/evidence.sqlite`（Sessions、Git、DChat、日历证据）、备份与配置不在其中。

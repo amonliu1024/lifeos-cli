@@ -15,20 +15,64 @@ What a turn shortens it says so: ``text_chars`` is the stored length and
 from __future__ import annotations
 
 import hashlib
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from zoneinfo import ZoneInfo
 
 from .core import TimeWindow
-from .pack import LOCAL_TIMEZONE, _epoch_ms, _is_mechanism_delegation, _load_slices, _local_iso
 from .projects import ProjectMap
 from .semantics import (
     BRANCH_LEFT_FLAG,
     INTERRUPTED_FLAG,
     action_labels,
     is_allow_approval_verdict,
+    is_approval_verdict,
+    is_injected_text,
     is_program_thread,
     readable_blocks,
 )
+
+LOCAL_TIMEZONE = ZoneInfo("Asia/Shanghai")
+
+
+def _epoch_ms(value: str) -> int:
+    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    return int(datetime.fromisoformat(text).astimezone(timezone.utc).timestamp() * 1000)
+
+
+def _local_iso(value: Any) -> Any:
+    text = str(value)
+    try:
+        parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    except (TypeError, ValueError):
+        return value
+    return parsed.astimezone(LOCAL_TIMEZONE).isoformat(timespec="seconds")
+
+
+def _is_mechanism_delegation(value: Mapping[str, Any]) -> bool:
+    return (
+        is_injected_text(value.get("task"))
+        and (is_approval_verdict(value.get("result")) or not str(value.get("result") or "").strip())
+    )
+
+
+def _load_slices(
+    store: Any,
+    window: TimeWindow,
+) -> Tuple[List[Mapping[str, Any]], Dict[str, int], Dict[str, int]]:
+    if hasattr(store, "query_slices"):
+        slices = store.query_slices(window)
+    else:
+        metadata = store.list_slices({"from_ms": window.from_ms, "to_ms": window.to_ms})
+        slices = [store.show(item["slice_id"], item.get("revision")) for item in metadata]
+    source_counts: Dict[str, int] = {}
+    coverage_counts = {"complete": 0, "partial": 0, "truncated": 0}
+    for item in slices:
+        source = str(item.get("source") or "unknown")
+        source_counts[source] = source_counts.get(source, 0) + 1
+        completeness = str(item.get("content_completeness") or "partial")
+        coverage_counts[completeness if completeness in coverage_counts else "partial"] += 1
+    return slices, coverage_counts, source_counts
 
 
 # Characters of rendered text.  Agent shells commonly cut a command's output
@@ -234,7 +278,6 @@ def build_transcript(
             break
         used += size
         end += 1
-    pruned = store.pruned_overlap(window.from_ms, window.to_ms)
     evidence = "\n".join(sorted(f"{item['slice_id']} {item['revision']}" for item in slices))
     return {
         "schema_version": 1,
@@ -248,7 +291,6 @@ def build_transcript(
         "source_slice_counts": source_counts,
         "coverage_summary": coverage,
         "approval_reviews": len(reviews),
-        "pruned_slices": sum(int(item["slice_count"]) for item in pruned if item["scope"] == "content"),
         "conversation_total": len({(turn["source"], turn["conversation_id"]) for turn in turns}),
         "turn_total": len(turns),
         "offset": offset,
@@ -351,8 +393,6 @@ def render_transcript(page: Mapping[str, Any]) -> str:
     notes = []
     if page["approval_reviews"]:
         notes.append(f"另有 {page['approval_reviews']} 轮自动审批放行，只计数")
-    if page["pruned_slices"]:
-        notes.append(f"另有 {page['pruned_slices']} 轮正文已按保留期删除")
     body = "".join(
         _render_turn(day, turn, turns[index - 1] if index else None) for index, turn in enumerate(turns)
     )

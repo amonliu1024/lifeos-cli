@@ -1,171 +1,59 @@
-"""Private DChat raw authority and indexes."""
+"""Private DChat evidence stored in unified ``evidence.sqlite``."""
 
 from __future__ import annotations
 
-import contextlib
-import fcntl
 import json
 import os
-import sqlite3
-import stat
-import tempfile
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
 from zoneinfo import ZoneInfo
 
-from .model import DCHAT_SCHEMA_VERSION, canonical_bytes, content_hash, stable_component
+from lifeos_evidence import (
+    EvidenceDB,
+    EvidenceDBError,
+    compress_json,
+    decompress_json,
+    now_iso,
+)
+
+from .model import DCHAT_SCHEMA_VERSION
 
 
 TIMEZONE = ZoneInfo("Asia/Shanghai")
-DIR_MODE = 0o700
-FILE_MODE = 0o600
-IGNORED_RUNTIME_NAMES = {".DS_Store"}
 
 
 class DChatStoreError(RuntimeError):
     """Raised when private DChat evidence is missing or malformed."""
 
 
-def _now_iso() -> str:
-    return datetime.now(TIMEZONE).isoformat(timespec="microseconds")
+def _extract_sender(payload: Mapping[str, Any]) -> Optional[str]:
+    for key in ("sender_name", "sender", "from_name", "author", "from"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if isinstance(value, Mapping):
+            name = value.get("name") or value.get("display_name") or value.get("id")
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+    return None
 
 
-def _mode(path: Path) -> int:
-    return stat.S_IMODE(path.stat().st_mode)
-
-
-def _managed_files(root: Path) -> List[Path]:
-    """Return DChat-owned files, excluding known host filesystem metadata."""
-    if not root.exists():
-        return []
-    return [
-        path
-        for path in root.rglob("*")
-        if path.is_file() and path.name not in IGNORED_RUNTIME_NAMES
-    ]
+def _extract_name(metadata: Mapping[str, Any]) -> Optional[str]:
+    for key in ("name", "title", "display_name", "nick"):
+        value = metadata.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
 
 
 class DChatStore:
-    """Own immutable message revisions and their query index."""
+    """Own DChat conversations, compressed messages and scan runs in ``evidence.sqlite``."""
 
-    def __init__(self, root: os.PathLike[str] | str):
-        self.root = Path(root).expanduser()
-        self.database_path = self.root / "dchat.sqlite"
-        self.scans_dir = self.root / "scans"
-        self.messages_dir = self.root / "messages"
-        self.metadata_dir = self.root / "metadata"
-        self.lock_path = self.root.parent / ".lifeos-dchat.lock"
-
-    @contextlib.contextmanager
-    def locked(self) -> Iterator[None]:
-        self.root.parent.mkdir(parents=True, exist_ok=True)
-        self.lock_path.touch(exist_ok=True, mode=FILE_MODE)
-        os.chmod(self.lock_path, FILE_MODE)
-        with self.lock_path.open("a+b") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-    def _ensure_layout(self) -> None:
-        for path in (self.root, self.scans_dir, self.messages_dir, self.metadata_dir):
-            path.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
-            os.chmod(path, DIR_MODE)
-
-    def _atomic_json(self, path: Path, payload: Any) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
-        current = path.parent
-        while current == self.root or self.root in current.parents:
-            os.chmod(current, DIR_MODE)
-            if current == self.root:
-                break
-            current = current.parent
-        descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-        try:
-            with os.fdopen(descriptor, "wb") as handle:
-                handle.write(canonical_bytes(payload) + b"\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.chmod(temporary, FILE_MODE)
-            os.replace(temporary, path)
-            os.chmod(path, FILE_MODE)
-        finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
-
-    def _connect(self) -> sqlite3.Connection:
-        self._ensure_layout()
-        connection = sqlite3.connect(self.database_path)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS message_revisions (
-              message_id TEXT NOT NULL,
-              revision TEXT NOT NULL,
-              conversation_id TEXT NOT NULL,
-              occurred_at TEXT,
-              json_path TEXT NOT NULL,
-              observed_at TEXT NOT NULL,
-              PRIMARY KEY (message_id, revision)
-            );
-            CREATE TABLE IF NOT EXISTS messages_current (
-              message_id TEXT PRIMARY KEY,
-              revision TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS scans (
-              scan_id TEXT PRIMARY KEY,
-              from_value TEXT NOT NULL,
-              to_value TEXT NOT NULL,
-              status TEXT NOT NULL,
-              manifest_path TEXT NOT NULL,
-              created_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS scan_messages (
-              scan_id TEXT NOT NULL,
-              message_id TEXT NOT NULL,
-              revision TEXT NOT NULL,
-              PRIMARY KEY (scan_id, message_id, revision)
-            );
-            CREATE TABLE IF NOT EXISTS conversation_snapshots (
-              scan_id TEXT NOT NULL,
-              conversation_id TEXT NOT NULL,
-              type TEXT NOT NULL,
-              scope_state TEXT NOT NULL,
-              status TEXT NOT NULL,
-              metadata_json TEXT NOT NULL,
-              PRIMARY KEY (scan_id, conversation_id)
-            );
-            CREATE TABLE IF NOT EXISTS checkpoints (
-              conversation_id TEXT PRIMARY KEY,
-              to_value TEXT NOT NULL,
-              updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_revisions_time
-              ON message_revisions (occurred_at, conversation_id);
-            CREATE INDEX IF NOT EXISTS idx_scan_messages_scan
-              ON scan_messages (scan_id);
-            """
-        )
-        os.chmod(self.database_path, FILE_MODE)
-        return connection
-
-    @contextlib.contextmanager
-    def _read_connection(self) -> Iterator[sqlite3.Connection]:
-        try:
-            connection = sqlite3.connect(
-                f"file:{self.database_path}?mode=ro", uri=True
-            )
-            connection.row_factory = sqlite3.Row
-            try:
-                yield connection
-            finally:
-                connection.close()
-        except sqlite3.DatabaseError as exc:
-            raise DChatStoreError(f"DChat SQLite 不可读：{exc}") from exc
+    def __init__(self, data_dir: os.PathLike[str] | str):
+        self.data_dir = Path(data_dir).expanduser()
+        self.db = EvidenceDB(self.data_dir)
 
     def write_scan(self, result: Mapping[str, Any]) -> Dict[str, Any]:
         if result.get("schema_version") != DCHAT_SCHEMA_VERSION:
@@ -174,320 +62,257 @@ class DChatStore:
             )
         if result.get("status") not in {"complete", "partial", "failed"}:
             raise DChatStoreError("DChat scan status 非法")
-        scan_id = "DCHATSCAN-" + datetime.now(TIMEZONE).strftime("%Y%m%dT%H%M%S%z") + "-" + uuid.uuid4().hex[:8]
-        observed_at = _now_iso()
-        metadata_payload = {"schema_version": DCHAT_SCHEMA_VERSION, "scan_id": scan_id, "conversations": []}
-        manifest = {
-            "schema_version": DCHAT_SCHEMA_VERSION,
-            "scan_id": scan_id,
-            "captured_at": observed_at,
-            "status": result["status"],
-            "window": dict(result["window"]),
-            "evidence_level": "supporting",
-            "conversations": [],
-            "summary": dict(result["summary"]),
-            "metadata_ref": f"metadata/{scan_id}.json",
-        }
-        revision_rows: List[Dict[str, Any]] = []
-        with self.locked():
-            self._ensure_layout()
-            for conversation in result.get("conversations") or []:
-                cid = conversation.get("conversation_id")
-                if not cid:
-                    continue
-                metadata = conversation.get("metadata") or {}
-                metadata_payload["conversations"].append({"conversation_id": cid, "metadata": metadata})
-                refs = []
-                for item in conversation.get("messages") or []:
-                    key = str(item["message_key"])
-                    payload = item["payload"]
-                    revision = content_hash(payload)
-                    relative = Path("messages") / stable_component(str(cid)) / stable_component(key) / (revision.removeprefix("sha256:") + ".json")
-                    path = self.root / relative
-                    envelope = {
-                        "schema_version": DCHAT_SCHEMA_VERSION,
-                        "conversation_id": str(cid),
-                        "message_key": key,
-                        "revision": revision,
-                        "occurred_at": item.get("occurred_at"),
-                        "observed_at": observed_at,
-                        "payload": payload,
-                    }
-                    if not path.exists():
-                        self._atomic_json(path, envelope)
-                    refs.append({"message_key": key, "revision": revision, "occurred_at": item.get("occurred_at")})
-                    revision_rows.append({
-                        "message_id": key, "revision": revision, "conversation_id": str(cid),
-                        "occurred_at": item.get("occurred_at"), "json_path": str(relative),
-                    })
-                manifest["conversations"].append({
-                    "conversation_id": str(cid),
-                    "type": conversation.get("type"),
-                    "scope": conversation.get("scope"),
-                    "status": conversation.get("status"),
-                    "warnings": list(conversation.get("warnings") or []),
-                    "windows": list(conversation.get("windows") or []),
-                    "message_refs": refs,
-                })
-            metadata_path = self.metadata_dir / f"{scan_id}.json"
-            manifest_path = self.scans_dir / f"{scan_id}.json"
-            self._atomic_json(metadata_path, metadata_payload)
-            self._atomic_json(manifest_path, manifest)
-            with self._connect() as connection:
-                for row in revision_rows:
-                    connection.execute(
-                        "INSERT OR IGNORE INTO message_revisions VALUES (?, ?, ?, ?, ?, ?)",
-                        (row["message_id"], row["revision"], row["conversation_id"], row["occurred_at"], row["json_path"], observed_at),
-                    )
-                    connection.execute(
-                        "INSERT INTO messages_current VALUES (?, ?) ON CONFLICT(message_id) DO UPDATE SET revision=excluded.revision",
-                        (row["message_id"], row["revision"]),
-                    )
-                    connection.execute("INSERT OR IGNORE INTO scan_messages VALUES (?, ?, ?)", (scan_id, row["message_id"], row["revision"]))
+        scan_id = (
+            "DCHATSCAN-"
+            + datetime.now(TIMEZONE).strftime("%Y%m%dT%H%M%S%z")
+            + "-"
+            + uuid.uuid4().hex[:8]
+        )
+        observed_at = now_iso()
+        window = dict(result["window"])
+        summary = dict(result.get("summary") or {})
+        conversations_out: List[Dict[str, Any]] = []
+        scan_warnings: List[str] = []
+
+        try:
+            with self.db.connect_write() as conn:
                 for conversation in result.get("conversations") or []:
                     cid = conversation.get("conversation_id")
                     if not cid:
                         continue
-                    connection.execute(
-                        "INSERT INTO conversation_snapshots VALUES (?, ?, ?, ?, ?, ?)",
-                        (scan_id, str(cid), str(conversation.get("type") or ""), str(conversation.get("scope") or ""), str(conversation.get("status") or ""), json.dumps(conversation.get("metadata") or {}, ensure_ascii=False, sort_keys=True)),
+                    cid_str = str(cid)
+                    metadata = dict(conversation.get("metadata") or {})
+                    conv_type = str(conversation.get("type") or "")
+                    scope = str(conversation.get("scope") or "")
+                    conv_status = str(conversation.get("status") or "")
+                    conv_warnings = list(conversation.get("warnings") or [])
+                    for warning in conv_warnings:
+                        scan_warnings.append(f"{cid_str}: {warning}")
+                    meta_blob = {
+                        "metadata": metadata,
+                        "scope": scope,
+                        "status": conv_status,
+                        "warnings": conv_warnings,
+                        "scan_id": scan_id,
+                    }
+                    conn.execute(
+                        """
+                        INSERT INTO dchat_conversations(
+                            conversation_id, type, name, meta_json, updated_at
+                        ) VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(conversation_id) DO UPDATE SET
+                            type = excluded.type,
+                            name = COALESCE(excluded.name, dchat_conversations.name),
+                            meta_json = excluded.meta_json,
+                            updated_at = excluded.updated_at
+                        """,
+                        (
+                            cid_str,
+                            conv_type,
+                            _extract_name(metadata),
+                            json.dumps(meta_blob, ensure_ascii=False, sort_keys=True),
+                            observed_at,
+                        ),
                     )
-                    if conversation.get("scope") == "collect_body" and conversation.get("status") == "complete":
-                        existing = connection.execute(
-                            "SELECT to_value FROM checkpoints WHERE conversation_id=?", (str(cid),)
-                        ).fetchone()
-                        if existing is None or str(existing["to_value"]) < str(manifest["window"]["to"]):
-                            connection.execute(
-                                "INSERT INTO checkpoints VALUES (?, ?, ?) ON CONFLICT(conversation_id) DO UPDATE SET to_value=excluded.to_value, updated_at=excluded.updated_at",
-                                (str(cid), manifest["window"]["to"], observed_at),
-                            )
-                connection.execute(
-                    "INSERT INTO scans VALUES (?, ?, ?, ?, ?, ?)",
-                    (scan_id, manifest["window"]["from"], manifest["window"]["to"], manifest["status"], str(manifest_path.relative_to(self.root)), observed_at),
+                    message_count = 0
+                    for item in conversation.get("messages") or []:
+                        key = str(item["message_key"])
+                        payload = item["payload"]
+                        occurred_at = str(item.get("occurred_at") or "")
+                        sender = _extract_sender(payload) if isinstance(payload, Mapping) else None
+                        conn.execute(
+                            """
+                            INSERT INTO dchat_messages(
+                                message_id, conversation_id, occurred_at,
+                                sender, payload_zlib, observed_at
+                            ) VALUES (?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(message_id) DO UPDATE SET
+                                conversation_id = excluded.conversation_id,
+                                occurred_at = excluded.occurred_at,
+                                sender = excluded.sender,
+                                payload_zlib = excluded.payload_zlib,
+                                observed_at = excluded.observed_at
+                            """,
+                            (
+                                key,
+                                cid_str,
+                                occurred_at,
+                                sender,
+                                compress_json(payload),
+                                observed_at,
+                            ),
+                        )
+                        message_count += 1
+                    conversations_out.append({
+                        "conversation_id": cid_str,
+                        "type": conv_type,
+                        "scope": scope,
+                        "status": conv_status,
+                        "warnings": conv_warnings,
+                        "messages": message_count,
+                    })
+                self.db.record_scan_run(
+                    conn,
+                    scan_id=scan_id,
+                    domain="dchat",
+                    source="dchat",
+                    window_from=window["from"],
+                    window_to=window["to"],
+                    status=result["status"],
+                    captured_at=observed_at,
+                    summary=summary,
+                    warnings=scan_warnings,
                 )
-        return manifest
+        except EvidenceDBError as exc:
+            raise DChatStoreError(str(exc)) from exc
+
+        return {
+            "schema_version": DCHAT_SCHEMA_VERSION,
+            "scan_id": scan_id,
+            "captured_at": observed_at,
+            "status": result["status"],
+            "window": window,
+            "evidence_level": "supporting",
+            "conversations": conversations_out,
+            "summary": summary,
+        }
 
     def read_scan(self, scan_id: str) -> Dict[str, Any]:
-        path = self.scans_dir / f"{scan_id}.json"
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise DChatStoreError(f"DChat scan 不可读：{scan_id}（{exc}）") from exc
-        if not isinstance(payload, dict) or payload.get("scan_id") != scan_id:
-            raise DChatStoreError(f"DChat scan 内容非法：{scan_id}")
-        if payload.get("schema_version") != DCHAT_SCHEMA_VERSION:
-            raise DChatStoreError(
-                f"DChat scan schema_version 必须为 {DCHAT_SCHEMA_VERSION}：{scan_id}"
-            )
-        return payload
+            run = self.db.get_scan_run(scan_id, domain="dchat")
+        except EvidenceDBError as exc:
+            raise DChatStoreError(str(exc)) from exc
+        if run is None:
+            raise DChatStoreError(f"DChat scan 不存在：{scan_id}")
+        return run
 
-    def list_scans(self, from_value: Optional[str] = None, to_value: Optional[str] = None) -> List[Dict[str, Any]]:
-        if not self.database_path.exists():
-            return []
-        query = "SELECT * FROM scans"
-        values: List[Any] = []
-        if from_value is not None or to_value is not None:
-            if from_value is None or to_value is None:
-                raise DChatStoreError("--from 与 --to 必须同时提供")
-            query += " WHERE from_value = ? AND to_value = ?"
-            values.extend([from_value, to_value])
-        query += " ORDER BY created_at DESC, scan_id DESC"
-        with self._read_connection() as connection:
-            return [dict(row) for row in connection.execute(query, values)]
+    def list_scans(
+        self, from_value: Optional[str] = None, to_value: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        if (from_value is None) != (to_value is None):
+            raise DChatStoreError("--from 与 --to 必须同时提供")
+        try:
+            runs = self.db.list_scan_runs(
+                domain="dchat",
+                window_from=from_value,
+                window_to=to_value,
+                limit=500,
+            )
+        except EvidenceDBError as exc:
+            raise DChatStoreError(str(exc)) from exc
+        return [
+            {
+                "scan_id": run["scan_id"],
+                "from_value": run["window"]["from"],
+                "to_value": run["window"]["to"],
+                "status": run["status"],
+                "created_at": run["captured_at"],
+                "summary": run["summary"],
+            }
+            for run in runs
+        ]
 
     def latest_scan(self, from_value: str, to_value: str) -> Optional[Dict[str, Any]]:
-        rows = self.list_scans(from_value, to_value)
-        if not rows:
-            return None
-        return self.read_scan(rows[0]["scan_id"])
+        try:
+            return self.db.latest_scan_run(
+                domain="dchat", window_from=from_value, window_to=to_value
+            )
+        except EvidenceDBError as exc:
+            raise DChatStoreError(str(exc)) from exc
 
-    def query_messages(self, from_value: str, to_value: str, conversation: Optional[str] = None) -> List[Dict[str, Any]]:
-        if not self.database_path.exists():
+    def covering_scan(self, from_value: str, to_value: str) -> Optional[Dict[str, Any]]:
+        try:
+            return self.db.covering_scan_run(
+                domain="dchat", window_from=from_value, window_to=to_value
+            )
+        except EvidenceDBError as exc:
+            raise DChatStoreError(str(exc)) from exc
+
+    def load_conversations(self) -> Dict[str, Dict[str, Any]]:
+        if not self.db.exists():
+            return {}
+        try:
+            with self.db.connect_read() as conn:
+                rows = conn.execute("SELECT * FROM dchat_conversations").fetchall()
+        except EvidenceDBError as exc:
+            raise DChatStoreError(str(exc)) from exc
+        result: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            meta = json.loads(row["meta_json"]) if row["meta_json"] else {}
+            result[str(row["conversation_id"])] = {
+                "conversation_id": str(row["conversation_id"]),
+                "type": row["type"],
+                "name": row["name"],
+                "scope": meta.get("scope"),
+                "status": meta.get("status"),
+                "warnings": list(meta.get("warnings") or []),
+                "scan_id": meta.get("scan_id"),
+                "updated_at": row["updated_at"],
+            }
+        return result
+
+    def query_messages(
+        self,
+        from_value: str,
+        to_value: str,
+        conversation: Optional[str] = None,
+        *,
+        include_payload: bool = False,
+    ) -> List[Dict[str, Any]]:
+        if not self.db.exists():
             return []
-        query = """
-          SELECT r.* FROM message_revisions r
-          JOIN messages_current c ON c.message_id=r.message_id AND c.revision=r.revision
-          WHERE r.occurred_at >= ? AND r.occurred_at < ?
-        """
+        columns = (
+            "message_id, conversation_id, occurred_at, sender, payload_zlib, observed_at"
+            if include_payload
+            else "message_id, conversation_id, occurred_at, sender, observed_at"
+        )
+        query = f"SELECT {columns} FROM dchat_messages WHERE occurred_at >= ? AND occurred_at < ?"
         values: List[Any] = [from_value, to_value]
         if conversation:
-            query += " AND r.conversation_id = ?"
+            query += " AND conversation_id = ?"
             values.append(conversation)
-        query += " ORDER BY r.occurred_at, r.conversation_id, r.message_id"
-        with self._read_connection() as connection:
-            return [dict(row) for row in connection.execute(query, values)]
-
-    def read_revision(self, relative_path: str) -> Dict[str, Any]:
-        path = self.root / relative_path
+        query += " ORDER BY occurred_at, conversation_id, message_id"
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise DChatStoreError(f"DChat revision 不可读：{relative_path}（{exc}）") from exc
-        if (
-            not isinstance(payload, dict)
-            or payload.get("schema_version") != DCHAT_SCHEMA_VERSION
-        ):
-            raise DChatStoreError(
-                f"DChat revision schema_version 必须为 {DCHAT_SCHEMA_VERSION}：{relative_path}"
-            )
-        return payload
+            with self.db.connect_read() as conn:
+                rows = conn.execute(query, values).fetchall()
+        except EvidenceDBError as exc:
+            raise DChatStoreError(str(exc)) from exc
+        result: List[Dict[str, Any]] = []
+        for row in rows:
+            item: Dict[str, Any] = {
+                "message_id": row["message_id"],
+                "conversation_id": row["conversation_id"],
+                "occurred_at": row["occurred_at"],
+                "sender": row["sender"],
+                "observed_at": row["observed_at"],
+            }
+            if include_payload:
+                item["payload"] = decompress_json(row["payload_zlib"])
+            result.append(item)
+        return result
 
     def usage(self) -> Dict[str, Any]:
-        files = _managed_files(self.root)
-        revisions = 0
         messages = 0
-        if self.database_path.exists():
-            with self._read_connection() as connection:
-                revisions = connection.execute("SELECT COUNT(*) FROM message_revisions").fetchone()[0]
-                messages = connection.execute("SELECT COUNT(*) FROM messages_current").fetchone()[0]
-        return {"bytes": sum(path.stat().st_size for path in files), "files": len(files), "messages": messages, "revisions": revisions}
+        conversations = 0
+        scans = 0
+        if self.db.exists():
+            with self.db.connect_read() as conn:
+                messages = int(conn.execute("SELECT COUNT(*) FROM dchat_messages").fetchone()[0])
+                conversations = int(
+                    conn.execute("SELECT COUNT(*) FROM dchat_conversations").fetchone()[0]
+                )
+                scans = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM scan_runs WHERE domain = 'dchat'"
+                    ).fetchone()[0]
+                )
+        return {
+            "bytes": self.db.file_bytes(),
+            "messages": messages,
+            "conversations": conversations,
+            "scans": scans,
+        }
 
-    def validate(
-        self,
-        known_projects: Optional[set[str]] = None,
-    ) -> List[Dict[str, str]]:
-        findings: List[Dict[str, str]] = []
-        if not self.root.exists():
-            return findings
-        for path in [self.root, self.scans_dir, self.messages_dir, self.metadata_dir]:
-            if path.exists() and _mode(path) != DIR_MODE:
-                findings.append({"scope": str(path), "problem": "目录权限应为 0o700"})
-        for path in _managed_files(self.root):
-            if _mode(path) != FILE_MODE:
-                findings.append({"scope": str(path), "problem": "文件权限应为 0o600"})
-        if self.database_path.exists():
-            try:
-                connection_context = self._read_connection()
-                connection = connection_context.__enter__()
-            except DChatStoreError as exc:
-                findings.append({"scope": "sqlite", "problem": str(exc)})
-                return findings
-            try:
-                for row in connection.execute("SELECT message_id, revision, json_path FROM message_revisions"):
-                    path = self.root / row["json_path"]
-                    if not path.is_file():
-                        findings.append({"scope": row["message_id"], "problem": "revision 文件缺失"})
-                        continue
-                    try:
-                        envelope = json.loads(path.read_text(encoding="utf-8"))
-                    except (OSError, json.JSONDecodeError):
-                        findings.append({"scope": str(path), "problem": "revision JSON 不可读"})
-                        continue
-                    if (
-                        not isinstance(envelope, dict)
-                        or envelope.get("schema_version") != DCHAT_SCHEMA_VERSION
-                    ):
-                        findings.append({
-                            "scope": str(path),
-                            "problem": f"revision schema_version 必须为 {DCHAT_SCHEMA_VERSION}",
-                        })
-                        continue
-                    if content_hash(envelope.get("payload")) != row["revision"]:
-                        findings.append({"scope": row["message_id"], "problem": "revision hash 不匹配"})
-                    if (
-                        envelope.get("message_key") != row["message_id"]
-                        or envelope.get("revision") != row["revision"]
-                    ):
-                        findings.append({"scope": row["message_id"], "problem": "revision envelope 身份不匹配"})
-                current_rows = connection.execute(
-                    "SELECT c.message_id, c.revision FROM messages_current c LEFT JOIN message_revisions r ON r.message_id=c.message_id AND r.revision=c.revision WHERE r.message_id IS NULL"
-                ).fetchall()
-                for row in current_rows:
-                    findings.append({"scope": row["message_id"], "problem": "current pointer 缺少对应 revision"})
-                indexed_paths = {
-                    str((self.root / row["json_path"]).resolve())
-                    for row in connection.execute("SELECT json_path FROM message_revisions")
-                }
-                for path in self.messages_dir.rglob("*.json"):
-                    if str(path.resolve()) not in indexed_paths:
-                        findings.append({"scope": str(path), "problem": "孤儿 revision 文件"})
-                indexed_manifests: set[str] = set()
-                indexed_metadata: set[str] = set()
-                for row in connection.execute("SELECT * FROM scans"):
-                    manifest_path = self.root / row["manifest_path"]
-                    if self.root.resolve() not in manifest_path.resolve().parents:
-                        findings.append({"scope": row["scan_id"], "problem": "scan manifest 路径越界"})
-                        continue
-                    indexed_manifests.add(str(manifest_path.resolve()))
-                    try:
-                        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                    except (OSError, json.JSONDecodeError):
-                        findings.append({"scope": row["scan_id"], "problem": "scan manifest 不可读"})
-                        continue
-                    if not isinstance(manifest, dict):
-                        findings.append({"scope": row["scan_id"], "problem": "scan manifest 必须是对象"})
-                        continue
-                    if manifest.get("schema_version") != DCHAT_SCHEMA_VERSION:
-                        findings.append({
-                            "scope": row["scan_id"],
-                            "problem": f"scan manifest schema_version 必须为 {DCHAT_SCHEMA_VERSION}",
-                        })
-                        continue
-                    if (
-                        manifest.get("scan_id") != row["scan_id"]
-                        or manifest.get("status") != row["status"]
-                        or (manifest.get("window") or {}).get("from") != row["from_value"]
-                        or (manifest.get("window") or {}).get("to") != row["to_value"]
-                    ):
-                        findings.append({"scope": row["scan_id"], "problem": "scan manifest 与 SQLite 不一致"})
-                    metadata_ref = manifest.get("metadata_ref")
-                    if not isinstance(metadata_ref, str):
-                        findings.append({"scope": row["scan_id"], "problem": "scan 缺少 metadata_ref"})
-                    else:
-                        metadata_path = self.root / metadata_ref
-                        if self.root.resolve() not in metadata_path.resolve().parents:
-                            findings.append({"scope": row["scan_id"], "problem": "metadata snapshot 路径越界"})
-                            continue
-                        indexed_metadata.add(str(metadata_path.resolve()))
-                        try:
-                            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-                        except (OSError, json.JSONDecodeError):
-                            findings.append({"scope": row["scan_id"], "problem": "metadata snapshot 不可读或身份不匹配"})
-                        else:
-                            if not isinstance(metadata, dict) or metadata.get("scan_id") != row["scan_id"]:
-                                findings.append({"scope": row["scan_id"], "problem": "metadata snapshot 不可读或身份不匹配"})
-                            elif metadata.get("schema_version") != DCHAT_SCHEMA_VERSION:
-                                findings.append({
-                                    "scope": row["scan_id"],
-                                    "problem": f"metadata snapshot schema_version 必须为 {DCHAT_SCHEMA_VERSION}",
-                                })
-                    manifest_refs = set()
-                    malformed_refs = False
-                    for item in manifest.get("conversations") or []:
-                        if not isinstance(item, dict):
-                            malformed_refs = True
-                            continue
-                        for ref in item.get("message_refs") or []:
-                            if not isinstance(ref, dict):
-                                malformed_refs = True
-                                continue
-                            manifest_refs.add((ref.get("message_key"), ref.get("revision")))
-                    if malformed_refs:
-                        findings.append({"scope": row["scan_id"], "problem": "scan message refs 结构非法"})
-                    database_refs = {
-                        (item["message_id"], item["revision"])
-                        for item in connection.execute(
-                            "SELECT message_id, revision FROM scan_messages WHERE scan_id=?",
-                            (row["scan_id"],),
-                        )
-                    }
-                    if manifest_refs != database_refs:
-                        findings.append({"scope": row["scan_id"], "problem": "scan message refs 与 SQLite 不一致"})
-                for path in self.scans_dir.glob("*.json"):
-                    if str(path.resolve()) not in indexed_manifests:
-                        findings.append({"scope": str(path), "problem": "孤儿 scan manifest"})
-                for path in self.metadata_dir.glob("*.json"):
-                    if str(path.resolve()) not in indexed_metadata:
-                        findings.append({"scope": str(path), "problem": "孤儿 metadata snapshot"})
-                for row in connection.execute("SELECT conversation_id FROM checkpoints"):
-                    observed = connection.execute(
-                        "SELECT 1 FROM conversation_snapshots WHERE conversation_id=? LIMIT 1",
-                        (row["conversation_id"],),
-                    ).fetchone()
-                    if observed is None:
-                        findings.append({"scope": row["conversation_id"], "problem": "checkpoint 缺少会话快照"})
-            except sqlite3.DatabaseError as exc:
-                findings.append({"scope": "sqlite", "problem": f"DChat SQLite 结构不可读：{exc}"})
-            finally:
-                connection_context.__exit__(None, None, None)
-        return findings
+    def validate(self, known_projects: Optional[set[str]] = None) -> List[Dict[str, str]]:
+        del known_projects
+        return self.db.validate()

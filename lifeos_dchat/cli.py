@@ -33,7 +33,7 @@ def _emit(args: Any, payload: Dict[str, Any], lines: Sequence[str]) -> None:
 
 
 def _store(args: Any) -> DChatStore:
-    return DChatStore(args.dchat_root)
+    return DChatStore(args.data_dir)
 
 
 def _project_map(args: Any) -> ProjectMap:
@@ -165,7 +165,7 @@ def command_projects_list(args: Any) -> None:
 def command_usage(args: Any) -> None:
     payload = _store(args).usage()
     _emit(args, payload, [
-        f"DChat Runtime · {payload['bytes']} bytes · {payload['messages']} 条消息 · {payload['revisions']} 个 revision"
+        f"DChat Runtime · {payload['bytes']} bytes · {payload['messages']} 条消息 · {payload['conversations']} 个会话"
     ])
 
 
@@ -217,7 +217,7 @@ def register_dchat_parser(domains: Any, data_dir: Path) -> None:
             "命令不发送消息、不修改 DChat、不写 Work。"
         ),
     )
-    dchat.set_defaults(dchat_root=data_dir / "dchat", data_dir=data_dir)
+    dchat.set_defaults(data_dir=data_dir)
     commands = dchat.add_subparsers(dest="command", required=True)
 
     command = commands.add_parser("configure", help="配置批准的 dws wrapper（写入）")

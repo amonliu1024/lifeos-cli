@@ -7,7 +7,6 @@ from pathlib import Path
 
 from lifeos_sessions.antigravity import AntigravityAdapter, default_antigravity_roots
 from lifeos_sessions.core import SourceScanRequest, TimeWindow
-from lifeos_sessions.evidence import read_evidence
 
 
 def epoch_ms(value: str) -> int:
@@ -245,12 +244,6 @@ class AntigravityAdapterTest(unittest.TestCase):
         self.assertTrue(any(v == "pytest -q: failed" for v in ev["verifications"]), ev["verifications"])
         self.assertTrue(any("compileall" in v and v.endswith(": passed") for v in ev["verifications"]), ev["verifications"])
         self.assertTrue(any("pytest failed once" in f for f in ev["failures"]), ev["failures"])
-
-        records = item["source_meta"]["evidence_records"]
-        self.assertTrue(records)
-        page = read_evidence(item, records[0]["ref"], self.root)
-        self.assertTrue(page["source_verified"])
-        self.assertIn("read_file", page["text"])
 
     def test_links_child_conversation_delegation_via_db_parents(self):
         write_summaries_db(
@@ -621,13 +614,6 @@ class AntigravityAdapterTest(unittest.TestCase):
         by_id = {as_dict(s)["conversation"]["id"]: as_dict(s) for s in first.slices}
         self.assertEqual("CLI 会话", by_id["conv-cli"]["conversation"]["title"])
         self.assertEqual("T3 会话", by_id["conv-t3"]["conversation"]["title"])
-
-        for cid, expected_path in (("conv-cli", "/synthetic/cli/a.py"), ("conv-t3", "/synthetic/t3/b.py")):
-            item = by_id[cid]
-            ref = item["source_meta"]["evidence_records"][0]["ref"]
-            page = read_evidence(item, ref, discovered_roots)
-            self.assertTrue(page["source_verified"])
-            self.assertIn(expected_path, page["text"])
 
         second = adapter.scan(request(checkpoint=first.checkpoint))
         self.assertEqual(0, second.stats["files_read"])

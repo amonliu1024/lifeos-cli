@@ -4,7 +4,6 @@ import unittest
 from pathlib import Path
 
 from lifeos_sessions.projects import ProjectMap, normalize_path
-from lifeos_sessions.retention import RetentionPolicy
 from lifeos_sessions.semantics import (
     build_execution_evidence,
     classify_origin,
@@ -406,45 +405,6 @@ class TextShapeTest(unittest.TestCase):
             text, {"# Agent 工作原则", "本文件是跨项目的系统级工作规则。"})
         self.assertEqual("把这段脚本改成幂等的", excerpt)
         self.assertEqual(2, dropped)
-
-
-class RetentionPolicyTest(unittest.TestCase):
-    def test_default_policy_keeps_everything(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            policy = RetentionPolicy.load(Path(temporary))
-            self.assertFalse(policy.bounded)
-            self.assertIsNone(policy.cutoff_ms("keep_slices_days", 1_000_000))
-
-    def test_a_policy_that_would_orphan_evidence_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "fts_days"):
-            RetentionPolicy(keep_slices_days=30, fts_days=90)
-        with self.assertRaisesRegex(ValueError, "positive integer"):
-            RetentionPolicy(keep_slices_days=0)
-
-    def test_cutoff_is_the_declared_number_of_days_back(self):
-        policy = RetentionPolicy(keep_slices_days=2)
-        self.assertEqual(1_000_000_000 - 2 * 86_400_000, policy.cutoff_ms("keep_slices_days", 1_000_000_000))
-
-    def test_unknown_fields_are_rejected_instead_of_silently_ignored(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / "retention.json").write_text(
-                json.dumps({"schema_version": 1, "keep_slice_days": 30}), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "unknown fields"):
-                RetentionPolicy.load(root)
-
-    def test_existing_policy_requires_an_explicit_schema1(self):
-        for version in (None, 2):
-            with self.subTest(version=version), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                payload = {"keep_slices_days": 30}
-                if version is not None:
-                    payload["schema_version"] = version
-                (root / "retention.json").write_text(
-                    json.dumps(payload), encoding="utf-8"
-                )
-                with self.assertRaisesRegex(ValueError, "schema_version must be 1"):
-                    RetentionPolicy.load(root)
 
 
 if __name__ == "__main__":

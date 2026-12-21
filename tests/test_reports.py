@@ -12,7 +12,6 @@ from pathlib import Path
 from lifeos_calendar.store import CalendarStore
 from lifeos_config.core import default_payload
 from lifeos_reports import store
-from lifeos_sessions.activity_ids import activity_id
 from lifeos_sessions.core import AdapterResult, ConversationSlice, TimeWindow
 from lifeos_sessions.store import SessionsStore
 
@@ -454,15 +453,6 @@ class FrontmatterTest(unittest.TestCase):
         self.assertEqual("2026-08-10T00:00:00+08:00", end.isoformat())
 
 
-class ActivityIdContractTest(unittest.TestCase):
-    def test_activity_id_is_stable_compact_base32(self):
-        first = activity_id("codex", "conversation-1", "slice-1", "slice-2")
-        second = activity_id("codex", "conversation-1", "slice-1", "slice-2")
-
-        self.assertEqual(first, second)
-        self.assertRegex(first, r"^ACT-[A-Z2-7]{24}$")
-
-
 class PeriodicReportsTest(ReportsCLITestCase):
     def periodic_report(self, period="2026-W32"):
         return self.reports_root / "periodic" / f"{period}.md"
@@ -747,7 +737,7 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
             "source_meta": {},
         }
         conv_slice = ConversationSlice.from_dict(raw_slice)
-        sessions_store = SessionsStore(self.data_dir / "sessions")
+        sessions_store = SessionsStore(self.data_dir)
         sessions_store.commit_scan(
             scan_id,
             [AdapterResult(source="codex", status=status, slices=[conv_slice], stats={"examined": 1})],
@@ -758,7 +748,7 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
 
     def _commit_calendar_scan(self, day="2026-08-09"):
         w_from, w_to = store.day_window(date.fromisoformat(day))
-        cal_store = CalendarStore(self.data_dir / "calendar")
+        cal_store = CalendarStore(self.data_dir)
         return cal_store.write_scan({
             "schema_version": 1,
             "status": "complete",

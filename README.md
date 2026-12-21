@@ -103,11 +103,9 @@ Work 的当前事实只有三类：按天记下的每一笔（`entries.json`）�
 
 ## 辅助证据
 
-Sessions、Git、DChat 和 Calendar 四类证据全部只读来源、只写私有快照，既不改动来源，也不写入 Work。Sessions 适配器只读来源文件；Git 证据只读取显式注册的本地检出，不联系远端；DChat 群聊只在当前有效 `lifeos-project.json` 的 `sources.dchat.groups` 中声明时读取正文。Calendar 只读日程并保存私有快照，出席记录只存本人说过的。各来源的采集窗口、索引和 JSON 输出以 `lab lifeos sessions/git/dchat/calendar --help` 为准。
+Sessions、Git、DChat 和 Calendar 四类证据全部只读来源，统一写入本机单一私有数据库 `$LIFEOS_HOME/evidence.sqlite`（WAL 模式、属主 `0600` 权限、正文载荷 `zlib` 压缩），既不改动来源，也不写入 Work，且不随 `lab lifeos push` 离开本机。Sessions 适配器只读来源文件；Git 证据只读取在私有配置 `config.json` 中显式注册的本地检出，不联系远端，可用 `lab lifeos git list --from ... --to ...` 跨日检索；DChat 群聊只在当前有效 `lifeos-project.json` 的 `sources.dchat.groups` 中声明时读取正文。Calendar 只读日程并保存私有快照，出席规则只存本人说过的，支持任意时间窗口查询。各来源的采集窗口、列表与 JSON 输出以 `lab lifeos sessions/git/dchat/calendar --help` 为准。
 
-要读某一天到底说了什么、做了什么，用 `lab lifeos sessions transcript --day YYYY-MM-DD`：当天每一轮都在，不抽样，按会话分组给出本人说的话、中断、最终答复开头、动作清单和时间。一页放不下时，按页尾的 `--offset` 接着读。超长粘贴保留开头和结尾，答复保留前 600 字，都注明原长，全文用该轮的 Slice ID 执行 `sessions show` 读取。`index` 和 `pack` 是按预算挑重点的视图，适合先看概貌再深读。
-
-会话摘要会区分工具的成功、失败、中断和待返回状态。需要核对完整工具输出时，先用 `lab lifeos sessions show <slice-id> --json` 取得 `source_meta.evidence_records`，再用 `lab lifeos sessions show <slice-id> --evidence-ref <ref> --json` 精确回读；长记录按返回的 `next_offset` 配合 `--offset` 继续读取。来源文件已修改或旧 Slice 没有引用时，需要重新扫描对应窗口。
+要读某一天到底说了什么、做了什么，用 `lab lifeos sessions transcript --day YYYY-MM-DD`：当天每一轮都在，不抽样，按会话分组给出本人说的话、中断、最终答复开头、动作清单和时间。一页放不下时，按页尾的 `--offset` 接着读。超长粘贴保留开头和结尾，答复保留前 600 字，都注明原长，需要看某一轮的完整文本和工具摘要时用该轮的 Slice ID 执行 `lab lifeos sessions show <slice-id>`。按关键词检索历史会话轮次用 `lab lifeos sessions list --query <关键词>`。
 
 `lab lifeos dchat scan` 最多同时读取三个会话；扫描进度输出到 stderr，包含完成数、失败与部分缺失数、总耗时和正在读取的会话耗时。`--json` 的 stdout 仍只返回最终扫描结果。
 
@@ -136,7 +134,7 @@ Sessions、Git、DChat 和 Calendar 四类证据全部只读来源、只写私�
 ## 仓库结构
 
 - [lifeos.py](lifeos.py)：CLI 入口
-- [lifeos_work/](lifeos_work/)、[lifeos_reports/](lifeos_reports/)、[lifeos_sessions/](lifeos_sessions/)、[lifeos_git/](lifeos_git/)、[lifeos_dchat/](lifeos_dchat/)、[lifeos_calendar/](lifeos_calendar/)：Work 事实、日报周期报与各证据源模块
+- [lifeos_work/](lifeos_work/)、[lifeos_reports/](lifeos_reports/)、[lifeos_evidence/](lifeos_evidence/)、[lifeos_sessions/](lifeos_sessions/)、[lifeos_git/](lifeos_git/)、[lifeos_dchat/](lifeos_dchat/)、[lifeos_calendar/](lifeos_calendar/)：Work 事实、日报周期报、统一证据数据库底盘与各证据源模块
 - [lifeos_config/](lifeos_config/)、[lifeos_projects/](lifeos_projects/)、[lifeos_web/](lifeos_web/)、[lifeos_mirror/](lifeos_mirror/)：配置、项目发现、只读 Web 工作台与服务器镜像
 - [skills/lifeos/](skills/lifeos/)：唯一通用 Agent Skill 源码
 - [tests/](tests/)：合成 fixture 与回归测试

@@ -124,10 +124,10 @@ class SessionsCLIIntegrationTest(unittest.TestCase):
             "2026-08-09T00:00:00Z",
         )
         self.assertEqual(2, invalid.returncode)
-        self.assertFalse((self.runtime / "sessions").exists())
+        self.assertFalse((self.runtime / "evidence.sqlite").exists())
         validated = self.run_cli("validate")
-        self.assertEqual(1, validated.returncode)
-        self.assertFalse((self.runtime / "sessions").exists())
+        self.assertEqual(0, validated.returncode)
+        self.assertFalse((self.runtime / "evidence.sqlite").exists())
         listed = self.run_cli("list", "--json")
         self.assertEqual(0, listed.returncode)
         self.assertEqual([], json.loads(listed.stdout))
@@ -163,7 +163,7 @@ class SessionsCLIIntegrationTest(unittest.TestCase):
         removed = self.run_cli("projects", "add", "--key", "another", "--root", "/another")
         self.assertEqual(2, removed.returncode)
 
-    def test_pack_and_smartwork_scan_are_runnable_public_interfaces(self):
+    def test_smartwork_scan_and_retired_pack_command(self):
         scanned = self.run_cli(
             "scan",
             "--source",
@@ -180,22 +180,8 @@ class SessionsCLIIntegrationTest(unittest.TestCase):
         listed = self.run_cli("list", "--source", "smartwork", "--json")
         self.assertEqual(["sw-engine"], [item["conversation"]["id"] for item in json.loads(listed.stdout)])
 
-        packed = self.run_cli(
-            "pack",
-            "--from",
-            "2026-08-08T00:00:00Z",
-            "--to",
-            "2026-08-09T00:00:00Z",
-            "--max-bytes",
-            "20000",
-            "--json",
-        )
-        self.assertEqual(0, packed.returncode, packed.stderr)
-        pack = json.loads(packed.stdout)
-        self.assertTrue(pack["pack_id"].startswith("PAK-"))
-        self.assertTrue(pack["activities"])
-        self.assertLessEqual(pack["byte_size"], 20000)
-        self.assertEqual(pack["byte_size"], len(packed.stdout.encode("utf-8")))
+        for retired in ("pack", "index", "prune"):
+            self.assertEqual(2, self.run_cli(retired).returncode)
 
     def test_transcript_covers_every_slice_of_a_three_source_day(self):
         window = ("--from", "2026-08-07T16:00:00Z", "--to", "2026-08-08T16:00:00Z")
@@ -230,8 +216,7 @@ class SessionsCLIIntegrationTest(unittest.TestCase):
         sessions_help = self.run_cli("--help")
         self.assertEqual(0, sessions_help.returncode, sessions_help.stderr)
         self.assertIn("Agent 应用会话", sessions_help.stdout)
-        self.assertIn("可展示 Activity 骨架", sessions_help.stdout)
-        self.assertNotIn("全量 Activity 骨架", sessions_help.stdout)
+        self.assertIn("transcript", sessions_help.stdout)
         self.assertNotIn("D-Chat", sessions_help.stdout)
         self.assertNotIn("scope", sessions_help.stdout)
 
@@ -274,22 +259,15 @@ class SessionsCLIIntegrationTest(unittest.TestCase):
         removed = self.run_cli("scope")
         self.assertEqual(2, removed.returncode)
 
-    def test_sessions_help_exposes_write_apply_and_irreversible_boundaries(self):
+    def test_sessions_help_exposes_write_apply_and_validate_boundaries(self):
         scan_help = self.run_cli("scan", "--help").stdout
-        self.assertIn("写入私有 Sessions 派生存储", scan_help)
+        self.assertIn("evidence.sqlite", scan_help)
 
         rebuild_help = self.run_cli("rebuild", "--help").stdout
-        self.assertIn("staging", rebuild_help)
         self.assertIn("--apply", rebuild_help)
-        self.assertIn("active Sessions", rebuild_help)
-
-        prune_help = self.run_cli("prune", "--help").stdout
-        self.assertIn("dry-run", prune_help)
-        self.assertIn("--apply", prune_help)
-        self.assertIn("不可逆", prune_help)
 
         validate_help = self.run_cli("validate", "--help").stdout
-        self.assertIn("不创建、不修复", validate_help)
+        self.assertIn("校验", validate_help)
 
 
 if __name__ == "__main__":

@@ -131,8 +131,7 @@ def _verify_sessions_scan(
     *,
     settle: bool,
 ) -> None:
-    sessions_root = data_dir / "sessions"
-    sessions_store = SessionsStore(sessions_root)
+    sessions_store = SessionsStore(data_dir)
     try:
         errors = sessions_store.validate(scan_id)
     except (OSError, SessionsStoreError, ValueError) as exc:
