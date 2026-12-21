@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from .client import DChatClient, DChatClientError
 from .model import (
     DCHAT_SCHEMA_VERSION,
+    GROUP_TYPES,
     conversation_id,
     conversation_type,
     latest_activity_at,
@@ -214,25 +215,75 @@ class DChatService:
     def _read_conversation(self, row: Dict[str, Any], window: TimeWindow) -> Dict[str, Any]:
         # Workers own their result; only the caller aggregates progress and rows.
         result = {**row, "warnings": list(row["warnings"])}
+        messages: Dict[str, Dict[str, Any]] = {}
+        windows: List[Dict[str, Any]] = []
+        warnings: List[str] = []
         try:
-            messages, windows, warnings = self._read_window(row["conversation_id"], window)
-            result["messages"] = messages
-            result["windows"] = windows
-            result["warnings"].extend(warnings)
-            if warnings:
-                result["status"] = "partial"
+            main_messages, main_windows, main_warnings = self._read_window(row["conversation_id"], window)
+            for item in main_messages:
+                messages[item["message_key"]] = item
+            windows.extend(main_windows)
+            warnings.extend(main_warnings)
         except DChatClientError as exc:
             result["status"] = "failed" if exc.kind in {"history_forbidden", "conversation_unavailable"} else "partial"
             result["warnings"].append(exc.kind)
+            return result
+        if row["type"] in GROUP_TYPES:
+            try:
+                thread_messages, thread_windows, thread_warnings = self._read_thread_window(
+                    row["conversation_id"], window
+                )
+                for item in thread_messages:
+                    messages.setdefault(item["message_key"], item)
+                windows.extend(thread_windows)
+                warnings.extend(thread_warnings)
+            except DChatClientError as exc:
+                warnings.append(f"threads_{exc.kind}")
+        result["messages"] = sorted(
+            messages.values(),
+            key=lambda item: (item.get("occurred_at") or "", item["message_key"]),
+        )
+        result["windows"] = windows
+        result["warnings"].extend(sorted(set(warnings)))
+        if warnings:
+            result["status"] = "partial"
         return result
 
-    def _read_window(self, cid: str, window: TimeWindow) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
+    def _split_windows(self, window: TimeWindow) -> List[tuple[datetime, datetime]]:
         pending: List[tuple[datetime, datetime]] = []
         cursor = window.from_utc
         while cursor < window.to_utc:
             end = min(cursor + MAX_SOURCE_WINDOW, window.to_utc)
             pending.append((cursor, end))
             cursor = end
+        return pending
+
+    def _collect_messages(
+        self,
+        raw_messages: Sequence[Mapping[str, Any]],
+        messages: Dict[str, Dict[str, Any]],
+        warnings: List[str],
+        missing_time_count: int,
+    ) -> int:
+        for raw in raw_messages:
+            key = message_key(raw)
+            when = occurred_at(raw)
+            if not key:
+                warnings.append("message_key_missing")
+                continue
+            if not when:
+                missing_time_count += 1
+                if missing_time_count <= MAX_MISSING_TIME_DETAILS:
+                    warnings.append(
+                        "message_time_missing:"
+                        f"message_ref={stable_component(key)[:12]}:"
+                        f"timestamp_fields={timestamp_field_types(raw)}"
+                    )
+            messages[key] = {"message_key": key, "occurred_at": when, "payload": dict(raw)}
+        return missing_time_count
+
+    def _read_window(self, cid: str, window: TimeWindow) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
+        pending = self._split_windows(window)
         messages: Dict[str, Dict[str, Any]] = {}
         windows: List[Dict[str, Any]] = []
         warnings: List[str] = []
@@ -249,21 +300,60 @@ class DChatService:
                 midpoint = start + (end - start) / 2
                 pending[0:0] = [(start, midpoint), (midpoint, end)]
                 continue
-            for raw in page:
-                key = message_key(raw)
-                when = occurred_at(raw)
-                if not key:
-                    warnings.append("message_key_missing")
+            missing_time_count = self._collect_messages(page, messages, warnings, missing_time_count)
+        if missing_time_count > MAX_MISSING_TIME_DETAILS:
+            warnings.append(
+                "message_time_missing:"
+                f"omitted={missing_time_count - MAX_MISSING_TIME_DETAILS}"
+            )
+        ordered = sorted(messages.values(), key=lambda item: (item.get("occurred_at") or "", item["message_key"]))
+        return ordered, windows, sorted(set(warnings))
+
+    def _read_thread_window(
+        self, cid: str, window: TimeWindow
+    ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
+        pending = self._split_windows(window)
+        messages: Dict[str, Dict[str, Any]] = {}
+        windows: List[Dict[str, Any]] = []
+        warnings: List[str] = []
+        missing_time_count = 0
+        while pending:
+            start, end = pending.pop(0)
+            start_text, end_text = _local(start), _local(end)
+            threads = list(self.client.dump_thread_messages(cid, start_text, end_text, self.limit))
+            batch_messages: List[Mapping[str, Any]] = []
+            truncated = False
+            for thread in threads:
+                thread_msgs = thread.get("messages")
+                if not isinstance(thread_msgs, list):
+                    warnings.append("threads_unsupported_payload")
                     continue
-                if not when:
-                    missing_time_count += 1
-                    if missing_time_count <= MAX_MISSING_TIME_DETAILS:
-                        warnings.append(
-                            "message_time_missing:"
-                            f"message_ref={stable_component(key)[:12]}:"
-                            f"timestamp_fields={timestamp_field_types(raw)}"
-                        )
-                messages[key] = {"message_key": key, "occurred_at": when, "payload": dict(raw)}
+                valid_msgs = [item for item in thread_msgs if isinstance(item, Mapping)]
+                if len(valid_msgs) != len(thread_msgs):
+                    warnings.append("threads_unsupported_payload")
+                count = thread.get("message_count")
+                if len(valid_msgs) >= self.limit or (
+                    isinstance(count, int) and not isinstance(count, bool) and count >= self.limit
+                ):
+                    truncated = True
+                batch_messages.extend(valid_msgs)
+            windows.append({
+                "from": start_text,
+                "to": end_text,
+                "returned": len(batch_messages),
+                "threads": len(threads),
+                "strategy": "threads",
+            })
+            if truncated:
+                if end - start <= MIN_SPLIT_WINDOW:
+                    warnings.append("threads_range_truncated")
+                    continue
+                midpoint = start + (end - start) / 2
+                pending[0:0] = [(start, midpoint), (midpoint, end)]
+                continue
+            missing_time_count = self._collect_messages(
+                batch_messages, messages, warnings, missing_time_count
+            )
         if missing_time_count > MAX_MISSING_TIME_DETAILS:
             warnings.append(
                 "message_time_missing:"

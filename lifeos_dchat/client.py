@@ -31,6 +31,10 @@ class DChatClient(Protocol):
         self, conversation_id: str, from_value: str, to_value: str, limit: int
     ) -> Sequence[Mapping[str, Any]]: ...
 
+    def dump_thread_messages(
+        self, conversation_id: str, from_value: str, to_value: str, limit: int
+    ) -> Sequence[Mapping[str, Any]]: ...
+
 
 class DwsDChatAdapter:
     """Read JSON exports without exposing their temporary files to the store."""
@@ -114,6 +118,20 @@ class DwsDChatAdapter:
             raise DChatClientError("unsupported_payload", "dws 会话目录 chats 非数组")
         return chats
 
+    def _export_with_retry(self, arguments: Sequence[str]) -> Dict[str, Any]:
+        # list_chats already confirmed the client is running; retry transient
+        # IPC disconnects here while letting deterministic errors fail fast.
+        for attempt in range(len(self.retry_delays) + 1):
+            try:
+                return self._export(arguments)
+            except DChatClientError as exc:
+                if exc.kind != "client_unavailable" or attempt >= len(self.retry_delays):
+                    raise
+                delay = self.retry_delays[attempt]
+                if delay > 0:
+                    time.sleep(delay + random.uniform(0.0, min(0.2, delay * 0.25)))
+        raise AssertionError("unreachable")
+
     def dump_messages(
         self, conversation_id: str, from_value: str, to_value: str, limit: int
     ) -> Sequence[Mapping[str, Any]]:
@@ -121,19 +139,21 @@ class DwsDChatAdapter:
             "message", "+dump-by-chat", "--by-chat-id", conversation_id,
             "--from", from_value, "--to", to_value, "--limit", str(limit),
         ]
-        # list_chats already confirmed the client is running; retry transient
-        # IPC disconnects here while letting deterministic errors fail fast.
-        for attempt in range(len(self.retry_delays) + 1):
-            try:
-                data = self._export(arguments)
-                break
-            except DChatClientError as exc:
-                if exc.kind != "client_unavailable" or attempt >= len(self.retry_delays):
-                    raise
-                delay = self.retry_delays[attempt]
-                if delay > 0:
-                    time.sleep(delay + random.uniform(0.0, min(0.2, delay * 0.25)))
+        data = self._export_with_retry(arguments)
         messages = data.get("messages")
         if not isinstance(messages, list) or not all(isinstance(item, dict) for item in messages):
             raise DChatClientError("unsupported_payload", "dws 消息 messages 非数组")
         return messages
+
+    def dump_thread_messages(
+        self, conversation_id: str, from_value: str, to_value: str, limit: int
+    ) -> Sequence[Mapping[str, Any]]:
+        arguments = [
+            "message", "+dump-by-threads", "--by-chat-id", conversation_id,
+            "--from", from_value, "--to", to_value, "--all", "--limit", str(limit),
+        ]
+        data = self._export_with_retry(arguments)
+        threads = data.get("threads")
+        if not isinstance(threads, list) or not all(isinstance(item, dict) for item in threads):
+            raise DChatClientError("unsupported_payload", "dws 话题 threads 非数组")
+        return threads

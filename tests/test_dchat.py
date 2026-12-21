@@ -23,11 +23,14 @@ SCRIPT = REPO_DIR / "lifeos.py"
 
 
 class FakeDChatClient:
-    def __init__(self, chats, messages):
+    def __init__(self, chats, messages, threads=None):
         self.chats = chats
         self.messages = messages
+        self.threads = threads or {}
         self.calls = []
+        self.thread_calls = []
         self.failures = {}
+        self.thread_failures = {}
 
     def list_chats(self):
         return self.chats
@@ -43,6 +46,26 @@ class FakeDChatClient:
             if start <= datetime.fromisoformat(item["timestamp"]) < end
         ]
         return selected[-limit:]
+
+    def dump_thread_messages(self, conversation_id, from_value, to_value, limit):
+        self.thread_calls.append((conversation_id, from_value, to_value, limit))
+        if conversation_id in self.thread_failures:
+            raise DChatClientError(self.thread_failures[conversation_id], "synthetic thread failure")
+        start = datetime.fromisoformat(from_value)
+        end = datetime.fromisoformat(to_value)
+        result = []
+        for thread in self.threads.get(conversation_id, []):
+            selected = [
+                item for item in thread.get("messages", [])
+                if start <= datetime.fromisoformat(item["timestamp"]) < end
+            ][-limit:]
+            if selected:
+                result.append({
+                    "thread_vchannel_id": thread["thread_vchannel_id"],
+                    "message_count": len(selected),
+                    "messages": selected,
+                })
+        return result
 
 
 def message(key, timestamp, text):
@@ -176,6 +199,99 @@ class DChatScopeTest(unittest.TestCase):
         self.assertEqual("complete", row["status"])
         self.assertEqual([], row["warnings"])
         self.assertEqual("2026-08-28T00:00:00+00:00", row["messages"][0]["occurred_at"])
+
+    def test_group_threads_merge_under_parent_and_skip_dms_and_quiet_groups(self):
+        old_ms = int(datetime.fromisoformat("2026-08-23T23:59:59+08:00").timestamp() * 1000)
+        chats = [
+            {"vchannel_id": "dm", "type": "p2p"},
+            {"vchannel_id": "ext-dm", "type": "extp2p"},
+            {"vchannel_id": "project", "type": "channel"},
+            {"vchannel_id": "ext-project", "type": "extchannel"},
+            {"vchannel_id": "quiet-group", "type": "channel", "latest_ts": old_ms},
+            {"vchannel_id": "ops", "type": "channel"},
+        ]
+        main_msgs = {
+            "project": [message("shared-key", "2026-08-24T01:00:00+00:00", "main")],
+        }
+        threads = {
+            "project": [{
+                "thread_vchannel_id": "thread-1",
+                "messages": [
+                    {**message("shared-key", "2026-08-24T01:00:00+00:00", "dup"), "vchannel_id": "thread-1"},
+                    {**message("reply-1", "2026-08-24T09:00:00+00:00", "cross-day reply"), "vchannel_id": "thread-1"},
+                ],
+            }],
+            "ext-project": [{
+                "thread_vchannel_id": "thread-2",
+                "messages": [
+                    {**message("reply-2", "2026-08-24T10:00:00+00:00", "ext reply"), "vchannel_id": "thread-2"},
+                ],
+            }],
+        }
+        client = FakeDChatClient(chats, main_msgs, threads=threads)
+        result = DChatService(client, {"project", "ext-project", "quiet-group"}, limit=10).scan(
+            TimeWindow.from_values("2026-08-24", "2026-08-25")
+        )
+
+        self.assertEqual("complete", result["status"])
+        self.assertEqual({"project", "ext-project"}, {call[0] for call in client.thread_calls})
+        project = next(row for row in result["conversations"] if row["conversation_id"] == "project")
+        self.assertEqual(["shared-key", "reply-1"], [item["message_key"] for item in project["messages"]])
+        self.assertEqual("main", project["messages"][0]["payload"]["text"])
+        self.assertEqual("thread-1", project["messages"][1]["payload"]["vchannel_id"])
+        self.assertTrue(any(w.get("strategy") == "threads" and w.get("threads") == 1 for w in project["windows"]))
+        ext = next(row for row in result["conversations"] if row["conversation_id"] == "ext-project")
+        self.assertEqual(["reply-2"], [item["message_key"] for item in ext["messages"]])
+        self.assertEqual(3, result["summary"]["messages"])
+
+    def test_thread_limit_recursively_splits_or_reports_truncation(self):
+        chat = [{"vchannel_id": "project", "type": "channel"}]
+        client = FakeDChatClient(chat, {}, threads={
+            "project": [{
+                "thread_vchannel_id": "thread-1",
+                "messages": [
+                    message("t1", "2026-08-24T01:00:00+00:00", "one"),
+                    message("t2", "2026-08-24T09:00:00+00:00", "two"),
+                ],
+            }],
+        })
+        result = DChatService(client, {"project"}, limit=2).scan(
+            TimeWindow.from_values("2026-08-24", "2026-08-25")
+        )
+        row = result["conversations"][0]
+        self.assertEqual("complete", row["status"])
+        self.assertEqual({"t1", "t2"}, {item["message_key"] for item in row["messages"]})
+        self.assertGreater(len(client.thread_calls), 1)
+
+        crowded = FakeDChatClient(chat, {}, threads={
+            "project": [{
+                "thread_vchannel_id": "thread-1",
+                "messages": [
+                    message("same-1", "2026-08-24T08:00:00+00:00", "one"),
+                    message("same-2", "2026-08-24T08:00:00+00:00", "two"),
+                ],
+            }],
+        })
+        result = DChatService(crowded, {"project"}, limit=2).scan(
+            TimeWindow.from_values("2026-08-24T15:59:59+08:00", "2026-08-24T16:00:01+08:00")
+        )
+        self.assertEqual("partial", result["status"])
+        self.assertIn("threads_range_truncated", result["conversations"][0]["warnings"])
+
+    def test_thread_failure_preserves_main_messages_as_partial(self):
+        client = FakeDChatClient(
+            [{"vchannel_id": "project", "type": "channel"}],
+            {"project": [message("m1", "2026-08-24T08:00:00+00:00", "main kept")]},
+        )
+        client.thread_failures["project"] = "temporary_dependency_failure"
+        result = DChatService(client, {"project"}, limit=10).scan(
+            TimeWindow.from_values("2026-08-24", "2026-08-25")
+        )
+        row = result["conversations"][0]
+        self.assertEqual("partial", result["status"])
+        self.assertEqual("partial", row["status"])
+        self.assertEqual(["m1"], [item["message_key"] for item in row["messages"]])
+        self.assertIn("threads_temporary_dependency_failure", row["warnings"])
 
 
 class DChatConcurrencyTest(unittest.TestCase):
@@ -491,6 +607,36 @@ class DChatConfigTest(unittest.TestCase):
                 self.assertEqual(3, run_mock.call_count)
                 self.assertEqual(2, sleep_mock.call_count)
 
+    def test_dws_adapter_dumps_threads_with_all_flag_and_retries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            wrapper = Path(directory) / "wrapper.sh"
+            wrapper.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            client = DwsDChatAdapter(str(wrapper), retry_delays=(0.4, 1.0))
+            seen = []
+            sleeps = []
+
+            def fake_run(command, **kwargs):
+                seen.append(list(command))
+                if len(seen) == 1:
+                    return subprocess.CompletedProcess(
+                        command, 1, stdout="", stderr="无法连接至 d-chat 客户端"
+                    )
+                Path(command[-1]).write_text(
+                    '{"ok":true,"data":{"threads":[{"thread_vchannel_id":"t1","message_count":1,"messages":[{"key":"tm1"}]}]}}',
+                    encoding="utf-8",
+                )
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+            with patch("lifeos_dchat.client.subprocess.run", side_effect=fake_run), \
+                 patch("lifeos_dchat.client.time.sleep", side_effect=sleeps.append):
+                threads = client.dump_thread_messages("group", "2026-08-24", "2026-08-25", 50)
+            self.assertEqual(2, len(seen))
+            self.assertEqual(1, len(sleeps))
+            self.assertIn("+dump-by-threads", seen[1])
+            self.assertIn("--all", seen[1])
+            self.assertIn("group", seen[1])
+            self.assertEqual("tm1", threads[0]["messages"][0]["key"])
+
 
 class DChatCLITest(unittest.TestCase):
     def setUp(self):
@@ -510,6 +656,9 @@ class DChatCLITest(unittest.TestCase):
             "{\"vchannel_id\":\"dm\",\"type\":\"p2p\",\"name\":\"Synthetic DM\"},"
             "{\"vchannel_id\":\"123456\",\"type\":\"channel\"},"
             "{\"vchannel_id\":\"ops\",\"type\":\"channel\"}]}}' > \"$last\"\n"
+            "elif [[ \"$2\" == +dump-by-threads ]]; then\n"
+            "  printf '%s' '{\"ok\":true,\"data\":{\"threads\":[{\"thread_vchannel_id\":\"thread-1\",\"message_count\":1,"
+            "\"messages\":[{\"key\":\"thread-msg-1\",\"vchannel_id\":\"thread-1\",\"timestamp\":\"2026-08-24T10:00:00+00:00\",\"text\":\"synthetic thread\"}]}]}}' > \"$last\"\n"
             "elif [[ \"$4\" == dm ]]; then\n"
             "  printf '%s' '{\"ok\":true,\"data\":{\"messages\":[{\"key\":\"dm-1\",\"timestamp\":\"2026-08-24T08:00:00+00:00\",\"text\":\"synthetic direct\"}]}}' > \"$last\"\n"
             "else\n"
@@ -566,24 +715,30 @@ class DChatCLITest(unittest.TestCase):
         self.assertIn("正在保存扫描结果", scan_process.stderr)
         self.assertNotIn("synthetic direct", scan_process.stderr)
         self.assertEqual("complete", scanned["status"])
-        self.assertEqual(2, scanned["summary"]["messages"])
+        self.assertEqual(3, scanned["summary"]["messages"])
         self.assertEqual(1, scanned["summary"]["metadata_only"])
 
         indexed = json.loads(self.run_lifeos(
             "dchat", "index", "--from", "2026-08-24", "--to", "2026-08-25", "--json",
         ).stdout)
         self.assertEqual("supporting", indexed["evidence_level"])
-        self.assertEqual(2, indexed["summary"]["messages"])
+        self.assertEqual(3, indexed["summary"]["messages"])
         packed = json.loads(self.run_lifeos(
             "dchat", "pack", "--from", "2026-08-24", "--to", "2026-08-25", "--max-bytes", "100000", "--json",
         ).stdout)
-        self.assertEqual(2, len(packed["messages"]))
+        self.assertEqual(3, len(packed["messages"]))
+        group_packed = json.loads(self.run_lifeos(
+            "dchat", "pack", "--from", "2026-08-24", "--to", "2026-08-25",
+            "--conversation", "123456", "--max-bytes", "100000", "--json",
+        ).stdout)
+        self.assertEqual(["group-1", "thread-msg-1"], [m["message_key"] for m in group_packed["messages"]])
+        self.assertEqual("thread-1", group_packed["messages"][1]["payload"]["vchannel_id"])
 
         listed = json.loads(self.run_lifeos("dchat", "projects", "list", "--json").stdout)
         self.assertEqual(1, listed["total"])
         self.assertEqual(["alpha", "beta"], listed["projects"][0]["projects"])
         usage = json.loads(self.run_lifeos("dchat", "usage", "--json").stdout)
-        self.assertEqual(2, usage["messages"])
+        self.assertEqual(3, usage["messages"])
         self.assertTrue(json.loads(self.run_lifeos("dchat", "validate", "--json").stdout)["ok"])
 
     def test_validate_distinguishes_an_unconfigured_optional_domain(self):
