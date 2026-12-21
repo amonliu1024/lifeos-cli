@@ -14,7 +14,7 @@ LifeOS 采用本地优先设计，可能处理敏感的个人工作数据。请�
 
 ## 本地数据边界
 
-- Runtime 数据默认位于 `~/.local/share/amon-lab/data/lifeos/`；四路本地辅助证据（Sessions、DChat、Git、日历）统一保存在 `$LIFEOS_HOME/evidence.sqlite`（属主 `0600` 权限），仅留本机，不随镜像推送。
+- Runtime 数据默认位于 `~/.local/share/amon-lab/data/lifeos/`；四路本地辅助证据（Sessions、DChat、Git、日历）统一保存在 `$LIFEOS_HOME/evidence.sqlite`（属主 `0600` 权限），仅留本机，不随镜像推送。`lab lifeos backup` 另存的备份同样含会话与聊天正文，属主 `0600` 权限，默认放在 `~/Backups/amon-lab/lifeos/`；用 `--to` 放到别处时由你负责那个位置的安全。
 - 私有配置默认位于 `~/.local/share/amon-lab/config/lifeos/config.json`。
 - 仓库内的测试 fixture 必须是合成数据。
 - LifeOS 配置 Schema 不接受凭据字段。

@@ -25,6 +25,7 @@ ROOT_EPILOG = """领域边界：
   reports  日报与周期报的结构和状态；正文由 lifeos Skill 的对应分支维护。
   web      只读本地工作台；只监听回环地址，不写 Work、日报或其它 Runtime。
   push     把 Work 数据、上班簿、报告与本机渲染的只读站点推到私有配置的 SSH 目标。
+  backup   在本机另存一份证据库；不离开本机，不改原库。
 
 所有时间窗口使用半开区间 [from, to)；具体参数、默认值和写入边界以对应子命令 --help 为准。"""
 
@@ -153,6 +154,12 @@ def _push(domains: Any, context: ModuleContext) -> None:
     register_push_parser(domains, context.data_dir)
 
 
+def _backup(domains: Any, context: ModuleContext) -> None:
+    from lifeos_evidence.cli import register_backup_parser
+
+    register_backup_parser(domains, context.data_dir)
+
+
 COMMAND_MODULES = (
     CommandModule("work", _work),
     CommandModule("company-time", _company_time),
@@ -166,6 +173,7 @@ COMMAND_MODULES = (
     CommandModule("project", _project),
     CommandModule("web", _web),
     CommandModule("push", _push),
+    CommandModule("backup", _backup),
 )
 
 

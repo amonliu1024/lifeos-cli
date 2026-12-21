@@ -56,6 +56,7 @@ lab lifeos work init --source "本人确认"
 - `lab lifeos reports`：日报与周期报的落点、权限、frontmatter、写入与状态
 - `lab lifeos project`：校验项目工作区的 `lifeos-project.json`，从配置的发现根动态发现项目
 - `lab lifeos sessions`：只读采集本机支持的 Agent 会话来源
+- `lab lifeos backup`：在本机另存一份证据库；来源会过期清理，旧会话只有这一份
 - `lab lifeos git`：只读本地提交作为证据，全程不访问远端
 - `lab lifeos dchat`：按需启用的 DChat 证据，通过显式配置的本机 wrapper 工作
 - `lab lifeos calendar`：按需启用的 D-Chat 日历证据，复用同一个 wrapper，只读当天排了哪些会

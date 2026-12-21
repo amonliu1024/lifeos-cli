@@ -22,6 +22,7 @@
 
 ### 新增
 
+- `lab lifeos backup` 在本机另存一份证据库（会话、聊天、提交与日程），默认放在 `~/Backups/amon-lab/lifeos/`。每份都先通过完整性检查，保留最近两份和记录最全的一份；`--if-older DAYS` 让它在最近一份满几天后才备，`--to` 可换到外接硬盘等其他目录。
 - 新增 `lab lifeos git list --from <ISO> --to <ISO> [--project <key>] [--repo-key <key>]`，直接按任意时间窗口、项目或仓库检索已采集的去重本地提交。
 - 上班簿可用 `lifeos company-time set` 记录上下班时间与全天、半天假，用 `show` 按天查看。工作台区分休息、请假与未记录，半天假以「假」角标标在上班时间旁，随 `lifeos push` 镜像。
 - `lifeos sessions transcript --day YYYY-MM-DD [--offset N] [--max-chars CHARS] [--json]` 输出某个自然日的完整对话稿：每一轮都在，按会话分组列出本人说的话、中断、最终答复开头、动作清单和时间，超出一页时给出下一页的 `--offset`。

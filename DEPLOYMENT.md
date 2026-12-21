@@ -22,3 +22,4 @@ LifeOS 以一个 Python distribution 和同版本的 `skills/lifeos/` 交付。�
 - Skill 恢复上一完整 `skills/lifeos/` 目录，再核对宿主发现。
 - 真实个人 Runtime 不随代码或 Skill 自动降级；Schema、配置或数据恢复需要独立备份、兼容判断和授权。
 - 换机器时，个人 Runtime 从镜像恢复：新机器能 SSH 到镜像目标后，安装 amon-lab-cli，克隆本仓库并运行两个 Skill 同步脚本；`lab lifeos config init` 新建私人配置，再用 `lab lifeos config mirror` 与 `lab lifeos config project-root add` 配回镜像目标和项目发现根；`rsync -a <镜像目标>/data/ ~/.local/share/amon-lab/data/lifeos/` 拉回 `work/`、`company-time.json` 和 `reports/`，最后 `lab lifeos work validate` 校验。私人配置不在镜像里：项目排除名单和 DChat、日历开关要在 `~/.local/share/amon-lab/config/lifeos/config.json` 里按新环境重新填写，否则项目列表会多出原本排除的项目；`evidence.sqlite` 与 `.state/` 也不随之恢复。
+- 证据库损坏或误删时，从 `lab lifeos backup` 的备份恢复：先把现有的 `evidence.sqlite` 及其 `-wal`、`-shm` 文件移到别处，再把选定的备份复制为 `~/.local/share/amon-lab/data/lifeos/evidence.sqlite`（权限 `0600`），运行 `lab lifeos sessions validate` 与 `lab lifeos dchat validate`，最后重扫备份日期之后的窗口。备份在同一块硬盘上，防不了硬盘损坏。

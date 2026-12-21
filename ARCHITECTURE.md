@@ -99,7 +99,7 @@ Project Catalog 扫描全部配置根，不跟随符号链接，也不从 Work �
                         Agent 解释 / 日报 / 周期报
 ```
 
-四路辅助证据共用 `lifeos_evidence` 提供的单一 SQLite 底盘 `$LIFEOS_HOME/evidence.sqlite`（WAL 模式、属主 `0600` 权限、正文载荷 `zlib` 压缩）：统一由 `scan_runs` 记录四路扫描窗口与摘要，各域数据落入各自事实表（`session_turns` + 无内容表 `session_turns_fts`、`session_checkpoints`、`session_omissions`、`dchat_conversations`、`dchat_messages`、`git_commits`、`calendar_events`、`calendar_rules`），彻底取消按条散落 JSON 文件和历史多份快照。Work 事实、上班簿与报告继续保持纯文本文件，与证据库隔离。
+四路辅助证据共用 `lifeos_evidence` 提供的单一 SQLite 底盘 `$LIFEOS_HOME/evidence.sqlite`（WAL 模式、属主 `0600` 权限、正文载荷 `zlib` 压缩）：统一由 `scan_runs` 记录四路扫描窗口与摘要，各域数据落入各自事实表（`session_turns` + 无内容表 `session_turns_fts`、`session_checkpoints`、`session_omissions`、`dchat_conversations`、`dchat_messages`、`git_commits`、`calendar_events`、`calendar_rules`），彻底取消按条散落 JSON 文件和历史多份快照。Work 事实、上班簿与报告继续保持纯文本文件，与证据库隔离。 `lab lifeos backup` 用 SQLite 在线备份在同一把锁内逐页复制，通过完整性检查后才改名落盘，再清理旧备份；记录最全的一份始终保留，避免原库悄悄丢数据后把好备份轮换掉。
 
 来源适配器保留来源身份；输入不完整或未知时直接报告，不做猜测。Sessions、Git、DChat 和日历证据不会写入 Work。日报工作流可以组合这些证据；周期报只消费已落定的日报正文，不回到这些底层来源。两类报告里的候选工作都只有经过用户单独授权后才能成为 Work 事实。
 
