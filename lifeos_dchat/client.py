@@ -14,6 +14,7 @@ from typing import Any, Dict, Mapping, Protocol, Sequence
 
 
 DEFAULT_RETRY_DELAYS = (0.4, 1.0)
+RETRYABLE_ERROR_KINDS = frozenset({"client_unavailable", "temporary_dependency_failure"})
 
 
 class DChatClientError(RuntimeError):
@@ -97,6 +98,8 @@ class DwsDChatAdapter:
                     kind = "client_unavailable"
                 elif "permission" in lowered or "权限" in detail:
                     kind = "history_forbidden"
+                elif completed.returncode == 2 or "usage_error" in lowered:
+                    kind = "unsupported_payload"
                 else:
                     kind = "temporary_dependency_failure"
                 raise DChatClientError(kind, detail)
@@ -120,12 +123,12 @@ class DwsDChatAdapter:
 
     def _export_with_retry(self, arguments: Sequence[str]) -> Dict[str, Any]:
         # list_chats already confirmed the client is running; retry transient
-        # IPC disconnects here while letting deterministic errors fail fast.
+        # IPC/dependency failures here while letting deterministic errors fail fast.
         for attempt in range(len(self.retry_delays) + 1):
             try:
                 return self._export(arguments)
             except DChatClientError as exc:
-                if exc.kind != "client_unavailable" or attempt >= len(self.retry_delays):
+                if exc.kind not in RETRYABLE_ERROR_KINDS or attempt >= len(self.retry_delays):
                     raise
                 delay = self.retry_delays[attempt]
                 if delay > 0:

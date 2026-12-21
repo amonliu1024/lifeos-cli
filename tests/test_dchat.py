@@ -637,6 +637,45 @@ class DChatConfigTest(unittest.TestCase):
             self.assertIn("group", seen[1])
             self.assertEqual("tm1", threads[0]["messages"][0]["key"])
 
+    def test_dump_retries_temporary_dependency_failure_and_fails_fast_on_usage_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            wrapper = Path(directory) / "wrapper.sh"
+            wrapper.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            client = DwsDChatAdapter(str(wrapper), retry_delays=(0.4, 1.0))
+            attempts = 0
+            sleeps = []
+
+            def fake_transient(command, **kwargs):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    return subprocess.CompletedProcess(
+                        command, 1, stdout="", stderr="backend timeout"
+                    )
+                Path(command[-1]).write_text(
+                    '{"ok":true,"data":{"messages":[{"key":"m1"}]}}', encoding="utf-8"
+                )
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+            with patch("lifeos_dchat.client.subprocess.run", side_effect=fake_transient), \
+                 patch("lifeos_dchat.client.time.sleep", side_effect=sleeps.append):
+                messages = client.dump_messages("dm", "2026-08-24", "2026-08-25", 10)
+            self.assertEqual(2, attempts)
+            self.assertEqual(1, len(sleeps))
+            self.assertEqual("m1", messages[0]["key"])
+
+            with patch(
+                "lifeos_dchat.client.subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    [], 2, stdout="", stderr='{"ok":false,"error":{"type":"usage_error"}}'
+                ),
+            ) as run_mock, patch("lifeos_dchat.client.time.sleep") as sleep_mock:
+                with self.assertRaises(DChatClientError) as caught:
+                    client.dump_messages("dm", "2026-08-24", "2026-08-25", 10)
+                self.assertEqual("unsupported_payload", caught.exception.kind)
+                self.assertEqual(1, run_mock.call_count)
+                sleep_mock.assert_not_called()
+
 
 class DChatCLITest(unittest.TestCase):
     def setUp(self):
