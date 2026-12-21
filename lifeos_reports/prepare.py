@@ -242,6 +242,7 @@ def prepare_daily_context(data_dir: Path, day: date) -> Dict[str, Any]:
         "exists": report_file.exists(),
         "status": None,
         "generated_at": None,
+        "recorded_at": None,
         "confirmed_at": None,
         "superseded": [str(item) for item in store.superseded_paths(reports_root, day)],
     }
@@ -250,19 +251,20 @@ def prepare_daily_context(data_dir: Path, day: date) -> Dict[str, Any]:
             meta, _body = store.read_report(report_file)
             report_info["status"] = meta.get("status")
             report_info["generated_at"] = meta.get("generated_at")
+            report_info["recorded_at"] = meta.get("recorded_at")
             report_info["confirmed_at"] = meta.get("confirmed_at")
         except store.ReportError as exc:
             report_info["error"] = str(exc)
 
     config, config_error = _safe_load_config()
-    previous = store.previous_confirmed_report(reports_root, day)
+    previous = store.previous_report(reports_root, day)
 
     return {
         "day": day.isoformat(),
         "window": {"from": from_iso, "to": to_iso},
         "config_error": config_error,
         "report": report_info,
-        "previous_confirmed": previous,
+        "previous_report": previous,
         "projects": _projects_summary(config),
         "sources": {
             "sessions": _sessions_readiness(data_dir, from_iso, to_iso, config),

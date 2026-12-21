@@ -111,6 +111,7 @@ def _report_index(reports_root: Path) -> list[dict[str, Any]]:
                     "day": day_text,
                     "status": meta.get("status"),
                     "generated_at": meta.get("generated_at"),
+                    "recorded_at": meta.get("recorded_at"),
                     "confirmed_at": meta.get("confirmed_at"),
                     "counts": {
                         "activities": meta.get("sessions_activities", "0"),
@@ -208,6 +209,7 @@ def report_detail(reports_root: Path, day_text: str) -> dict[str, Any]:
         "day": day_text,
         "status": meta.get("status"),
         "generated_at": meta.get("generated_at"),
+        "recorded_at": meta.get("recorded_at"),
         "confirmed_at": meta.get("confirmed_at"),
         "window": meta.get("window"),
         "counts": {

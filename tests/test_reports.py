@@ -54,6 +54,16 @@ class ReportsCLITestCase(unittest.TestCase):
         store.write_report(path, meta, body)
         return path
 
+    def settle(self, day="2026-08-09", status="recorded"):
+        """Put a day in a settled state without going through a Sessions scan."""
+
+        path = self.report(day)
+        meta, body = store.read_report(path)
+        meta["status"] = status
+        meta[f"{status}_at"] = "2026-08-10T09:00:00+08:00"
+        store.write_report(path, meta, body)
+        return path
+
     def mode(self, path):
         return stat.S_IMODE(path.stat().st_mode)
 
@@ -64,7 +74,7 @@ class ReportsHelpTest(ReportsCLITestCase):
 
         self.assertIn("自然日日报", output)
         self.assertIn("Asia/Shanghai", output)
-        self.assertIn("begin/write/confirm", output)
+        self.assertIn("begin/write", output)
         self.assertIn("会写入日报", output)
         self.assertIn("path/list/validate", output)
         self.assertIn("只读", output)
@@ -74,9 +84,9 @@ class ReportsHelpTest(ReportsCLITestCase):
         self.assertIn("--redo", begin_help)
         self.assertIn("confirmed", begin_help)
 
-        confirm_help = self.run_cli("confirm", "--help").stdout
-        self.assertIn("本人", confirm_help)
-        self.assertIn("状态写入", confirm_help)
+        write_help = self.run_cli("write", "--help").stdout
+        self.assertIn("recorded", write_help)
+        self.assertIn("精力：", write_help)
 
         validate_help = self.run_cli("validate", "--help").stdout
         self.assertIn("不创建", validate_help)
@@ -113,7 +123,7 @@ class BeginTest(ReportsCLITestCase):
         meta, body = store.read_report(path)
         self.assertEqual("draft", meta["status"])
         self.assertEqual("2026-08-09", meta["day"])
-        self.assertIsNone(meta["confirmed_at"])
+        self.assertIsNone(meta["recorded_at"])
         self.assertEqual(
             "2026-08-09T00:00:00+08:00/2026-08-10T00:00:00+08:00", meta["window"]
         )
@@ -134,78 +144,42 @@ class BeginTest(ReportsCLITestCase):
         _meta, body = store.read_report(self.report())
         self.assertNotIn("草稿正文", body)
 
-    def test_begin_refuses_to_replace_a_confirmed_day(self):
-        self.run_cli("begin", "--day", "2026-08-09")
-        self.write_body()
-        self.run_cli("confirm", "--day", "2026-08-09")
-        before = self.report().read_bytes()
+    def test_begin_refuses_to_replace_a_settled_day(self):
+        for day, status in (("2026-08-08", "confirmed"), ("2026-08-09", "recorded")):
+            with self.subTest(status=status):
+                self.run_cli("begin", "--day", day)
+                self.write_body(day)
+                before = self.settle(day, status).read_bytes()
 
-        result = self.run_cli("begin", "--day", "2026-08-09", check=False)
+                result = self.run_cli("begin", "--day", day, check=False)
 
-        self.assertEqual(1, result.returncode)
-        self.assertIn("--redo", result.stderr)
-        self.assertEqual(before, self.report().read_bytes())
+                self.assertEqual(1, result.returncode)
+                self.assertIn("--redo", result.stderr)
+                self.assertEqual(before, self.report(day).read_bytes())
 
-    def test_redo_keeps_the_confirmed_report_byte_for_byte(self):
-        self.run_cli("begin", "--day", "2026-08-09")
-        self.write_body()
-        self.run_cli("confirm", "--day", "2026-08-09")
-        before = self.report().read_bytes()
+    def test_redo_keeps_the_settled_report_byte_for_byte(self):
+        for day, status in (("2026-08-08", "confirmed"), ("2026-08-09", "recorded")):
+            with self.subTest(status=status):
+                self.run_cli("begin", "--day", day)
+                self.write_body(day)
+                before = self.settle(day, status).read_bytes()
 
-        payload = json.loads(
-            self.run_cli("begin", "--day", "2026-08-09", "--redo", "--json").stdout
-        )
+                payload = json.loads(self.run_cli("begin", "--day", day, "--redo", "--json").stdout)
 
-        self.assertEqual("redo", payload["state"])
-        snapshot = Path(payload["superseded"])
-        self.assertTrue(snapshot.is_file())
-        self.assertEqual(before, snapshot.read_bytes())
-        self.assertEqual(0o600, self.mode(snapshot))
-        meta, _body = store.read_report(self.report())
-        self.assertEqual("draft", meta["status"])
+                self.assertEqual("redo", payload["state"])
+                snapshot = Path(payload["superseded"])
+                self.assertEqual(before, snapshot.read_bytes())
+                self.assertEqual(0o600, self.mode(snapshot))
+                meta, _body = store.read_report(self.report(day))
+                self.assertEqual("draft", meta["status"])
 
     def test_invalid_day_is_an_argument_error(self):
         result = self.run_cli("begin", "--day", "2026-8-9", check=False)
         self.assertEqual(2, result.returncode)
 
 
-class ConfirmTest(ReportsCLITestCase):
-    def test_confirm_records_the_moment_and_is_idempotent(self):
-        self.run_cli("begin", "--day", "2026-08-09")
-        self.write_body()
-
-        first = json.loads(self.run_cli("confirm", "--day", "2026-08-09", "--json").stdout)
-        self.assertTrue(first["changed"])
-        self.assertEqual("confirmed", first["status"])
-        self.assertTrue(first["confirmed_at"])
-        after_first = self.report().read_bytes()
-
-        second = json.loads(self.run_cli("confirm", "--day", "2026-08-09", "--json").stdout)
-        self.assertFalse(second["changed"])
-        self.assertEqual(first["confirmed_at"], second["confirmed_at"])
-        self.assertEqual(after_first, self.report().read_bytes())
-
-    def test_confirm_refuses_an_invalid_report_and_leaves_it_draft(self):
-        self.run_cli("begin", "--day", "2026-08-09")
-        path = self.report()
-        meta, _body = store.read_report(path)
-        store.write_report(path, meta, "\n")
-
-        result = self.run_cli("confirm", "--day", "2026-08-09", check=False)
-
-        self.assertEqual(1, result.returncode)
-        self.assertIn("正文为空", result.stderr)
-        meta, _body = store.read_report(path)
-        self.assertEqual("draft", meta["status"])
-
-    def test_confirm_reports_a_missing_day(self):
-        result = self.run_cli("confirm", "--day", "2026-08-09", check=False)
-        self.assertEqual(1, result.returncode)
-        self.assertIn("还没有日报", result.stderr)
-
-
 class WriteTest(ReportsCLITestCase):
-    def body_file(self, body="## 概览\n\n今天推进了两个项目。\n"):
+    def body_file(self, body="# 当日概览\n\n今天推进了两个项目。\n"):
         path = self.data_dir / "body.md"
         path.write_text(body, encoding="utf-8")
         return path
@@ -298,7 +272,7 @@ class WriteTest(ReportsCLITestCase):
         self.assertIn("git-scan-id", result.stderr)
         self.assertEqual(before, self.report().read_bytes())
 
-    def test_write_requires_begin_and_never_overwrites_confirmed(self):
+    def test_write_requires_begin_and_never_overwrites_confirmed_history(self):
         body_file = self.body_file()
         missing = self.run_cli(
             "write",
@@ -313,8 +287,7 @@ class WriteTest(ReportsCLITestCase):
 
         self.run_cli("begin", "--day", "2026-08-09")
         self.write_body()
-        self.run_cli("confirm", "--day", "2026-08-09")
-        before = self.report().read_bytes()
+        before = self.settle(status="confirmed").read_bytes()
         confirmed = self.run_cli(
             "write",
             "--day",
@@ -335,7 +308,7 @@ class WriteTest(ReportsCLITestCase):
             "2026-08-09",
             "--body-file",
             "-",
-            input_text="## 概览\n\n来自标准输入。\n",
+            input_text="# 当日概览\n\n来自标准输入。\n",
         )
         _meta, body = store.read_report(self.report())
         self.assertIn("来自标准输入", body)
@@ -456,6 +429,22 @@ class ValidateTest(ReportsCLITestCase):
         self.assertIn("day 与文件名不一致", joined)
         self.assertIn("window 与自然日不一致", joined)
 
+    def test_settled_status_requires_its_own_moment_only(self):
+        self.prepare()
+        path = self.settle()
+        self.assertEqual((0, []), self.problems())
+
+        recorded = path.read_text(encoding="utf-8")
+        for change, expected in (
+            (("recorded_at: 2026-08-10T09:00:00+08:00", "recorded_at:"), "recorded 状态缺少 recorded_at"),
+            (("status: recorded", "status: draft"), "draft 状态不应带 recorded_at"),
+            (("status: recorded", "status: confirmed"), "confirmed 状态缺少 confirmed_at"),
+        ):
+            with self.subTest(expected=expected):
+                path.write_text(recorded.replace(*change), encoding="utf-8")
+                _code, problems = self.problems()
+                self.assertIn(expected, [item["problem"] for item in problems])
+
     def test_widened_permissions_are_reported(self):
         path = self.prepare()
         os.chmod(path, 0o644)
@@ -472,7 +461,7 @@ class ValidateTest(ReportsCLITestCase):
 
     def test_superseded_snapshot_is_not_judged_as_a_current_report(self):
         self.prepare()
-        self.run_cli("confirm", "--day", "2026-08-09")
+        self.settle()
         self.run_cli("begin", "--day", "2026-08-09", "--redo")
         self.write_body()
         code, problems = self.problems()
@@ -503,7 +492,7 @@ class FrontmatterTest(unittest.TestCase):
 
         self.assertEqual([ACTIVITY_1, ACTIVITY_2], parsed["activity_ids"])
         self.assertEqual([], parsed["work_event_ids"])
-        self.assertIsNone(parsed["confirmed_at"])
+        self.assertIsNone(parsed["recorded_at"])
         self.assertEqual("2", parsed["sessions_activities"])
         self.assertEqual("## 概览\n\n正文。\n", body)
 
@@ -586,7 +575,7 @@ class PeriodicReportsTest(ReportsCLITestCase):
     def periodic_report(self, period="2026-W32"):
         return self.reports_root / "periodic" / f"{period}.md"
 
-    def prepare_daily(self, day, *, confirmed=True, body=None):
+    def prepare_daily(self, day, *, settled="recorded", body=None):
         self.run_cli("begin", "--day", day)
         path = self.report(day)
         meta, _existing = store.read_report(path)
@@ -595,8 +584,8 @@ class PeriodicReportsTest(ReportsCLITestCase):
             meta,
             body or f"# {day}\n\n当天形成了可复用的工作结论。\n",
         )
-        if confirmed:
-            self.run_cli("confirm", "--day", day)
+        if settled:
+            self.settle(day, settled)
         return path
 
     def write_periodic(self, period="2026-W32"):
@@ -626,9 +615,10 @@ class PeriodicReportsTest(ReportsCLITestCase):
             with self.assertRaises(store.ReportError):
                 store.period_window(invalid)
 
-    def test_sources_only_returns_confirmed_daily_bodies_and_reports_gaps(self):
-        self.prepare_daily("2026-08-03", body="# 周一\n\n确认正文。\n")
-        self.prepare_daily("2026-08-04", confirmed=False)
+    def test_sources_return_recorded_and_confirmed_bodies_and_report_gaps(self):
+        self.prepare_daily("2026-08-03", settled="confirmed", body="# 周一\n\n确认正文。\n")
+        self.prepare_daily("2026-08-04", settled=None)
+        self.prepare_daily("2026-08-05", body="# 周三\n\n已记录正文。\n")
 
         payload = json.loads(
             self.run_cli(
@@ -636,15 +626,18 @@ class PeriodicReportsTest(ReportsCLITestCase):
             ).stdout
         )
 
-        self.assertEqual(1, payload["source_total"])
+        self.assertEqual(2, payload["source_total"])
         self.assertIsNone(payload["next_offset"])
-        self.assertEqual(["2026-08-03"], payload["coverage"]["source_days"])
+        self.assertEqual(["2026-08-03", "2026-08-05"], payload["coverage"]["source_days"])
         self.assertEqual(["2026-08-04"], payload["coverage"]["draft_days"])
         self.assertEqual(
-            ["2026-08-05", "2026-08-06", "2026-08-07", "2026-08-08", "2026-08-09"],
+            ["2026-08-06", "2026-08-07", "2026-08-08", "2026-08-09"],
             payload["coverage"]["missing_days"],
         )
-        self.assertEqual("# 周一\n\n确认正文。\n", payload["reports"][0]["body"])
+        self.assertEqual(
+            ["# 周一\n\n确认正文。\n", "# 周三\n\n已记录正文。\n"],
+            [report["body"] for report in payload["reports"]],
+        )
 
     def test_sources_paginate_long_period_without_repeating_coverage(self):
         for day in ("2026-08-03", "2026-08-04", "2026-08-05"):
@@ -734,13 +727,13 @@ class PeriodicReportsTest(ReportsCLITestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("正文为空", result.stderr)
 
-    def test_begin_requires_at_least_one_confirmed_daily(self):
-        self.prepare_daily("2026-08-03", confirmed=False)
+    def test_begin_requires_at_least_one_settled_daily(self):
+        self.prepare_daily("2026-08-03", settled=None)
         result = self.run_cli(
             "periodic", "begin", "--period", "2026-W32", check=False
         )
         self.assertEqual(1, result.returncode)
-        self.assertIn("没有已确认日报", result.stderr)
+        self.assertIn("没有已落定的日报", result.stderr)
         self.assertFalse(self.periodic_report().exists())
 
     def test_confirm_accepts_the_reviewed_draft_without_rechecking_daily_sources(self):
@@ -784,16 +777,16 @@ class PeriodicReportsTest(ReportsCLITestCase):
 
 
 class PruneTest(ReportsCLITestCase):
-    def _confirmed_then_redone(self, day="2026-08-09"):
+    def _recorded_then_redone(self, day="2026-08-09"):
         self.run_cli("begin", "--day", day)
         self.write_body(day)
-        self.run_cli("confirm", "--day", day)
+        self.settle(day)
         self.run_cli("begin", "--day", day, "--redo")
         self.write_body(day, body="## 概览\n\n重做后的正文。\n")
         return self.report(day)
 
     def test_prune_defaults_to_dry_run_and_apply_removes_only_snapshots(self):
-        current = self._confirmed_then_redone()
+        current = self._recorded_then_redone()
         snapshots = store.superseded_paths(self.reports_root, date(2026, 8, 9))
         self.assertEqual(1, len(snapshots))
         before = current.read_bytes()
@@ -814,8 +807,8 @@ class PruneTest(ReportsCLITestCase):
         self.assertEqual([], again["removed"])
 
     def test_prune_day_limits_scope_to_that_day(self):
-        self._confirmed_then_redone("2026-08-09")
-        self._confirmed_then_redone("2026-08-10")
+        self._recorded_then_redone("2026-08-09")
+        self._recorded_then_redone("2026-08-10")
 
         payload = json.loads(self.run_cli("prune", "--day", "2026-08-09", "--apply", "--json").stdout)
 
@@ -897,15 +890,16 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
     def test_prepare_is_read_only_and_summarizes_previous_sources_and_work(self):
         empty = json.loads(self.run_cli("prepare", "--day", "2026-08-09", "--json").stdout)
         self.assertFalse(empty["report"]["exists"])
-        self.assertIsNone(empty["previous_confirmed"])
+        self.assertIsNone(empty["previous_report"])
         self.assertFalse(empty["sources"]["sessions"]["ready"])
         self.assertFalse(empty["work"]["initialized"])
         self.assertFalse(self.daily_dir.exists())
 
-        # Create 2026-08-06 confirmed, 2026-08-07 draft, 2026-08-08 missing.
-        self.run_cli("begin", "--day", "2026-08-06")
-        self.write_body("2026-08-06", "# 当日概览\n\n前序已确认。\n")
-        self.run_cli("confirm", "--day", "2026-08-06")
+        # 2026-08-05 confirmed, 2026-08-06 recorded, 2026-08-07 draft, 2026-08-08 missing.
+        for day, status in (("2026-08-05", "confirmed"), ("2026-08-06", "recorded")):
+            self.run_cli("begin", "--day", day)
+            self.write_body(day, f"# 当日概览\n\n{status}。\n")
+            self.settle(day, status)
         self.run_cli("begin", "--day", "2026-08-07")
         self.write_body("2026-08-07", "# 当日概览\n\n草稿。\n")
 
@@ -947,9 +941,10 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
         )
 
         prepared = json.loads(self.run_cli("prepare", "--day", "2026-08-09", "--json").stdout)
-        self.assertEqual("2026-08-06", prepared["previous_confirmed"]["day"])
-        self.assertEqual(["2026-08-08"], prepared["previous_confirmed"]["gap_missing_days"])
-        self.assertEqual(["2026-08-07"], prepared["previous_confirmed"]["gap_draft_days"])
+        self.assertEqual("2026-08-06", prepared["previous_report"]["day"])
+        self.assertEqual("recorded", prepared["previous_report"]["status"])
+        self.assertEqual(["2026-08-08"], prepared["previous_report"]["gap_missing_days"])
+        self.assertEqual(["2026-08-07"], prepared["previous_report"]["gap_draft_days"])
         self.assertTrue(prepared["sources"]["sessions"]["ready"])
         self.assertEqual("SCAN-20260809-001", prepared["sources"]["sessions"]["latest_scan"]["scan_id"])
         self.assertTrue(prepared["sources"]["calendar"]["ready"])
@@ -987,6 +982,9 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
 
         meta, _body = store.read_report(self.report("2026-08-09"))
         self.assertEqual(["CAL-aabbccddeeff"], meta["calendar_event_ids"])
+        self.assertEqual("recorded", written["status"])
+        self.assertEqual("recorded", meta["status"])
+        self.assertTrue(meta["recorded_at"])
         self.assertEqual(0, self.run_cli("validate", check=False).returncode)
 
         wrong_day = self.run_cli("begin", "--day", "2026-08-10")
@@ -999,41 +997,111 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
         self.assertEqual(1, mismatch.returncode)
         self.assertIn("窗口不是 2026-08-10", mismatch.stderr)
 
-    def test_write_and_lint_enforce_hygiene_without_breaking_legacy_validate(self):
-        self.run_cli("begin", "--day", "2026-08-09")
-        before = self.report("2026-08-09").read_bytes()
+    def _write(self, body, *arguments, day="2026-08-09", check=True):
+        return self.run_cli(
+            "write", "--day", day, "--body-file", "-", *arguments, "--json",
+            input_text=body, check=check,
+        )
 
-        too_many_items = "\n".join(f"- 事项 {idx}" for idx in range(1, 12))
+    def test_day_settles_only_when_every_needed_source_was_read(self):
+        scan_id = self._commit_sessions_scan()
+        self.run_cli("begin", "--day", "2026-08-09")
+
+        body = "# 当日概览\n\n完成合成能力接入。\n"
+        self.assertEqual("draft", json.loads(self._write(body).stdout)["status"])
+        held = json.loads(self._write(body, "--sessions-scan-id", scan_id, "--draft").stdout)
+        self.assertEqual("draft", held["status"])
+        self.assertIsNone(held["recorded_at"])
+
+        settled = json.loads(self._write(body, "--sessions-scan-id", scan_id).stdout)
+        self.assertEqual("recorded", settled["status"])
+        self.assertIsNone(settled["superseded"])
+
+    def test_answers_replace_the_prose_and_keep_evidence_and_the_old_text(self):
+        scan_id = self._commit_sessions_scan()
+        cal_scan = self._commit_calendar_scan()
+        self.run_cli("begin", "--day", "2026-08-09")
+        self._write(
+            "# 当日概览\n\n接入完成。\n\n## 待回答\n\n- 需求评审去了没有？\n",
+            "--sessions-scan-id", scan_id, "--calendar-scan-id", cal_scan["scan_id"],
+            "--unresolved", "1",
+        )
+        before = self.report().read_bytes()
+        first_meta, _body = store.read_report(self.report())
+
+        # Two answers in a row land within the same second.
+        first = json.loads(self._write("# 当日概览\n\n第一次改。\n", "--unresolved", "0").stdout)
+        second = json.loads(self._write("# 当日概览\n\n第二次改。\n").stdout)
+
+        self.assertEqual(before, Path(first["superseded"]).read_bytes())
+        self.assertIn("第一次改", Path(second["superseded"]).read_text(encoding="utf-8"))
+        self.assertEqual(2, len(store.superseded_paths(self.reports_root, date(2026, 8, 9))))
+        meta, body = store.read_report(self.report())
+        self.assertIn("第二次改", body)
+        self.assertEqual("0", meta["unresolved"])
+        self.assertEqual({**first_meta, "unresolved": "0"}, meta)
+        self.assertEqual(0, self.run_cli("validate", check=False).returncode)
+
+    def test_recorded_day_never_falls_back_to_a_draft(self):
+        scan_id = self._commit_sessions_scan()
+        self.run_cli("begin", "--day", "2026-08-09")
+        self._write("# 当日概览\n\n接入完成。\n", "--sessions-scan-id", scan_id)
+        before = self.report().read_bytes()
+
+        for arguments in (("--activity-id", ACTIVITY_1), ("--sessions-scan-id", scan_id, "--draft")):
+            with self.subTest(arguments=arguments):
+                refused = self._write("# 当日概览\n\n改写。\n", *arguments, check=False)
+                self.assertEqual(1, refused.returncode)
+                self.assertIn("已记录", refused.stderr)
+                self.assertEqual(before, self.report().read_bytes())
+                self.assertEqual([], store.superseded_paths(self.reports_root, date(2026, 8, 9)))
+
+    def test_write_rejects_leaks_and_broken_main_threads(self):
+        self.run_cli("begin", "--day", "2026-08-09")
+        before = self.report().read_bytes()
+
+        def threads(count, effort="精力：约 1 小时"):
+            return "".join(f"## 主线{index}\n\n{effort}\n\n做成了。\n\n" for index in range(count))
+
         bad_bodies = [
             ("内部 ID", "# 当日概览\n\n完成了 TASK-20260809-001。\n"),
             ("完整 commit SHA", f"# 当日概览\n\n已提交 {'a' * 40}。\n"),
             ("本机绝对路径", "# 当日概览\n\n改了 /Users/demo/project/main.py。\n"),
-            ("超过 10 条", f"# 当日概览\n\n## 还做了\n{too_many_items}\n"),
+            ("主线最多 3 条", "# 当日概览\n\n" + threads(4)),
+            ("第一行须是", "# 当日概览\n\n" + threads(1, "做成了一件事。")),
+            ("第一行须是", "# 当日概览\n\n" + threads(1, "精力：")),
+            ("第一行须是", "# 当日概览\n\n## 只有标题\n"),
+            ("第一行须是", "# 当日概览\n\n## 待办与依赖\n\n- 等张三反馈\n"),
         ]
         for label, bad_body in bad_bodies:
-            with self.subTest(case=label):
-                rejected = self.run_cli(
-                    "write", "--day", "2026-08-09", "--body-file", "-",
-                    input_text=bad_body, check=False,
-                )
+            with self.subTest(case=label, body=bad_body[-20:]):
+                rejected = self._write(bad_body, check=False)
                 self.assertEqual(1, rejected.returncode)
-                self.assertIn("正文卫生检查未通过", rejected.stderr)
-                self.assertEqual(before, self.report("2026-08-09").read_bytes())
+                self.assertIn("正文检查未通过", rejected.stderr)
+                self.assertIn(label, rejected.stderr)
+                self.assertEqual(before, self.report().read_bytes())
 
-        # Legacy report with carryover section: write returns warning, validate passes, strict lint fails.
-        legacy_body = "# 当日概览\n\n推进正常。\n\n## 待办与依赖\n- 等张三反馈\n"
-        written = json.loads(
-            self.run_cli(
-                "write", "--day", "2026-08-09", "--body-file", "-",
-                "--json", input_text=legacy_body,
-            ).stdout
-        )
-        self.assertTrue(any("待办与依赖" in w for w in written["lint_warnings"]))
-        self.assertEqual(0, self.run_cli("validate", check=False).returncode)
-        self.assertEqual(0, self.run_cli("lint", "--day", "2026-08-09", check=False).returncode)
-        strict = self.run_cli("lint", "--day", "2026-08-09", "--strict", "--json", check=False)
+        # Fewer than three main threads, or none at all, is a normal day.
+        others = "## 还做了\n\n" + "".join(f"- 项目：事项 {index}（约 1 小时）\n" for index in range(12))
+        for count in (0, 1, 3):
+            with self.subTest(threads=count):
+                written = json.loads(self._write("# 当日概览\n\n正常。\n\n" + threads(count) + others).stdout)
+                self.assertEqual([], written["lint_warnings"])
+
+    def test_lint_judges_the_form_of_new_days_but_not_confirmed_history(self):
+        old_form = "# 当日概览\n\n推进正常。\n\n## 旧写法的主线\n\n没有精力行。\n\n## 待办与依赖\n\n- 等张三反馈\n"
+        for day in ("2026-08-08", "2026-08-09"):
+            self.run_cli("begin", "--day", day)
+            self.write_body(day, old_form)
+        self.settle("2026-08-08", "confirmed")
+        self.settle("2026-08-09", "recorded")
+
+        strict = self.run_cli("lint", "--strict", "--json", check=False)
         self.assertEqual(1, strict.returncode)
-        self.assertFalse(json.loads(strict.stdout)["ok"])
+        results = {item["day"]: item for item in json.loads(strict.stdout)["reports"]}
+        self.assertEqual([], results["2026-08-08"]["errors"] + results["2026-08-08"]["warnings"])
+        self.assertIn("第一行须是", results["2026-08-09"]["errors"][0])
+        self.assertEqual(0, self.run_cli("validate", check=False).returncode)
 
 
 if __name__ == "__main__":

@@ -2,9 +2,9 @@
 
 The split with the ``lifeos`` skill's Daily branch is deliberate: the skill authors the
 prose, while this domain decides where a report lives, what it is called, who
-can read it, whether its frontmatter is legal and whether an already confirmed
-day may be replaced.  It transports prose into a draft but never generates it
-or calls a model.
+can read it, whether its frontmatter is legal, when a day counts as recorded and
+whether an already settled day may be replaced.  It transports prose but never
+generates it or calls a model.
 """
 
 from __future__ import annotations
@@ -112,7 +112,7 @@ def command_begin(args: Any) -> None:
         superseded = str(superseded_path) if superseded_path else None
 
     window_from, window_to = store.day_window(day)
-    label = {"new": "新建草稿", "overwrite": "覆盖既有草稿", "redo": "重做已确认日报"}[state]
+    label = {"new": "新建草稿", "overwrite": "覆盖既有草稿", "redo": "重做已落定日报"}[state]
     _emit(
         args,
         {
@@ -126,38 +126,6 @@ def command_begin(args: Any) -> None:
             str(path),
             f"{label} · 窗口 {window_from.isoformat()} → {window_to.isoformat()}"
             + (f" · 旧文件已另存 {Path(superseded).name}" if superseded else ""),
-        ],
-    )
-
-
-def command_confirm(args: Any) -> None:
-    reports_root: Path = args.reports_root
-    day: date = args.day
-    path = store.report_path(reports_root, day)
-    with store.locked(reports_root):
-        try:
-            meta, changed = store.confirm_report_draft(
-                path,
-                validate=store.check_report,
-                label=f"{day.isoformat()} 的日报",
-                missing_message=f"{day.isoformat()} 还没有日报：{path}",
-            )
-        except ReportError as exc:
-            _fail(str(exc))
-    confirmed_at = meta.get("confirmed_at")
-    _emit(
-        args,
-        {
-            "day": day.isoformat(),
-            "path": str(path),
-            "status": "confirmed",
-            "confirmed_at": confirmed_at,
-            "changed": changed,
-        },
-        [
-            f"{day.isoformat()} 的日报已确认 · {confirmed_at}"
-            if changed
-            else f"{day.isoformat()} 的日报已是 confirmed，未写入。"
         ],
     )
 
@@ -252,7 +220,7 @@ def command_write(args: Any) -> None:
 
     lint_result = store.lint_report_body(body)
     if lint_result["errors"]:
-        _fail("正文卫生检查未通过：" + "；".join(lint_result["errors"]))
+        _fail("正文检查未通过：" + "；".join(lint_result["errors"]))
 
     manual_sessions_count = any(
         value is not None
@@ -324,32 +292,45 @@ def command_write(args: Any) -> None:
             "calendar_event_ids": calendar_event_ids,
         }
 
+    # 一个证据参数都没给，就是只改正文：已记录的日报沿用原来引用的证据。
+    evidence_given = bool(
+        args.sessions_scan_id
+        or activity_ids
+        or manual_sessions_count
+        or args.work_event_ids
+        or args.git_scan_id
+        or args.git_commit_ids
+        or args.calendar_scan_id
+    )
+    evidence: Optional[Dict[str, Any]] = None
+    if evidence_given:
+        evidence = {
+            "sessions_activities": len(activity_ids),
+            "sessions_partial": sessions_partial,
+            "sessions_interrupted": sessions_interrupted,
+            "sessions_omitted": sessions_omitted,
+            "work_events": len(args.work_event_ids),
+            "git_scan_id": args.git_scan_id,
+            "git_commits": len(args.git_commit_ids),
+            "activity_ids": activity_ids,
+            "work_event_ids": args.work_event_ids,
+            "git_commit_ids": args.git_commit_ids,
+            **calendar_updates,
+        }
+
     with store.locked(reports_root):
         try:
-            store.write_report_draft(
+            meta, superseded = store.write_daily(
                 path,
                 body,
-                validate=store.check_report,
-                begin_hint="reports begin",
-                label=f"{day.isoformat()} 的日报",
-                meta_updates={
-                    "sessions_activities": len(activity_ids),
-                    "sessions_partial": sessions_partial,
-                    "sessions_interrupted": sessions_interrupted,
-                    "sessions_omitted": sessions_omitted,
-                    "work_events": len(args.work_event_ids),
-                    "user_notes": args.user_notes,
-                    "unresolved": args.unresolved,
-                    "git_scan_id": args.git_scan_id,
-                    "git_commits": len(args.git_commit_ids),
-                    "activity_ids": activity_ids,
-                    "work_event_ids": args.work_event_ids,
-                    "git_commit_ids": args.git_commit_ids,
-                    **calendar_updates,
-                },
+                day=day,
+                evidence=evidence,
+                notes={"user_notes": args.user_notes, "unresolved": args.unresolved},
+                settle=bool(args.sessions_scan_id) and not args.draft,
             )
         except ReportError as exc:
             _fail(str(exc))
+    status = meta["status"]
 
     if not args.json:
         for warning in lint_result["warnings"]:
@@ -360,23 +341,22 @@ def command_write(args: Any) -> None:
         {
             "day": day.isoformat(),
             "path": str(path),
-            "status": "draft",
-            "sessions_activities": len(activity_ids),
-            "sessions_partial": sessions_partial,
-            "sessions_interrupted": sessions_interrupted,
-            "sessions_omitted": sessions_omitted,
-            "work_events": len(args.work_event_ids),
-            "user_notes": args.user_notes,
-            "unresolved": args.unresolved,
-            "git_scan_id": args.git_scan_id,
-            "git_commits": len(args.git_commit_ids),
-            "calendar_scan_id": args.calendar_scan_id,
-            "calendar_events": len(calendar_event_ids) if args.calendar_scan_id else None,
+            "status": status,
+            "recorded_at": meta.get("recorded_at"),
+            **{
+                key: None if meta.get(key) is None else int(meta[key])
+                for key in store.COUNT_KEYS
+            },
+            "git_scan_id": meta.get("git_scan_id"),
+            "calendar_scan_id": meta.get("calendar_scan_id"),
+            "superseded": str(superseded) if superseded else None,
             "lint_warnings": lint_result["warnings"],
         },
         [
-            f"{day.isoformat()} 的日报草稿已写入 · 会话 {len(activity_ids)}"
-            f" · work {len(args.work_event_ids)} · 待确认 {args.unresolved}"
+            f"{day.isoformat()} 的日报{'已记录' if status == 'recorded' else '草稿已写入，证据未齐'}"
+            f" · 会话 {meta['sessions_activities']} · work {meta['work_events']}"
+            f" · 待回答 {meta['unresolved']}"
+            + (f" · 旧文件已另存 {superseded.name}" if superseded else "")
         ],
     )
 
@@ -394,6 +374,7 @@ def command_path(args: Any) -> None:
         "status": None,
         "origin": None,
         "generated_at": None,
+        "recorded_at": None,
         "confirmed_at": None,
         "superseded": [str(item) for item in store.superseded_paths(reports_root, day)],
     }
@@ -406,9 +387,11 @@ def command_path(args: Any) -> None:
         else:
             payload["status"] = meta.get("status")
             payload["generated_at"] = meta.get("generated_at")
+            payload["recorded_at"] = meta.get("recorded_at")
             payload["confirmed_at"] = meta.get("confirmed_at")
             lines.append(
                 f"{meta.get('status')} · 生成于 {meta.get('generated_at')}"
+                + (f" · 记录于 {meta.get('recorded_at')}" if meta.get("recorded_at") else "")
                 + (f" · 确认于 {meta.get('confirmed_at')}" if meta.get("confirmed_at") else "")
             )
     else:
@@ -466,7 +449,7 @@ def command_list(args: Any) -> None:
             continue
         detail = (
             f"会话 {row.get('sessions_activities')} · work {row.get('work_events')}"
-            f" · 补录 {row.get('user_notes')} · 待确认 {row.get('unresolved')}"
+            f" · 补录 {row.get('user_notes')} · 待回答 {row.get('unresolved')}"
         )
         suffix = f" · superseded {row['superseded']}" if row.get("superseded") else ""
         lines.append(f"{row['day']} · {row.get('status')} · {detail}{suffix}")
@@ -485,7 +468,7 @@ def command_periodic_sources(args: Any) -> None:
     except ReportError as exc:
         _fail(str(exc))
     lines = [
-        f"{payload['period']} · confirmed 日报 {payload['source_total']} 份"
+        f"{payload['period']} · 已落定日报 {payload['source_total']} 份"
         f" · 本页 {len(payload['reports'])} 份 · offset {payload['offset']}"
     ]
     if payload.get("coverage"):
@@ -509,7 +492,7 @@ def command_periodic_begin(args: Any) -> None:
         except ReportError as exc:
             _fail(str(exc))
         if not inventory["source_days"]:
-            _fail(f"{period} 没有已确认日报，无法建立周期报草稿")
+            _fail(f"{period} 没有已落定的日报，无法建立周期报草稿")
         try:
             state, superseded_path = store.prepare_report_draft(
                 path,
@@ -542,7 +525,7 @@ def command_periodic_begin(args: Any) -> None:
         },
         [
             str(path),
-            f"{label} · 来源 {len(inventory['source_days'])} 份 confirmed 日报"
+            f"{label} · 来源 {len(inventory['source_days'])} 份已落定日报"
             f" · 缺失 {len(inventory['missing_days'])} 天"
             f" · draft {len(inventory['draft_days'])} 天",
         ],
@@ -663,14 +646,14 @@ def command_prepare(args: Any) -> None:
         return
     report = payload["report"]
     status = report.get("status") or "未生成"
-    prev = payload["previous_confirmed"]
+    prev = payload["previous_report"]
     prev_label = prev["day"] if prev else "无"
     sources = payload["sources"]
     ready_flags = ", ".join(
         f"{name}:{'就绪' if sources[name]['ready'] else '未就绪'}"
         for name in ("sessions", "git", "dchat", "calendar")
     )
-    print(f"{payload['day']} 日报准备 · 状态 {status} · 上期已确认 {prev_label}")
+    print(f"{payload['day']} 日报准备 · 状态 {status} · 上一篇 {prev_label}")
     print(f"项目：{payload['projects']['valid_count']} 个有效 · findings {len(payload['projects']['findings'])}")
     print(f"证据：{ready_flags}")
     work = payload["work"]
@@ -702,7 +685,7 @@ def command_lint(args: Any) -> None:
             results.append({"path": str(path), "day": path.stem, "errors": [str(exc)], "warnings": []})
             has_failure = True
             continue
-        checked = store.lint_report_body(body)
+        checked = store.lint_report_body(body, form=meta.get("status") != "confirmed")
         if checked["errors"] or (args.strict and checked["warnings"]):
             has_failure = True
         results.append({
@@ -771,12 +754,12 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
         "reports",
         help="日报与周期报的结构和状态（正文由 Skill 写入）",
         description=(
-            "管理由 lifeos Skill 生成、本人确认的自然日日报和周期报。"
+            "管理由 lifeos Skill 生成的自然日日报和周期报。日报写入后即为已记录，周期报由本人确认。"
             "CLI 只拥有落点、命名、权限、frontmatter 与状态；不生成正文、不调用模型。"
         ),
         epilog=(
             "自然日按 Asia/Shanghai 的 [00:00, 24:00) 计算。"
-            "begin/write/confirm 会写入日报，周期报使用 periodic 子命令；"
+            "begin/write 会写入日报，周期报使用 periodic 子命令；"
             "prepare/path/list/validate/lint 与 periodic sources/path/list 只读；"
             "所有正文都由 lifeos Skill 生成。"
         ),
@@ -789,7 +772,7 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
         help="只读汇总某自然日的日报上下文与各路证据就绪状态",
         description=(
             "不创建或修改任何文件，一次性返回自然日窗口、当前日报状态、"
-            "最近已确认日报、项目清单摘要、各路证据 scan 就绪状态与当日 Work 动态。"
+            "上一篇已落定日报、项目清单摘要、各路证据 scan 就绪状态与当日 Work 动态。"
         ),
     )
     command.add_argument(
@@ -804,13 +787,13 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
 
     command = commands.add_parser(
         "begin",
-        help="准备某自然日的日报草稿（会写入；confirmed 需 --redo）",
+        help="准备某自然日的日报骨架（会写入；已落定的需 --redo）",
         description=(
             "建立目标自然日的日报骨架并返回路径与窗口。"
-            "已有 draft 会被重建并覆盖；confirmed 只有显式 --redo 才会先保留 superseded 快照再重做。"
+            "已有 draft 会被重建并覆盖；recorded 与 confirmed 只有显式 --redo 才会先保留 superseded 快照再重做。"
             "正文仍由 lifeos Skill 的 Daily 分支写入。"
         ),
-        epilog="这是写入握手，不生成正文；重复 begin 会覆盖 draft 正文，--redo 会为 confirmed 留存旧快照。",
+        epilog="这是写入握手，不生成正文；重复 begin 会覆盖 draft 正文，--redo 会为已落定的日报留存旧快照。",
     )
     command.add_argument(
         "--day",
@@ -822,22 +805,23 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
     command.add_argument(
         "--redo",
         action="store_true",
-        help="确认状态时先保留 superseded 快照再重建草稿；draft 不需要此选项",
+        help="已落定时先保留 superseded 快照再重建草稿；draft 不需要此选项",
     )
     command.add_argument("--json", action="store_true", help="以 JSON 输出路径、状态与窗口")
     command.set_defaults(handler=command_begin)
 
     command = commands.add_parser(
         "write",
-        help="原子写入 draft 正文、计数与引用 ID（不确认）",
+        help="原子写入正文、计数与引用 ID；证据齐全即为已记录",
         description=(
-            "把 lifeos Skill 的 Daily 分支已生成的正文和证据清单原子写入既有 draft。"
-            "CLI 保留 day/status/generated_at/window，并由唯一 ID 数量计算会话与 Work 计数。"
+            "把 lifeos Skill 的 Daily 分支已生成的正文和证据清单原子写入目标日报。"
+            "给出 --sessions-scan-id 且正文通过检查时状态变为 recorded，否则保持 draft。"
+            "已是 recorded 时先保留 superseded 快照再替换；一个证据参数都不给，就只换正文、沿用原有证据。"
             "confirmed 日报不会被覆盖。"
         ),
         epilog=(
             "先运行 begin；正文文件只包含 Markdown 正文，不含 frontmatter。"
-            "本命令不确认日报，写入后状态仍是 draft；本人明确确认后再运行 confirm。"
+            "正文最多三条主线，每条标题下第一行写「精力：…」。"
         ),
     )
     command.add_argument(
@@ -869,21 +853,26 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
         )
     for option, destination, help_text in (
         ("--user-notes", "user_notes", "正文采用的本人补录数"),
-        ("--unresolved", "unresolved", "正文保留的未决判断数"),
+        ("--unresolved", "unresolved", "「待回答」里还没得到答复的条数"),
     ):
         command.add_argument(
             option,
             dest=destination,
             type=_validate_nonnegative,
-            default=0,
+            default=None,
             metavar="N",
-            help=help_text + "（默认 0）",
+            help=help_text + "（省略时保持原值，新日报为 0）",
         )
+    command.add_argument(
+        "--draft",
+        action="store_true",
+        help="还有该读的来源没读到时使用：先存草稿，不记为已记录",
+    )
     command.add_argument(
         "--sessions-scan-id",
         dest="sessions_scan_id",
         metavar="SCAN-ID",
-        help="从已校验的该自然日完整 Sessions scan 自动吸纳全部 Activity ID 与清洗计数",
+        help="从已校验的该自然日完整 Sessions scan 自动吸纳全部 Activity ID 与清洗计数；日报变为已记录的前提",
     )
     command.add_argument(
         "--activity-id",
@@ -933,29 +922,10 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
     command.set_defaults(handler=command_write)
 
     command = commands.add_parser(
-        "confirm",
-        help="先校验再确认某自然日的日报（需要本人确认）",
-        description=(
-            "读取并校验目标日报；校验通过后才把 draft 翻为 confirmed。"
-            "它不会生成或补写正文；已是 confirmed 时保持不变并幂等返回。"
-        ),
-        epilog="确认是状态写入，不是交互式询问；只有本人明确确认后才应执行。",
-    )
-    command.add_argument(
-        "--day",
-        type=_validate_day,
-        required=True,
-        metavar="YYYY-MM-DD",
-        help="要确认的自然日（Asia/Shanghai）",
-    )
-    command.add_argument("--json", action="store_true", help="以 JSON 输出校验与状态变化")
-    command.set_defaults(handler=command_confirm)
-
-    command = commands.add_parser(
         "path",
         help="只读查询某自然日的落点、状态与 superseded 快照",
         description=(
-            "解析目标日报的预期路径、是否存在、当前状态、生成/确认时间和 superseded 快照。"
+            "解析目标日报的预期路径、是否存在、当前状态、生成/记录/确认时间和 superseded 快照。"
             "不存在时也只报告状态，不创建目录或文件。"
         ),
         epilog="path 永远只读；正文解析失败时报告错误，不替日报修复内容。",
@@ -974,7 +944,7 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
         "prune",
         help="删除重做日报或周期报时留下的 superseded 快照（默认只预演）",
         description=(
-            "列出并删除 --redo 留下的 superseded 快照。默认只报告将删除的文件；"
+            "列出并删除 --redo 或改写已记录日报留下的 superseded 快照。默认只报告将删除的文件；"
             "--apply 才真正删除。当前日报与周期报不在范围内，任何情况下都不会被动过。"
         ),
         epilog="prune 只删快照，不改变任何报告的正文与状态；删除后不可恢复。",
@@ -1015,8 +985,8 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
     )
     command.add_argument(
         "--status",
-        choices=store.STATUSES,
-        metavar="{draft,confirmed}",
+        choices=store.DAILY_STATUSES,
+        metavar="{draft,recorded,confirmed}",
         help="只列出指定状态；启用时不报告窗口缺失日",
     )
     command.add_argument("--json", action="store_true", help="以 JSON 输出日报、总数与缺失日")
@@ -1024,9 +994,9 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
 
     periodic = commands.add_parser(
         "periodic",
-        help="基于 confirmed 日报管理周、月、季度、半年或年度报告",
+        help="基于已落定日报管理周、月、季度、半年或年度报告",
         description=(
-            "周、月、季度、半年或年度报告只消费目标窗口内的 confirmed 日报，"
+            "周、月、季度、半年或年度报告只消费目标窗口内已落定（recorded 或 confirmed）的日报，"
             "不重新采集 Sessions、Git、DChat 或 Work。"
             "CLI 负责规范周期、临时返回来源、保存草稿与确认状态；"
             "正文由 lifeos Skill 的 Periodic 分支生成。"
@@ -1049,9 +1019,9 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
 
     command = periodic_commands.add_parser(
         "sources",
-        help="分页只读返回周期窗口和 confirmed 日报正文",
+        help="分页只读返回周期窗口和已落定日报正文",
         description=(
-            "按周期逐日检查 Reports Runtime，只分页返回 confirmed 日报正文。"
+            "按周期逐日检查 Reports Runtime，只分页返回 recorded 与 confirmed 日报正文。"
             "第一页同时返回完整来源、缺失日和 draft 日清单；"
             "按 next_offset 继续可读完长周期且不截断正文。"
         ),
@@ -1062,7 +1032,7 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
         type=_validate_nonnegative,
         default=0,
         metavar="N",
-        help="从第 N 份 confirmed 日报开始（默认 0）",
+        help="从第 N 份已落定日报开始（默认 0）",
     )
     command.add_argument(
         "--limit",
@@ -1076,10 +1046,10 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
 
     command = periodic_commands.add_parser(
         "begin",
-        help="按当前 confirmed 日报来源建立周期报草稿",
+        help="按当前已落定日报来源建立周期报草稿",
         description=(
-            "快照目标周期内的 confirmed、缺失和 draft 日报清单并建立草稿。"
-            "没有 confirmed 日报时拒绝建立；confirmed 周期报只有 --redo 才能重做。"
+            "快照目标周期内的已落定、缺失和 draft 日报清单并建立草稿。"
+            "没有已落定日报时拒绝建立；confirmed 周期报只有 --redo 才能重做。"
         ),
     )
     add_period_argument(command)
@@ -1137,7 +1107,7 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
     )
     command.add_argument(
         "--status",
-        choices=store.STATUSES,
+        choices=store.PERIODIC_STATUSES,
         metavar="{draft,confirmed}",
         help="只列出指定状态",
     )

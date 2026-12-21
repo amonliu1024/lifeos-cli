@@ -11,15 +11,18 @@
 - 移除 `lifeos work migrate-v2`：v1 Runtime 不再能用当前版本迁移，普通命令遇到 v1 Runtime 也不再提示迁移，只报告 Runtime 尚未初始化。
 - 移除 `lifeos reports migrate-activity-ids`：含旧长 Activity ID 的日报不再能用当前版本转换成短 ID。
 - 推送到服务器改为 `lifeos push`，预览改为 `lifeos push -n`；设置镜像目标改为 `lifeos config mirror --target host:path`。`lifeos mirror` 整组命令移除，已配置的镜像目标照常生效，不用重新设置。
+- 日报写完即落定，移除日报的 `lifeos reports confirm`；周期报的 `reports periodic confirm` 不变。带 `--sessions-scan-id` 写入且正文合格时状态为「已记录」（`recorded`），以前确认过的日报保持 `confirmed`，两者都会被周期报读取。
+- 日报正文的二级标题除「还做了」「会议」「新线索」「待回答」「想明白的」外都算主线，最多三条，标题下第一行写「精力：…」；不符合时 `reports write` 拒绝写入。以前确认过的日报不受影响。
 
 ### 新增
 
 - 上班簿可用 `lifeos company-time set` 记录上下班时间与全天、半天假，用 `show` 按天查看。工作台区分休息、请假与未记录，半天假以「假」角标标在上班时间旁，随 `lifeos push` 镜像。
 - `lifeos sessions transcript --day YYYY-MM-DD [--offset N] [--max-chars CHARS] [--json]` 输出某个自然日的完整对话稿：每一轮都在，按会话分组列出本人说的话、中断、最终答复开头、动作清单和时间，超出一页时给出下一页的 `--offset`。
 - `lifeos calendar attendance set|list` 记单场会议去没去，优先于循环会议名单；`attendance set` 与 `series set` 都可用 `--project` 指定会议计入的项目。日历索引每场会多一个 `attendance` 字段，`summary` 的 attend/skip/unlisted 按生效出席统计。
-- `lifeos reports prepare --day YYYY-MM-DD [--json]` 只读汇总目标自然日的日报状态、前序已确认日报、项目清单摘要、四路证据 scan 就绪状态与当日 Work 动态。
+- `lifeos reports prepare --day YYYY-MM-DD [--json]` 只读汇总目标自然日的日报状态、上一篇日报、项目清单摘要、四路证据 scan 就绪状态与当日 Work 动态。
 - `lifeos reports write --sessions-scan-id SCAN_ID` 从已校验的完整 Sessions scan 自动吸纳全部唯一 Activity ID 与清洗计数；传 `--calendar-scan-id` 且未显式指定 `--calendar-event-id` 时自动吸纳该日历 scan 的全部日程 ID。
-- `lifeos reports lint [--day YYYY-MM-DD] [--strict] [--json]` 只读检查日报正文卫生；`reports write` 同步拦截正文中泄漏的内部 ID、40 位 commit SHA、本机路径与超限「还做了」条目，`reports validate` 保持兼容历史日报。
+- `lifeos reports lint [--day YYYY-MM-DD] [--strict] [--json]` 只读检查日报正文卫生；`reports write` 同步拦截正文中泄漏的内部 ID、40 位 commit SHA 与本机路径，`reports validate` 保持兼容历史日报。
+- 已记录的日报可以不带证据参数再写一次：只换正文，原有证据保留，旧稿留一份快照。`reports write --draft` 把来源没读齐的日报存成草稿。
 - Sessions 新增 AntiGravity CLI 只读来源（`antigravity`），从本机 `~/.gemini/antigravity-cli` 采集请求、最终答复与有界执行证据；新安装默认启用，既有私有配置保持显式来源选择不变。
 - `lifeos work task-add --note "…"` 记下待办时一起写一句进展，这句进展也排进进展历史，不必记下后再补一次 `entry-update`。
 - `lifeos work entry-backfill ID --as-of YYYY-MM-DD --note "…"` 补记一版更早的进展：只追加一条带成立日期的审计事件，这一笔当前的进展、背景和更新时间都不变；Web 详情按成立日期把补记排进进展历史。

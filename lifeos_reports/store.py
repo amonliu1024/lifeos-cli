@@ -28,7 +28,11 @@ DAILY_DIRNAME = "daily"
 PERIODIC_DIRNAME = "periodic"
 DIR_MODE = 0o700
 FILE_MODE = 0o600
-STATUSES = ("draft", "confirmed")
+DAILY_STATUSES = ("draft", "recorded", "confirmed")
+PERIODIC_STATUSES = ("draft", "confirmed")
+# A settled daily may be read by every consumer.  New days settle as recorded;
+# confirmed only remains on days settled before the daily became a memory.
+SETTLED_STATUSES = ("recorded", "confirmed")
 GIT_SCAN_ID = re.compile(r"^GITSCAN-[0-9]{8}T[0-9]{6}[+-][0-9]{4}-[0-9a-f]{8}$")
 GIT_COMMIT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*@[0-9a-f]{40}$")
 CALENDAR_SCAN_ID = re.compile(r"^CALSCAN-[0-9]{8}T[0-9]{6}[+-][0-9]{4}-[0-9a-f]{8}$")
@@ -40,6 +44,7 @@ SCALAR_KEYS = (
     "period_type",
     "status",
     "generated_at",
+    "recorded_at",
     "confirmed_at",
     "window",
     "git_scan_id",
@@ -91,11 +96,10 @@ KEY_LINE = re.compile(r"^([a-z][a-z0-9_]*):[ \t]*(.*)$")
 LIST_ITEM = re.compile(r"^[ \t]+-[ \t]+(.*)$")
 
 SKELETON_BODY = (
-    "<!-- 正文由 lifeos skill 的 Daily 分支写入：概览、按项目分组的事实、推断区块、"
-    "可能要进 work 的候选。 -->\n"
+    "<!-- 正文由 lifeos skill 的 Daily 分支写入。 -->\n"
 )
 PERIODIC_SKELETON_BODY = (
-    "<!-- 正文由 lifeos skill 的 Periodic 分支基于本周期 confirmed 日报写入。 -->\n"
+    "<!-- 正文由 lifeos skill 的 Periodic 分支基于本周期已落定的日报写入。 -->\n"
 )
 
 
@@ -387,7 +391,7 @@ def prepare_report_draft(
     label: str,
     ensure_directory: Callable[[], Path],
 ) -> Tuple[str, Optional[Path]]:
-    """Apply the shared nonexistent/draft/confirmed preparation state machine."""
+    """Apply the shared nonexistent/draft/settled preparation state machine."""
 
     state = "new"
     superseded: Optional[Path] = None
@@ -396,13 +400,13 @@ def prepare_report_draft(
             current_meta, _current_body = read_report(path)
         except ReportError as exc:
             raise ReportError(f"已存在的{label}无法解析，请先修复或移走：{path}（{exc}）") from exc
-        status = current_meta.get("status")
-        if status == "confirmed" and not redo:
+        settled = current_meta.get("status") in SETTLED_STATUSES
+        if settled and not redo:
             raise ReportError(
-                f"{label}已确认，不会自动覆盖。确实要重做时加 --redo，"
+                f"{label}已落定，不会自动覆盖。确实要重做时加 --redo，"
                 "旧文件会另存为 superseded 快照。"
             )
-        state = "redo" if status == "confirmed" else "overwrite"
+        state = "redo" if settled else "overwrite"
     ensure_directory()
     if state == "redo":
         superseded = path.parent / superseded_filename
@@ -418,7 +422,6 @@ def write_report_draft(
     validate: Callable[[Path], List[str]],
     begin_hint: str,
     label: str,
-    meta_updates: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Validate and atomically replace prose while preserving report-owned state."""
 
@@ -432,10 +435,67 @@ def write_report_draft(
         raise ReportError(
             f"{label}已确认；确实要重做时先运行 {begin_hint} --redo"
         )
-    if meta_updates:
-        meta.update(meta_updates)
     write_report(path, meta, body)
     return meta
+
+
+def keep_superseded(path: Path, superseded_filename: str) -> Path:
+    """Keep the current file under a snapshot name before it is replaced.
+
+    A hard link leaves the current report in place, so a crash between keeping
+    the snapshot and replacing the report never leaves the day without one.
+    """
+
+    stem = superseded_filename[: -len(".md")]
+    attempt = 1
+    while True:
+        name = superseded_filename if attempt == 1 else f"{stem}-{attempt}.md"
+        try:
+            os.link(path, path.parent / name)
+        except FileExistsError:
+            attempt += 1
+            continue
+        return path.parent / name
+
+
+def write_daily(
+    path: Path,
+    body: str,
+    *,
+    day: date,
+    evidence: Optional[Dict[str, Any]],
+    notes: Dict[str, Optional[int]],
+    settle: bool,
+) -> Tuple[Dict[str, Any], Optional[Path]]:
+    """Write one daily memory and settle it as recorded once its evidence is whole.
+
+    ``evidence`` replaces every evidence field at once; ``None`` keeps what the
+    recorded day already cites, which is how an answer from the person is folded
+    back into the prose.  A recorded day is never demoted to a draft.
+    """
+
+    label = f"{day.isoformat()} 的日报"
+    if not path.exists():
+        raise ReportError(f"{label}还不存在；请先运行 reports begin")
+    problems = check_report(path)
+    if problems:
+        raise ReportError(f"既有{label}未通过校验，不予写入：{'；'.join(problems)}")
+    meta, _existing = read_report(path)
+    status = meta.get("status")
+    if status == "confirmed":
+        raise ReportError(f"{label}已确认；确实要重做时先运行 reports begin --redo")
+    recorded = status == "recorded"
+    if recorded and evidence is not None and not settle:
+        raise ReportError(f"{label}已记录；更换证据时须给出 --sessions-scan-id，且不能退回草稿")
+    if evidence is not None:
+        meta.update(evidence)
+    meta.update({key: value for key, value in notes.items() if value is not None})
+    superseded = keep_superseded(path, superseded_name(day)) if recorded else None
+    if settle and not recorded:
+        meta["status"] = "recorded"
+        meta["recorded_at"] = now_text()
+    write_report(path, meta, body)
+    return meta, superseded
 
 
 def confirm_report_draft(
@@ -471,7 +531,7 @@ def skeleton(day: date, generated_at: str) -> Dict[str, Any]:
         "day": day.isoformat(),
         "status": "draft",
         "generated_at": generated_at,
-        "confirmed_at": None,
+        "recorded_at": None,
         "window": window_text(day),
         "sessions_activities": 0,
         "sessions_partial": 0,
@@ -513,7 +573,7 @@ def periodic_source_inventory(reports_root: Path, period: str) -> Dict[str, List
         if problems:
             raise ReportError(f"{path.name} 无法作为周期报来源：{'；'.join(problems)}")
         meta, _body = read_report(path)
-        if meta.get("status") == "confirmed":
+        if meta.get("status") in SETTLED_STATUSES:
             source_days.append(day_text)
         else:
             draft_days.append(day_text)
@@ -527,7 +587,7 @@ def periodic_source_inventory(reports_root: Path, period: str) -> Dict[str, List
 def periodic_sources(
     reports_root: Path, period: str, *, offset: int = 0, limit: int = 7
 ) -> Dict[str, Any]:
-    """Return the confirmed Daily bodies that may feed one periodic report."""
+    """Return the settled Daily bodies that may feed one periodic report."""
 
     kind, start, end = period_window(period)
     inventory = periodic_source_inventory(reports_root, period)
@@ -602,12 +662,13 @@ def check_report(path: Path, *, canonical: bool = True) -> List[str]:
     if meta.get("day") != filename_day:
         problems.append(f"day 与文件名不一致：{meta.get('day')} != {filename_day}")
     status = meta.get("status")
-    if status not in STATUSES:
+    if status not in DAILY_STATUSES:
         problems.append(f"status 非法：{status}")
-    if status == "confirmed" and not meta.get("confirmed_at"):
-        problems.append("confirmed 状态缺少 confirmed_at")
-    if status == "draft" and meta.get("confirmed_at"):
-        problems.append("draft 状态不应带 confirmed_at")
+    if status in SETTLED_STATUSES and not meta.get(f"{status}_at"):
+        problems.append(f"{status} 状态缺少 {status}_at")
+    for key in ("recorded_at", "confirmed_at"):
+        if meta.get(key) and key != f"{status}_at":
+            problems.append(f"{status} 状态不应带 {key}")
     try:
         expected_window = window_text(date.fromisoformat(filename_day))
     except ValueError:
@@ -724,7 +785,7 @@ def check_periodic_report(
         problems.append(f"window 与周期不一致，应为 {expected_window}")
 
     status = meta.get("status")
-    if status not in STATUSES:
+    if status not in PERIODIC_STATUSES:
         problems.append(f"status 非法：{status}")
     if status == "confirmed" and not meta.get("confirmed_at"):
         problems.append("confirmed 状态缺少 confirmed_at")
@@ -793,7 +854,7 @@ def list_reports(reports_root: Path) -> List[Dict[str, Any]]:
             rows.append({"day": matched.group(1), "path": str(path), "error": str(exc)})
             continue
         row = {"day": matched.group(1), "path": str(path)}
-        for key in ("status", "generated_at", "confirmed_at", *COUNT_KEYS):
+        for key in ("status", "generated_at", "recorded_at", "confirmed_at", *COUNT_KEYS):
             row[key] = meta.get(key)
         row["superseded"] = len(superseded_paths(reports_root, date.fromisoformat(row["day"])))
         rows.append(row)
@@ -851,24 +912,21 @@ LEAKED_ID_RE = re.compile(
 )
 LEAKED_SHA_RE = re.compile(r"\b[0-9a-f]{40}\b")
 LEAKED_LOCAL_PATH_RE = re.compile(r"(?<![A-Za-z0-9_:])(?:/Users/|/home/)[^\s)>\]\"'`]+")
-LEGACY_CARRYOVER_HEADINGS = ("待办与依赖", "需要关注", "欠与等")
-RESERVED_H2_HEADINGS = frozenset({
-    "还做了",
-    "会议",
-    "想明白的",
-    "待办与依赖",
-    "需要关注",
-    "欠与等",
-    "当日概览",
-    "概览",
-})
-MAX_ELSE_ITEMS = 10
-MAX_CORE_THREADS = 3
+OVERVIEW_HEADING = "当日概览"
+# Every other second-level heading in a daily memory is a main thread.
+SECTION_HEADINGS = ("还做了", "会议", "新线索", "待回答", "想明白的")
+MAX_MAIN_THREADS = 3
+EFFORT_PREFIX = "精力："
 MAX_BODY_CHARS = 3500
 
 
-def lint_report_body(body: str) -> Dict[str, List[str]]:
-    """Run deterministic prose hygiene checks without changing historical validity rules."""
+def lint_report_body(body: str, *, form: bool = True) -> Dict[str, List[str]]:
+    """Check what a machine can judge about the prose.
+
+    ``form`` covers the shape of a daily memory and applies to days that can
+    still be written; confirmed days predate that shape and are never rewritten,
+    so only leaked identifiers are reported for them.
+    """
 
     errors: List[str] = []
     warnings: List[str] = []
@@ -885,49 +943,45 @@ def lint_report_body(body: str) -> Dict[str, List[str]]:
     if leaked_paths:
         errors.append(f"正文不应出现本机绝对路径：{', '.join(leaked_paths[:3])}")
 
+    if not form:
+        return {"errors": errors, "warnings": warnings}
+
     in_fence = False
     has_overview = False
-    current_h2: Optional[str] = None
-    else_items = 0
-    core_threads: List[str] = []
-    legacy_found: List[str] = []
+    threads: List[str] = []
+    without_effort: List[str] = []
+    awaiting_effort: Optional[str] = None
 
     for raw_line in body.splitlines():
         stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if awaiting_effort is not None:
+            # The first line under a main thread is its effort, nothing else.
+            if not (stripped.startswith(EFFORT_PREFIX) and stripped[len(EFFORT_PREFIX):].strip()):
+                without_effort.append(awaiting_effort)
+            awaiting_effort = None
         if stripped.startswith("```"):
             in_fence = not in_fence
             continue
         if in_fence:
             continue
-        if stripped.startswith("# ") and not stripped.startswith("## "):
-            title = stripped[2:].strip()
-            if title == "当日概览":
-                has_overview = True
-            current_h2 = None
-            continue
-        if stripped.startswith("## "):
+        if stripped.startswith("# "):
+            has_overview = has_overview or stripped[2:].strip() == OVERVIEW_HEADING
+        elif stripped.startswith("## "):
             heading = stripped[3:].strip()
-            current_h2 = heading
-            if heading in LEGACY_CARRYOVER_HEADINGS:
-                legacy_found.append(heading)
-            elif heading not in RESERVED_H2_HEADINGS:
-                core_threads.append(heading)
-            continue
-        if current_h2 == "还做了" and (stripped.startswith("- ") or stripped.startswith("* ")):
-            if len(stripped) > 2:
-                else_items += 1
+            if heading not in SECTION_HEADINGS:
+                threads.append(heading)
+                awaiting_effort = heading
+    if awaiting_effort is not None:
+        without_effort.append(awaiting_effort)
 
-    if else_items > MAX_ELSE_ITEMS:
-        errors.append(f"「还做了」超过 {MAX_ELSE_ITEMS} 条（当前 {else_items} 条）")
-
+    if len(threads) > MAX_MAIN_THREADS:
+        errors.append(f"主线最多 {MAX_MAIN_THREADS} 条（当前 {len(threads)} 条：{'、'.join(threads)}）")
+    if without_effort:
+        errors.append(f"主线标题下第一行须是「{EFFORT_PREFIX}…」：{'、'.join(without_effort)}")
     if not has_overview:
-        warnings.append("缺少一级标题「# 当日概览」")
-    if legacy_found:
-        warnings.append(
-            f"包含已退出的跨日承接章节（{'、'.join(legacy_found)}），持续跟进建议转入 Work"
-        )
-    if len(core_threads) > MAX_CORE_THREADS:
-        warnings.append(f"核心主线超过 {MAX_CORE_THREADS} 条（当前 {len(core_threads)} 条）")
+        warnings.append(f"缺少一级标题「# {OVERVIEW_HEADING}」")
     compact_chars = len(re.sub(r"\s+", "", body))
     if compact_chars > MAX_BODY_CHARS:
         warnings.append(f"正文偏长（当前 {compact_chars} 非空白字符，建议控制在 {MAX_BODY_CHARS} 以内）")
@@ -935,18 +989,18 @@ def lint_report_body(body: str) -> Dict[str, List[str]]:
     return {"errors": errors, "warnings": warnings}
 
 
-def previous_confirmed_report(reports_root: Path, before_day: date) -> Optional[Dict[str, Any]]:
-    """Return the latest confirmed daily report strictly before ``before_day``."""
+def previous_report(reports_root: Path, before_day: date) -> Optional[Dict[str, Any]]:
+    """Return the latest settled daily report strictly before ``before_day``."""
 
     rows = [
         row
         for row in list_reports(reports_root)
         if not row.get("error") and date.fromisoformat(row["day"]) < before_day
     ]
-    confirmed_rows = [row for row in rows if row.get("status") == "confirmed"]
-    if not confirmed_rows:
+    settled_rows = [row for row in rows if row.get("status") in SETTLED_STATUSES]
+    if not settled_rows:
         return None
-    latest = max(confirmed_rows, key=lambda row: row["day"])
+    latest = max(settled_rows, key=lambda row: row["day"])
     prev_day = date.fromisoformat(latest["day"])
     path = Path(latest["path"])
     _meta, body = read_report(path)
@@ -966,6 +1020,7 @@ def previous_confirmed_report(reports_root: Path, before_day: date) -> Optional[
 
     return {
         "day": latest["day"],
+        "status": latest["status"],
         "path": str(path),
         "body": body,
         "gap_missing_days": gap_missing,

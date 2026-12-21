@@ -36,6 +36,7 @@ const TABS = ["work", "notes", "insights", "daily"];
 
 const labels = {
   draft: "草稿",
+  recorded: "已记录",
   confirmed: "已确认",
 };
 
@@ -60,7 +61,7 @@ function text(value, fallback = "—") {
 }
 
 function stateClass(value) {
-  if (["open", "confirmed"].includes(value)) return "is-blue";
+  if (["open", "recorded", "confirmed"].includes(value)) return "is-blue";
   if (value === "draft") return "is-amber";
   return "";
 }
