@@ -261,7 +261,10 @@ def _clock(value: Any, day: date) -> str:
 
 
 def _duration(seconds: int) -> str:
-    return f"{seconds} 秒" if seconds < 60 else f"{round(seconds / 60)} 分钟"
+    if seconds < 60:
+        return f"{seconds} 秒"
+    minutes = round(seconds / 60)
+    return f"{minutes} 分钟" if minutes < 120 else f"{minutes // 60} 小时 {minutes % 60} 分钟"
 
 
 def _shortened(value: Mapping[str, Any]) -> str:
@@ -274,7 +277,7 @@ def _render_turn(day: date, turn: Mapping[str, Any], previous: Optional[Mapping[
     if previous is None or any(turn[key] != previous[key] for key in place):
         title = turn["conversation_title"] or turn["conversation_id"]
         lines += [
-            f"## [{turn['source']}] {turn['project_key']} · {title}",
+            f"## [{turn['source']}] {turn['project_key'] if turn['project_kind'] == 'project' else '未归项目'} · {title}",
             f"工作区 {turn['workspace'] or '未知'}" + (" · 由程序发起，非本人会话" if turn["program_thread"] else ""),
             "",
         ]

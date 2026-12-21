@@ -110,7 +110,7 @@ class SemanticsHardeningTest(unittest.TestCase):
         self.assertEqual("实际提问", remaining3)
         self.assertEqual(["agents_md"], tags3)
 
-    def test_t3_preambles_leave_only_what_the_person_typed(self):
+    def test_host_preambles_leave_only_what_the_person_typed(self):
         history = "Context handoff (full_thread_summary):\nProvider context handoff. Thread: t-1.\n" + "旧内容\n" * 500
         for preamble, tag in (
             (history, "context_handoff"),
@@ -120,6 +120,14 @@ class SemanticsHardeningTest(unittest.TestCase):
             with self.subTest(tag=tag):
                 remaining, tags = strip_injected_sections(f"{preamble}\n\nUser message:\n按 B 方案改，别动接口")
                 self.assertEqual(("按 B 方案改，别动接口", [tag]), (remaining, tags))
+        for opening in ("# Files mentioned by the user:\n\n## a.pptx: /tmp/a.pptx", "# Applications mentioned by the user:\n<appshot>",
+                        "## Referenced chats with Codex:\n[]"):
+            for marker in ("## My request:", "## My request for Codex:"):
+                self.assertEqual(("按模板优化", ["mentions"]), strip_injected_sections(f"{opening}\n{marker}\n按模板优化"))
+        self.assertEqual(
+            ("做一个心愿墙", ["smartwork_application_context"]),
+            strip_injected_sections("<smartwork_application_context>\n记忆\n</smartwork_application_context>\n\n做一个心愿墙"),
+        )
         # Codex receives the history as a part of its own, with no message in it.
         self.assertEqual(("", ["context_handoff"]), strip_injected_sections(history))
         quoted = "Context handoff 这个机制是怎么工作的？"

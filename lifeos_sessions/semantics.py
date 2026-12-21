@@ -49,6 +49,7 @@ _INJECTED_PREFIXES = (
     "<collaboration_mode>",
     "<skills_instructions>",
     "<apps_instructions>",
+    "<external_codex_apps_",
 )
 # Paired XML-like scaffolding tags that host applications prepend or append
 # inside a user turn.  Only complete opening+closing sections at the boundary
@@ -80,6 +81,7 @@ _INJECTED_PAIRED_TAGS = (
     "collaboration_mode",
     "skills_instructions",
     "apps_instructions",
+    "smartwork_application_context",
 )
 _LEADING_TAG_RE = re.compile(
     r"\A\s*<(?P<tag>" + "|".join(re.escape(tag) for tag in _INJECTED_PAIRED_TAGS) + r")(?:\s[^>]*)?>.*?</(?P=tag)>\s*",
@@ -106,22 +108,39 @@ _INJECTED_PATTERNS = (
     re.compile(r"^# Applications mentioned by the user:"),
     re.compile(r"^\[Slock inbox notice:"),
     re.compile(r"^<subagent_notification>"),
+    re.compile(r"^Side conversation boundary\."),
+    re.compile(r"^\[Historical user; "),
 )
 # A queued message the UI re-submits verbatim on the next turn.
 _RESUBMIT_PREFIX = "↪"
-# T3 Code replays another provider's history, or the main thread's state, in
-# front of what the person typed and marks where their own words begin.  The
-# preamble runs to tens of thousands of characters, so unless it is peeled the
-# request at its end is the part any excerpt drops.
-_T3_PREAMBLE_RE = re.compile(
-    r"\A\s*(?:<user_request>\s*)?(?:Context (?P<context_handoff>handoff) \("
-    r"|You are in a (?P<side_chat>side chat) beside the main thread\.)"
+# Text a host puts in front of what the person typed, and the line after which
+# their own words begin.  The preamble can run to tens of thousands of
+# characters, so unless it is peeled the request at its end is the part any
+# excerpt drops.  Everything after the *first* marker is kept: a preamble that
+# quotes the marker then leaves noise behind, never a missing sentence.
+_T3_MESSAGE_MARKER = re.compile(r"\n\nUser message:\n")
+_CODEX_REQUEST_MARKER = re.compile(r"\n## My request[^\n]{0,20}:[ \t]*\n")
+_HOST_PREAMBLES = tuple(
+    (tag, re.compile(r"\A\s*(?:<user_request>\s*)?(?:" + opening + ")"), marker, replayed)
+    for tag, opening, marker, replayed in (
+        # ``replayed``: with no marker the whole text is history, and the
+        # person's message arrives as a part of its own.
+        ("context_handoff", r"Context handoff \(", _T3_MESSAGE_MARKER, True),
+        ("side_chat", r"You are in a side chat beside the main thread\.", _T3_MESSAGE_MARKER, True),
+        ("host_note", r"Note: T3 Code stopped your previous turn\b", _T3_MESSAGE_MARKER, False),
+        ("mentions", r"# (?:Files|Applications) mentioned by the user:", _CODEX_REQUEST_MARKER, False),
+        ("mentions", r"## Referenced chats with Codex:", _CODEX_REQUEST_MARKER, False),
+    )
 )
-_T3_MESSAGE_MARKER = "\n\nUser message:\n"
-# T3 Code states when another agent or a schedule sent a prompt.  It is still
-# the request that opened the turn, so it is not scaffolding to hide -- it is
-# just not the person speaking.
-_T3_RELAY_RE = re.compile(r"\A\s*\[T3 Code: [^\n]{0,400}\bnot the user\b[^\n]{0,80}\]")
+# A prompt another agent, a schedule or the host itself sent.  It is still the
+# request that opened the turn, so it is not scaffolding to hide -- it is just
+# not the person speaking.
+_RELAYED_PROMPT_RE = re.compile(
+    r"\A\s*(?:\[T3 Code: [^\n]{0,400}\bnot the user\b[^\n]{0,80}\]"
+    r"|Delegated task node:delegated-task:"
+    r"|Note: the T3 server restarted\b"
+    r"|Continue where you left off\.(?:\s*\Z| Your last turn was cut short\b))"
+)
 
 # Targets are harvested from any tool payload key that looks like a path, so
 # screenshot caches and opaque handles arrive next to real edits.
@@ -232,6 +251,8 @@ _INERT_COMMANDS = frozenset({
 _READ_ONLY_GIT = frozenset({
     "status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "grep",
 })
+_QUOTED = re.compile(r"'[^']*(?:'|\Z)|\"[^\"]*(?:\"|\Z)")
+_HARMLESS_REDIRECT = re.compile(r"\d?>(?:&\d|\s*/dev/null)")
 _COMMAND_NAME = re.compile(r"^[A-Za-z][\w.+-]*$")
 _SUBCOMMAND = re.compile(r"^[a-z][a-z0-9_-]*$")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -356,13 +377,15 @@ def strip_injected_sections(value: Any) -> Tuple[str, List[str]]:
             text = unwrapped.group(1).strip()
             changed = True
             continue
-        preamble = _T3_PREAMBLE_RE.match(text)
-        if preamble:
-            stripped.append("context_handoff" if preamble.group("context_handoff") else "side_chat")
-            # Without the marker the whole text is replayed history; the
-            # person's message then arrives as a part of its own.
-            text = text.rpartition(_T3_MESSAGE_MARKER)[2].strip() if _T3_MESSAGE_MARKER in text else ""
-            changed = True
+        for tag, opening, marker, replayed in _HOST_PREAMBLES:
+            if not opening.match(text):
+                continue
+            begins = marker.search(text)
+            if begins or replayed:
+                stripped.append(tag)
+                text = text[begins.end():].strip() if begins else ""
+                changed = True
+            break
     return text, stripped
 
 
@@ -428,7 +451,7 @@ def classify_origin(author_role: Any, text: Any) -> str:
     value = str(text or "").strip()
     if not value:
         return "user"
-    if _T3_RELAY_RE.match(value):
+    if _RELAYED_PROMPT_RE.match(value):
         return "agent"
     return "system_injected" if is_injected_text(value) else "user"
 
@@ -708,7 +731,11 @@ def _segment_label(segment: str) -> Optional[str]:
     if not tokens:
         return None
     base = _basename(tokens[0])
-    if not _COMMAND_NAME.match(base) or base in _INERT_COMMANDS or is_read_only_check(segment):
+    if not _COMMAND_NAME.match(base) or base in _INERT_COMMANDS:
+        return None
+    # Quoted patterns are full of characters that would otherwise read as shell
+    # syntax, and a stored command may be cut inside one.
+    if is_read_only_check(_HARMLESS_REDIRECT.sub("", _QUOTED.sub("x", segment))):
         return None
     if base in _VERIFYING_INTERPRETERS:
         for index, token in enumerate(tokens[1:], start=1):

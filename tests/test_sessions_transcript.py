@@ -183,6 +183,8 @@ class ActionLabelTest(unittest.TestCase):
             "for f in a b; do rsync -a $f lab:x; done: passed": ["rsync"],
             "git status --short && git log --oneline: passed": [],
             "rg foo src | head -5: passed": [],
+            "rg -n 'color-mix\\(|$x' src 2>/dev/null | head: passed": [],
+            "cat notes.md > copy.md: passed": ["cat"],
             "Read: passed": [],
             "mcp__t3-code__delegate_task: passed": ["mcp__t3-code__delegate_task"],
         }
