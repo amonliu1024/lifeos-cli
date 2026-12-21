@@ -443,6 +443,27 @@ class ClaudeHardeningTest(unittest.TestCase):
             self.assertEqual(0, len(res.slices))
 
 
+    def test_resume_placeholder_is_not_the_answer_the_outcome_or_the_end(self):
+        def scan(model):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _write_jsonl(
+                    root / "projects" / "-proj" / "resumed.jsonl",
+                    [
+                        {"type": "user", "sessionId": "s-r", "uuid": "u-1", "timestamp": "2026-08-08T01:00:00Z", "message": {"role": "user", "content": "重建并核对"}},
+                        {"type": "assistant", "sessionId": "s-r", "uuid": "a-1", "parentUuid": "u-1", "timestamp": "2026-08-08T01:00:05Z", "message": {"role": "assistant", "model": "claude", "content": [{"type": "text", "text": "正在后台重建"}], "stop_reason": "tool_use"}},
+                        {"type": "assistant", "sessionId": "s-r", "uuid": "a-2", "parentUuid": "a-1", "timestamp": "2026-08-08T11:00:00Z", "message": {"role": "assistant", "model": model, "content": [{"type": "text", "text": "No response requested."}], "stop_reason": "stop_sequence"}},
+                    ],
+                )
+                res = ClaudeAdapter(root).scan(SourceScanRequest(_window("2026-08-08T00:00:00Z", "2026-08-09T00:00:00Z")))
+                [item] = map(_as_dict, res.slices)
+                return item["blocks"][-1]["text"], item["turn_completion"], item["ended_at"]
+
+        self.assertEqual(("正在后台重建", "incomplete", "2026-08-08T01:00:05.000Z"), scan("<synthetic>"))
+        # The same words from the model itself are an answer.
+        self.assertEqual("No response requested.", scan("claude")[0])
+
+
 class OtherAdaptersHardeningTest(unittest.TestCase):
     def test_deepseek_format_drift_abort_omission_and_write_changed_targets(self):
         with tempfile.TemporaryDirectory() as temporary:

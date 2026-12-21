@@ -66,7 +66,7 @@ from .tool_results import failure_text, paired_status
 ADAPTER_NAME = "claude"
 # Bumped only for Claude-specific parsing changes; shared extraction and
 # Slice Schema revisions enter each adapter's ``cache_generation``.
-ADAPTER_VERSION = "3"
+ADAPTER_VERSION = "4"
 _UTC = timezone.utc
 # A source can contain a very large number of malformed branches (especially
 # in long-lived Claude project logs).  Keep both the adapter result and each
@@ -1727,6 +1727,19 @@ def _clean_text(value: Any) -> str:
     return str(value).replace("\r\n", "\n").strip()
 
 
+def _is_resume_placeholder(data: Mapping[str, Any]) -> bool:
+    """Recognise the reply Claude Code writes itself when it resumes a session.
+
+    It closes a turn that was cut short, often hours later, and carries a
+    terminal stop reason.  Read as a reply it would replace what the agent
+    really said, mark the turn completed and stretch it to the resume time.
+    """
+
+    if data.get("type") != "assistant" or _message(data).get("model") != "<synthetic>":
+        return False
+    return _extract_text(data) == "No response requested."
+
+
 def _is_compact_or_noise(data: Mapping[str, Any]) -> bool:
     typ = str(data.get("type") or "").lower()
     if typ in {
@@ -1764,7 +1777,7 @@ def _is_compact_or_noise(data: Mapping[str, Any]) -> bool:
         or subtype in {"away_summary", "turn_duration"}
     ):
         return True
-    return False
+    return _is_resume_placeholder(data)
 
 
 _SYSTEM_TEXT_MARKERS = (
