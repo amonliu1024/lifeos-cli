@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
@@ -26,6 +26,7 @@ from .projects import ProjectMap
 from .retention import CONFIG_NAME as RETENTION_CONFIG, RetentionPolicy
 
 from .store import SessionNotFound, SessionsStore, StoreError
+from .transcript import DEFAULT_MAX_CHARS, MIN_MAX_CHARS, build_transcript, render_transcript
 from .adapters import (
     SESSION_SOURCE_NAMES,
     source_roots,
@@ -538,6 +539,31 @@ def command_pack(args: Any) -> None:
         )
 
 
+def command_transcript(args: Any) -> None:
+    try:
+        day = date.fromisoformat(args.day)
+    except ValueError:
+        _fail("--day 必须是 YYYY-MM-DD")
+    if args.offset < 0:
+        _fail("--offset 不能为负")
+    if args.max_chars < MIN_MAX_CHARS:
+        _fail(f"--max-chars 至少为 {MIN_MAX_CHARS}")
+    try:
+        page = build_transcript(
+            SessionsStore(args.sessions_root),
+            day,
+            offset=args.offset,
+            max_chars=args.max_chars,
+            project_map=_project_map(args.data_dir),
+        )
+    except (FileNotFoundError, SessionError, StoreError, TypeError, ValueError) as exc:
+        _fail(str(exc), 1)
+    if args.json:
+        sys.stdout.write(canonical_json(page))
+    else:
+        sys.stdout.write(render_transcript(page))
+
+
 def register_sessions_parser(domains: Any, data_dir: Path) -> None:
     sessions = domains.add_parser(
         "sessions",
@@ -874,3 +900,25 @@ def register_sessions_parser(domains: Any, data_dir: Path) -> None:
     )
     command.add_argument("--json", action="store_true", help="输出完整 pack JSON")
     command.set_defaults(handler=command_pack)
+
+    command = commands.add_parser(
+        "transcript",
+        help="只读输出某个自然日的完整对话稿，按会话分组、分页不丢轮次",
+        description=(
+            "覆盖当天（Asia/Shanghai）全部 Slice，不抽样：每轮给出本人说的话全文、中断、"
+            "最终答复开头、动作清单与时间。跨零点的一轮在两天里都会出现。只读派生存储，不回源。"
+        ),
+        epilog=(
+            "超过 1,500 字的本人消息保留开头和结尾，答复保留前 600 字，都注明原长；"
+            "完整内容用该轮的 Slice ID 执行 sessions show 读取。命令按名称归并计数，自动审批放行只计数。"
+            "页尾给出下一页的 --offset；翻页途中 transcript_id 变化说明会话库有更新，应从头读。"
+        ),
+    )
+    command.add_argument("--day", required=True, metavar="YYYY-MM-DD", help="目标自然日（Asia/Shanghai）")
+    command.add_argument("--offset", type=int, default=0, metavar="N", help="从第几轮之后开始（取上一页的 next_offset，默认 0）")
+    command.add_argument(
+        "--max-chars", type=int, default=DEFAULT_MAX_CHARS, metavar="CHARS",
+        help=f"每页对话正文的字数上限（默认 {DEFAULT_MAX_CHARS}）；单独一轮超出时整轮返回，--json 用同样的分页",
+    )
+    command.add_argument("--json", action="store_true", help="输出当前页 JSON")
+    command.set_defaults(handler=command_transcript)

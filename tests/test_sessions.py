@@ -197,6 +197,35 @@ class SessionsCLIIntegrationTest(unittest.TestCase):
         self.assertLessEqual(pack["byte_size"], 20000)
         self.assertEqual(pack["byte_size"], len(packed.stdout.encode("utf-8")))
 
+    def test_transcript_covers_every_slice_of_a_three_source_day(self):
+        window = ("--from", "2026-08-07T16:00:00Z", "--to", "2026-08-08T16:00:00Z")
+        sources = [value for name in ("codex", "claude", "smartwork") for value in ("--source", name)]
+        # The fixtures hold a corrupt record on purpose, so the scan is partial.
+        self.assertEqual(1, self.run_cli("scan", *sources, *window).returncode)
+        stored = {
+            item["slice_id"]: json.loads(self.run_cli("show", item["slice_id"], "--json").stdout)
+            for item in json.loads(self.run_cli("list", *window, "--json").stdout)
+        }
+        self.assertEqual({"codex", "claude", "smartwork"}, {item["source"] for item in stored.values()})
+
+        result = self.run_cli("transcript", "--day", "2026-08-08", "--json")
+        self.assertEqual(0, result.returncode, result.stderr)
+        page = json.loads(result.stdout)
+        self.assertIsNone(page["next_offset"])
+        self.assertEqual(set(stored), {turn["slice_id"] for turn in page["turns"]})
+        for turn in page["turns"]:
+            blocks = stored[turn["slice_id"]]["blocks"]
+            self.assertEqual(
+                [block["text"].strip() for block in blocks if block["origin"] == "user" and not block["context"]],
+                [message["text"] for message in turn["messages"] if message["by"] == "self"],
+            )
+            replies = [block["text"].strip() for block in blocks if block["origin"] == "agent"]
+            self.assertEqual(replies[-1:], [turn["reply"]["text"]] if turn["reply"] else [])
+        text = self.run_cli("transcript", "--day", "2026-08-08")
+        self.assertTrue(text.stdout.startswith("# 2026-08-08 对话稿"), text.stderr)
+        self.assertTrue(text.stdout.endswith("[完]\n"))
+        self.assertEqual(2, self.run_cli("transcript", "--day", "2026-8-8").returncode)
+
     def test_public_help_exposes_only_agent_sources_and_no_persistent_scope(self):
         sessions_help = self.run_cli("--help")
         self.assertEqual(0, sessions_help.returncode, sessions_help.stderr)

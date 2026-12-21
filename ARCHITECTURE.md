@@ -110,6 +110,8 @@ DChat Service 负责最多三路会话读取，同一会话的窗口拆分保持
 
 Sessions checkpoint 的 `cache_generation` 由来源 Adapter revision、shared extraction revision 和 Slice Schema 共同决定。来源特有解析变化只提升对应 Adapter revision，共享提取或判断语义变化提升 shared extraction revision。
 
+同一份 Slice 有两类读取视图：`pack` 的 index 与 detail 按预算排序、抽样；`transcript` 按自然日完整输出，每轮的裁剪只取决于该轮自身，预算只决定在哪里分页，所以各页拼起来与不分页一致。自动审批放行的复核线程只计数，其余 Slice 一轮不缺。谁在说话由 `semantics` 在入库时判定：T3 Code 的上下文交接与侧聊前言会剥掉，只留本人输入；其他 Agent 或定时任务代发的提示仍开启一轮，但 `origin` 记为 `agent`。
+
 Sessions 的工具状态由 `tool_results` 统一判定，适配器在同一 Turn 内按调用 ID 关联返回结果。工具记录只保存源文件相对位置、字节范围和内容哈希；`evidence` 负责 `sessions show --evidence-ref` 的来源目录检查、记录哈希核验与分页回读。原文留在来源文件，引用随 Slice revision 保存；Codex 原文被就地压缩为 `.jsonl.zst` 时自动回退读取；来源变化时需重新采集，来源已被轮换删除时报告来源已轮换（仅保留库内 Slice）。
 
 Pi Adapter 读取 `~/.pi/agent/sessions` 的 v2/v3 树形 JSONL，以原生 user message ID 作为 Turn 身份，通过 `parentId` 归并真实分支事件；compaction、branch summary、扩展注入和 thinking 不进入正文。它与 Codex、Claude、SmartWork、DeepSeek、AntiGravity 共用同一 Slice、checkpoint 与清洗接口，不建立 Pi 专用存储。

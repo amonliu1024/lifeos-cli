@@ -32,6 +32,7 @@ from lifeos_calendar.store import CalendarStore
 from lifeos_company_time.store import Records, read_records
 from lifeos_config.core import LifeOSConfig
 from lifeos_sessions.projects import ProjectMap, normalize_path
+from lifeos_sessions.semantics import is_program_thread
 from lifeos_sessions.store import SessionsStore
 
 from . import store
@@ -136,10 +137,7 @@ def _self_messages(
     messages = 0
     delegated = 0
     for item in slices:
-        thread_source = (item.get("source_meta") or {}).get("thread_source")
-        if thread_source not in (None, "", "user"):
-            # Sub-agent, reviewer and automation threads speak with a program's
-            # voice; their "user" turns are not the person's time.
+        if is_program_thread(item):
             delegated += 1
             continue
         bucket = bucket_of(item.get("workspace"))

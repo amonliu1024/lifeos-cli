@@ -105,6 +105,8 @@ Work 的当前事实只有三类：按天记下的每一笔（`entries.json`）�
 
 Sessions、Git、DChat 和 Calendar 四类证据全部只读来源、只写私有快照，既不改动来源，也不写入 Work。Sessions 适配器只读来源文件；Git 证据只读取显式注册的本地检出，不联系远端；DChat 群聊只在当前有效 `lifeos-project.json` 的 `sources.dchat.groups` 中声明时读取正文。Calendar 只读日程并保存私有快照，参会情况由本人确认。各来源的采集窗口、索引和 JSON 输出以 `lab lifeos sessions/git/dchat/calendar --help` 为准。
 
+要读某一天到底说了什么、做了什么，用 `lab lifeos sessions transcript --day YYYY-MM-DD`：当天每一轮都在，不抽样，按会话分组给出本人说的话、中断、最终答复开头、动作清单和时间。一页放不下时，按页尾的 `--offset` 接着读。超长粘贴保留开头和结尾，答复保留前 600 字，都注明原长，全文用该轮的 Slice ID 执行 `sessions show` 读取。`index` 和 `pack` 是按预算挑重点的视图，适合先看概貌再深读。
+
 会话摘要会区分工具的成功、失败、中断和待返回状态。需要核对完整工具输出时，先用 `lab lifeos sessions show <slice-id> --json` 取得 `source_meta.evidence_records`，再用 `lab lifeos sessions show <slice-id> --evidence-ref <ref> --json` 精确回读；长记录按返回的 `next_offset` 配合 `--offset` 继续读取。来源文件已修改或旧 Slice 没有引用时，需要重新扫描对应窗口。
 
 `lab lifeos dchat scan` 最多同时读取三个会话；扫描进度输出到 stderr，包含完成数、失败与部分缺失数、总耗时和正在读取的会话耗时。`--json` 的 stdout 仍只返回最终扫描结果。

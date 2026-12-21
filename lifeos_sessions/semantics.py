@@ -221,6 +221,19 @@ _READ_ONLY_WRITE_FORMS = {
     "sort": frozenset({"-o", "--output"}),
     "awk": frozenset({"--inplace"}),
 }
+# Shell words that carry no action of their own; the ones in
+# ``_SHELL_KEYWORDS`` are followed by a command that does.
+_SHELL_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "!", "{"})
+_INERT_COMMANDS = frozenset({
+    "cd", "export", "set", "unset", "local", "for", "done", "fi", "case", "esac", "in", "}",
+    "[", "[[", "test", "true", "false", "exit", "return", "break", "continue", "trap",
+    "source", "umask", "sleep", "wait", "date", "ps", "pgrep", "lsof", "command",
+})
+_READ_ONLY_GIT = frozenset({
+    "status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "grep",
+})
+_COMMAND_NAME = re.compile(r"^[A-Za-z][\w.+-]*$")
+_SUBCOMMAND = re.compile(r"^[a-z][a-z0-9_-]*$")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SHELL_SYNTAX = re.compile(r"[\s;&|()<>$]")
 _INSTALLERS = frozenset({
@@ -680,6 +693,75 @@ def is_verifying_check(value: Any) -> bool:
             return True
         return re.split(r"[/\\]", label, maxsplit=1)[0] in _VERIFYING_TOOLS
     return any(_segment_is_verifying(segment) for segment in _shell_command_segments(label))
+
+
+def _segment_label(segment: str) -> Optional[str]:
+    """Name one shell segment by its program and subcommand, or ``None`` when it only looks."""
+
+    try:
+        tokens = shlex.split(segment, posix=True)
+    except ValueError:
+        tokens = segment.split()
+    while tokens and tokens[0] in _SHELL_KEYWORDS:
+        tokens = tokens[1:]
+    tokens = _strip_command_wrappers(tokens)
+    if not tokens:
+        return None
+    base = _basename(tokens[0])
+    if not _COMMAND_NAME.match(base) or base in _INERT_COMMANDS or is_read_only_check(segment):
+        return None
+    if base in _VERIFYING_INTERPRETERS:
+        for index, token in enumerate(tokens[1:], start=1):
+            if token == "-m" and index + 1 < len(tokens):
+                return f"{base} -m {tokens[index + 1]}"
+            if token in {"-", "-c", "-e", "-lc"}:
+                break
+            if not token.startswith("-"):
+                return f"{base} {_basename(token)}"
+        return base
+    words: List[str] = []
+    for token in tokens[1:]:
+        if _SUBCOMMAND.match(token):
+            words.append(token)
+            if len(words) == 2:
+                break
+        elif words:
+            break
+    if base == "git" and words[:1] and words[0] in _READ_ONLY_GIT:
+        return None
+    return " ".join([base, *words])
+
+
+def action_labels(value: Any) -> Tuple[List[str], str]:
+    """Name what a recorded tool call did, with its status.
+
+    A stored check is ``<tool name or one-line command>: <status>``.  Quoting
+    every command would bury a turn under paths and inline scripts, so a
+    reader that wants the shape of the work gets ``git commit`` or
+    ``npm run build`` instead.  A call that only looked at things names
+    nothing: the list comes back empty and the caller counts it as such.
+    """
+
+    text = str(value).strip()
+    label, separator, status = text.rpartition(":")
+    label = (label if separator else text).strip()
+    status = status.strip() if separator else "unknown"
+    if not _SHELL_SYNTAX.search(label):
+        return ([] if not label or is_read_only_tool(label) else [label]), status
+    # An inline script's body is not a sequence of commands.
+    script = label.split("<<", 1)[0]
+    labels = (_segment_label(segment) for segment in _shell_command_segments(script))
+    return list(dict.fromkeys(item for item in labels if item)), status
+
+
+def is_program_thread(slice_value: Mapping[str, Any]) -> bool:
+    """True for sub-agent, reviewer and automation threads.
+
+    A program opened them, so even a block with ``origin: "user"`` is that
+    program's prompt and never the person's words or time.
+    """
+
+    return (slice_value.get("source_meta") or {}).get("thread_source") not in (None, "", "user")
 
 
 def normalize_title(value: Any) -> Optional[str]:
