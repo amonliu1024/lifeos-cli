@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -43,15 +43,23 @@ def _projects_summary(config: Optional[LifeOSConfig]) -> Dict[str, Any]:
     }
 
 
+def _supporting_scan_ready(latest: Optional[Dict[str, Any]], window_to: datetime) -> bool:
+    return bool(
+        latest
+        and latest.get("status") in {"complete", "partial"}
+        and store.scan_covers_day(latest.get("captured_at"), window_to)
+    )
+
+
 def _sessions_readiness(
     data_dir: Path,
-    from_iso: str,
-    to_iso: str,
+    window_from: datetime,
+    window_to: datetime,
     config: Optional[LifeOSConfig],
 ) -> Dict[str, Any]:
     enabled_sources = list(config.session_sources) if config else []
     sessions_store = SessionsStore(data_dir / "sessions")
-    window = TimeWindow.from_values(from_iso, to_iso)
+    window = TimeWindow.from_values(window_from.isoformat(), window_to.isoformat())
     scans = sessions_store.list_scans(window=window)
     latest = scans[0] if scans else None
     ready = False
@@ -65,6 +73,7 @@ def _sessions_readiness(
             and latest.get("status") in {"complete", "partial"}
             and no_failed
             and covers_enabled
+            and store.scan_covers_day(latest.get("created_at"), window_to)
         )
     return {
         "enabled_sources": enabled_sources,
@@ -83,7 +92,7 @@ def _sessions_readiness(
     }
 
 
-def _git_readiness(data_dir: Path, from_iso: str, to_iso: str) -> Dict[str, Any]:
+def _git_readiness(data_dir: Path, window_from: datetime, window_to: datetime) -> Dict[str, Any]:
     git_store = GitStore(data_dir / "git")
     error: Optional[str] = None
     repos_total = 0
@@ -95,7 +104,7 @@ def _git_readiness(data_dir: Path, from_iso: str, to_iso: str) -> Dict[str, Any]
     except GitStoreError as exc:
         error = str(exc)
 
-    expected_window = {"from": from_iso, "to": to_iso}
+    expected_window = {"from": window_from.isoformat(), "to": window_to.isoformat()}
     matching = [
         item
         for item in git_store.list_scans()
@@ -103,7 +112,7 @@ def _git_readiness(data_dir: Path, from_iso: str, to_iso: str) -> Dict[str, Any]
     ]
     matching.sort(key=lambda item: (item.get("captured_at") or "", item.get("scan_id") or ""), reverse=True)
     latest = matching[0] if matching else None
-    ready = bool(latest and latest.get("status") in {"complete", "partial"})
+    ready = _supporting_scan_ready(latest, window_to)
     return {
         "repos_total": repos_total,
         "repos_enabled": repos_enabled,
@@ -124,14 +133,16 @@ def _git_readiness(data_dir: Path, from_iso: str, to_iso: str) -> Dict[str, Any]
 
 def _dchat_readiness(
     data_dir: Path,
-    from_iso: str,
-    to_iso: str,
+    window_from: datetime,
+    window_to: datetime,
     config: Optional[LifeOSConfig],
 ) -> Dict[str, Any]:
     enabled = bool(config and config.dchat.enabled)
     configured = bool(enabled and config and config.dchat.dws_wrapper)
-    latest = DChatStore(data_dir / "dchat").latest_scan(from_iso, to_iso) if enabled else None
-    ready = bool(latest and latest.get("status") in {"complete", "partial"})
+    latest = DChatStore(data_dir / "dchat").latest_scan(
+        window_from.isoformat(), window_to.isoformat()
+    ) if enabled else None
+    ready = _supporting_scan_ready(latest, window_to)
     return {
         "enabled": enabled,
         "configured": configured,
@@ -151,13 +162,15 @@ def _dchat_readiness(
 
 def _calendar_readiness(
     data_dir: Path,
-    from_iso: str,
-    to_iso: str,
+    window_from: datetime,
+    window_to: datetime,
     config: Optional[LifeOSConfig],
 ) -> Dict[str, Any]:
     enabled = bool(config and config.calendar.enabled)
-    latest = CalendarStore(data_dir / "calendar").latest_scan(from_iso, to_iso) if enabled else None
-    ready = bool(latest and latest.get("status") in {"complete", "partial"})
+    latest = CalendarStore(data_dir / "calendar").latest_scan(
+        window_from.isoformat(), window_to.isoformat()
+    ) if enabled else None
+    ready = _supporting_scan_ready(latest, window_to)
     return {
         "enabled": enabled,
         "ready": ready,
@@ -233,8 +246,6 @@ def prepare_daily_context(data_dir: Path, day: date) -> Dict[str, Any]:
 
     reports_root = data_dir / "reports"
     window_from, window_to = store.day_window(day)
-    from_iso = window_from.isoformat()
-    to_iso = window_to.isoformat()
 
     report_file = store.report_path(reports_root, day)
     report_info: Dict[str, Any] = {
@@ -263,16 +274,17 @@ def prepare_daily_context(data_dir: Path, day: date) -> Dict[str, Any]:
 
     return {
         "day": day.isoformat(),
-        "window": {"from": from_iso, "to": to_iso},
+        "window": {"from": window_from.isoformat(), "to": window_to.isoformat()},
         "config_error": config_error,
         "report": report_info,
         "previous_report": previous,
+        "unsettled": store.unsettled_days(reports_root, day),
         "projects": _projects_summary(config),
         "sources": {
-            "sessions": _sessions_readiness(data_dir, from_iso, to_iso, config),
-            "git": _git_readiness(data_dir, from_iso, to_iso),
-            "dchat": _dchat_readiness(data_dir, from_iso, to_iso, config),
-            "calendar": _calendar_readiness(data_dir, from_iso, to_iso, config),
+            "sessions": _sessions_readiness(data_dir, window_from, window_to, config),
+            "git": _git_readiness(data_dir, window_from, window_to),
+            "dchat": _dchat_readiness(data_dir, window_from, window_to, config),
+            "calendar": _calendar_readiness(data_dir, window_from, window_to, config),
         },
         "work": _work_summary(data_dir, window_from, window_to),
     }

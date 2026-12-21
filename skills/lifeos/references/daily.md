@@ -20,17 +20,18 @@ lab lifeos reports prepare --day <YYYY-MM-DD> --json
 
 - 目标日已是 `recorded` 或 `confirmed`：保持不变，说明现状后停下。本人明确要求重做时，第五步用 `begin --redo`。
 - 上一篇的「待回答」留到第六步处理，其余正文只用来避免重复交代旧背景。
-- `gap_draft_days` 或 `gap_missing_days` 有日期：来源现在能读到的先补成 `recorded`，补不了的在清单开头说一句缺什么。
+- `unsettled` 列着近 14 天缺的日子和草稿：来源现在能读到的，先按时间顺序各写一篇并落定；补不了的在清单开头说一句缺什么。
+- 目标日还没结束：照常写，但用 `--draft` 存草稿，次日再重写落定。
 
 ## 二、补齐来源
 
-只扫描 `ready=false` 且已配置的来源，未配置的跳过：
+只扫描 `ready=false` 且已配置的来源，未配置的跳过。当天中途做的扫描不算就绪，要重扫：
 
 | 来源 | 动作 | 读不到时 |
 | --- | --- | --- |
 | Sessions（必需） | `sessions scan --source all --from <from> --to <to> --json` 后 `sessions validate --scan <id>`，细则见 [`session-evidence.md`](session-evidence.md) | 停下报告 Pending，不把空结果写成「当天没有工作」 |
 | DChat | 按 [`dchat-evidence.md`](dchat-evidence.md) | 照常写，但用 `--draft` 存草稿 |
-| Calendar | 按 [`calendar-evidence.md`](calendar-evidence.md) | 照常写，省略「会议」，用 `--draft` 存草稿 |
+| Calendar | 按 [`calendar-evidence.md`](calendar-evidence.md) | 照常写，省略「会议」，用 `--draft` 存草稿；本人说清当天开了哪些会后，按他说的写并落定 |
 | Git | `git scan` 后 `git validate --scan <id>` | 照常写，提交、推送、部署只写成会话里的说法 |
 
 ## 三、读完当天
@@ -78,6 +79,7 @@ lab lifeos reports validate
 
 - **会议**：只列拿不准的，撞时间之类的疑点跟在后面。
 - **更新建议**：用 `lab lifeos work entries --live` 和当天动过的项目的 `CURRENT.md` 核对，只列当天的事让它过时或了结的记录，以及值得长期跟的新线索。每条写清对象和改成什么，拿不准依据的不列。带 `（lifeos关注）` 的推进项按 [`work.md`](work.md) 的「项目关注联动候选」核对。
+- **不再提**：列之前先查近 30 天日报里标了「不跟」的（`grep -rh "不跟" <日报目录>`，目录见 `report.path`），同一件事没有新变化就不列。
 - **顺延**：上一篇「待回答」里的更新建议，仍成立的并进今天，已被后来的事了结的去掉；会议不顺延，留到填工时时再问。
 - 没有要本人定的，写「没有要你定的」。是草稿时，第一行写「草稿」和缺哪一路来源。
 
@@ -91,7 +93,7 @@ lab lifeos reports validate
    - 会议：`lab lifeos calendar attendance set --instance <instance_id> --rule attend|skip [--project <project_key>]`；说「这个系列以后都去／不去」时用 `calendar series set`。
    - Work：转 [`work.md`](work.md) 的写入分支。
    - 项目文档：按那个项目自己的规则改。
-2. 把结果并回当天正文：去了的会写进「会议」，纠正过的主线重写，答过的从「待回答」删掉，决定不跟的线索在「新线索」里注明「不跟」，以后不再提。
+2. 把结果并回当天正文：去了的会写进「会议」，纠正过的主线重写，答过的从「待回答」删掉，决定不跟的在「新线索」里留一条并注明「不跟」。
 3. `lab lifeos reports write --day <YYYY-MM-DD> --body-file - --json`，保持已记录状态、更新 `updated_at`，旧正文自动留一份快照。再跑 `reports validate`。
 
 回答里新说的事先看发生时间：目标日当天的补进这一篇，之后才定的留给对应那天。

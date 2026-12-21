@@ -31,6 +31,8 @@ PERIODIC_STATUSES = ("draft", "confirmed")
 # A settled daily may be read by every consumer.  New days settle as recorded;
 # confirmed only remains on days settled before the daily became a memory.
 SETTLED_STATUSES = ("recorded", "confirmed")
+UNSETTLED_LOOKBACK_DAYS = 14
+
 FIELD_ORDER = (
     "day",
     "period",
@@ -903,28 +905,40 @@ def previous_report(reports_root: Path, before_day: date) -> Optional[Dict[str, 
     if not settled_rows:
         return None
     latest = max(settled_rows, key=lambda row: row["day"])
-    prev_day = date.fromisoformat(latest["day"])
     path = Path(latest["path"])
     _meta, body = read_report(path)
-
-    gap_start = prev_day + timedelta(days=1)
-    between_rows = [
-        row
-        for row in rows
-        if gap_start <= date.fromisoformat(row["day"]) < before_day
-    ]
-    gap_missing = (
-        missing_days(between_rows, gap_start, before_day)
-        if gap_start < before_day
-        else []
-    )
-    gap_drafts = [row["day"] for row in between_rows if row.get("status") == "draft"]
-
     return {
         "day": latest["day"],
         "status": latest["status"],
         "path": str(path),
         "body": body,
-        "gap_missing_days": gap_missing,
-        "gap_draft_days": gap_drafts,
     }
+
+
+def unsettled_days(reports_root: Path, before_day: date) -> Dict[str, List[str]]:
+    """Return recent days before ``before_day`` that are missing or still drafts.
+
+    The look-back is fixed rather than ending at the latest settled report:
+    otherwise settling one day hides every unfinished day before it.
+    """
+
+    rows = [row for row in list_reports(reports_root) if not row.get("error")]
+    if not rows:
+        return {"missing_days": [], "draft_days": []}
+    first = date.fromisoformat(min(row["day"] for row in rows))
+    start = max(first, before_day - timedelta(days=UNSETTLED_LOOKBACK_DAYS))
+    recent = [row for row in rows if start <= date.fromisoformat(row["day"]) < before_day]
+    return {
+        "missing_days": missing_days(recent, start, before_day),
+        "draft_days": sorted(row["day"] for row in recent if row.get("status") == "draft"),
+    }
+
+
+def scan_covers_day(scanned_at: Any, window_to: datetime) -> bool:
+    """A scan taken before the day ended has not seen the rest of that day."""
+
+    try:
+        moment = datetime.fromisoformat(str(scanned_at).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return moment.tzinfo is not None and moment >= window_to

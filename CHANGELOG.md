@@ -20,9 +20,9 @@
 - 上班簿可用 `lifeos company-time set` 记录上下班时间与全天、半天假，用 `show` 按天查看。工作台区分休息、请假与未记录，半天假以「假」角标标在上班时间旁，随 `lifeos push` 镜像。
 - `lifeos sessions transcript --day YYYY-MM-DD [--offset N] [--max-chars CHARS] [--json]` 输出某个自然日的完整对话稿：每一轮都在，按会话分组列出本人说的话、中断、最终答复开头、动作清单和时间，超出一页时给出下一页的 `--offset`。
 - `lifeos calendar attendance set|list` 记单场会议去没去，优先于循环会议名单；`attendance set` 与 `series set` 都可用 `--project` 指定会议计入的项目。日历索引每场会多一个 `attendance` 字段，`summary` 的 attend/skip/unlisted 按生效出席统计。
-- `lifeos reports prepare --day YYYY-MM-DD [--json]` 只读汇总目标自然日的日报状态、上一篇日报、项目清单摘要、四路证据 scan 就绪状态与当日 Work 动态。
+- `lifeos reports prepare --day YYYY-MM-DD [--json]` 只读汇总目标自然日的日报状态、上一篇日报、近 14 天缺的日子和草稿、项目清单摘要、四路证据 scan 就绪状态与当日 Work 动态。
 - `lifeos reports lint [--day YYYY-MM-DD] [--strict] [--json]` 只读检查日报正文卫生；`reports write` 同步拦截正文中泄漏的内部 ID、40 位 commit SHA 与本机路径，`reports validate` 保持兼容历史日报。
-- 已记录的日报可以再次写入正文：保持 `recorded` 状态、更新 `updated_at`，旧稿留一份快照。`reports write --draft` 把来源没读齐的日报存成草稿。
+- 已记录的日报可以再次写入正文：保持 `recorded` 状态、更新 `updated_at`，旧稿留一份快照。`reports write --draft` 把来源没读齐的日报存成草稿；当天还没结束时做的会话扫描不能用来落定。
 - Sessions 新增 AntiGravity CLI 只读来源（`antigravity`），从本机 `~/.gemini/antigravity-cli` 采集请求、最终答复与有界执行证据；新安装默认启用，既有私有配置保持显式来源选择不变。
 - `lifeos work task-add --note "…"` 记下待办时一起写一句进展，这句进展也排进进展历史，不必记下后再补一次 `entry-update`。
 - `lifeos work entry-backfill ID --as-of YYYY-MM-DD --note "…"` 补记一版更早的进展：只追加一条带成立日期的审计事件，这一笔当前的进展、背景和更新时间都不变；Web 详情按成立日期把补记排进进展历史。

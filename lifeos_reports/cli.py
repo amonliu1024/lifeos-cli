@@ -128,6 +128,8 @@ def _verify_sessions_scan(
     data_dir: Path,
     day: date,
     scan_id: str,
+    *,
+    settle: bool,
 ) -> None:
     sessions_root = data_dir / "sessions"
     sessions_store = SessionsStore(sessions_root)
@@ -151,6 +153,11 @@ def _verify_sessions_scan(
         src.get("status") == "failed" for src in (scan.get("sources") or [])
     ):
         _fail(f"Sessions scan {scan_id} 状态不可用于生成日报（{scan.get('status')}）")
+    if settle and not store.scan_covers_day(scan.get("created_at"), window_to):
+        _fail(
+            f"Sessions scan {scan_id} 在 {day.isoformat()} 结束之前采集，之后的会话没有读到；"
+            "请重新扫描，当天还没结束时加 --draft 存成草稿"
+        )
 
 
 def command_write(args: Any) -> None:
@@ -165,7 +172,9 @@ def command_write(args: Any) -> None:
         _fail("正文检查未通过：" + "；".join(lint_result["errors"]))
 
     if args.sessions_scan_id:
-        _verify_sessions_scan(data_dir, day, args.sessions_scan_id)
+        _verify_sessions_scan(
+            data_dir, day, args.sessions_scan_id, settle=not args.draft
+        )
 
     with store.locked(reports_root):
         try:
@@ -504,6 +513,13 @@ def command_prepare(args: Any) -> None:
     print(f"{payload['day']} 日报准备 · 状态 {status} · 上一篇 {prev_label}")
     print(f"项目：{payload['projects']['valid_count']} 个有效 · findings {len(payload['projects']['findings'])}")
     print(f"证据：{ready_flags}")
+    unsettled = payload["unsettled"]
+    if unsettled["missing_days"] or unsettled["draft_days"]:
+        print(
+            f"近 {store.UNSETTLED_LOOKBACK_DAYS} 天未落定："
+            f"缺 {'、'.join(unsettled['missing_days']) or '无'}"
+            f" · 草稿 {'、'.join(unsettled['draft_days']) or '无'}"
+        )
     work = payload["work"]
     print(
         f"Work：{'已初始化' if work['initialized'] else '未初始化'}"

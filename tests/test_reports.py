@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from lifeos_calendar.store import CalendarStore
@@ -835,8 +835,9 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
         prepared = json.loads(self.run_cli("prepare", "--day", "2026-08-09", "--json").stdout)
         self.assertEqual("2026-08-06", prepared["previous_report"]["day"])
         self.assertEqual("recorded", prepared["previous_report"]["status"])
-        self.assertEqual(["2026-08-08"], prepared["previous_report"]["gap_missing_days"])
-        self.assertEqual(["2026-08-07"], prepared["previous_report"]["gap_draft_days"])
+        self.assertEqual(
+            {"missing_days": ["2026-08-08"], "draft_days": ["2026-08-07"]}, prepared["unsettled"]
+        )
         self.assertTrue(prepared["sources"]["sessions"]["ready"])
         self.assertEqual("SCAN-20260809-001", prepared["sources"]["sessions"]["latest_scan"]["scan_id"])
         self.assertTrue(prepared["sources"]["calendar"]["ready"])
@@ -844,6 +845,42 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
         self.assertTrue(prepared["work"]["initialized"])
         self.assertEqual(1, len(prepared["work"]["same_day_entries"]))
         self.assertEqual(1, len(prepared["work"]["window_events"]))
+
+    def test_unfinished_days_stay_visible_after_a_later_day_settles(self):
+        self.run_cli("begin", "--day", "2026-08-05")
+        self.run_cli("begin", "--day", "2026-08-07")
+        self.settle("2026-08-07", "recorded")
+
+        prepared = json.loads(self.run_cli("prepare", "--day", "2026-08-08", "--json").stdout)
+
+        self.assertEqual("2026-08-07", prepared["previous_report"]["day"])
+        self.assertEqual(
+            {"missing_days": ["2026-08-06"], "draft_days": ["2026-08-05"]}, prepared["unsettled"]
+        )
+
+    def test_scan_taken_before_the_day_ended_is_not_ready_and_cannot_settle(self):
+        # 明天的窗口此刻一定还没结束，等同于当天中途扫描。
+        day = (datetime.now(store.TIMEZONE).date() + timedelta(days=1)).isoformat()
+        scan_id = self._commit_sessions_scan(day, "SCAN-EARLY-001")
+        self._commit_calendar_scan(day)
+        cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+        cfg["modules"]["calendar"] = {"enabled": True}
+        self.config_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+
+        sources = json.loads(self.run_cli("prepare", "--day", day, "--json").stdout)["sources"]
+        self.assertEqual(scan_id, sources["sessions"]["latest_scan"]["scan_id"])
+        self.assertFalse(sources["sessions"]["ready"])
+        self.assertFalse(sources["calendar"]["ready"])
+
+        self.run_cli("begin", "--day", day)
+        arguments = ("write", "--day", day, "--body-file", "-", "--sessions-scan-id", scan_id)
+        body = "# 当日概览\n\n上午的事。\n"
+        refused = self.run_cli(*arguments, input_text=body, check=False)
+        self.assertEqual(1, refused.returncode)
+        self.assertIn("结束之前采集", refused.stderr)
+        drafted = json.loads(self.run_cli(*arguments, "--draft", "--json", input_text=body).stdout)
+        self.assertEqual("draft", drafted["status"])
+        self.assertIsNone(drafted["recorded_at"])
 
     def test_write_verifies_sessions_scan_and_writes_minimal_recorded_meta(self):
         scan_id = self._commit_sessions_scan("2026-08-09", "SCAN-20260809-002", status="partial")
