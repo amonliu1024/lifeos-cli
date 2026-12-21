@@ -1,4 +1,4 @@
 interface:
   display_name: "LifeOS"
-  short_description: "管理 LifeOS Work，并生成与确认日报、周期报"
-  default_prompt: "请使用 $lifeos 查看或更新我的 LifeOS 工作账本，生成自然日日报，或基于已确认日报总结一个周期。"
+  short_description: "管理 LifeOS Work，生成日报与周期报"
+  default_prompt: "请使用 $lifeos 查看或更新我的 LifeOS 工作账本，生成自然日日报，或基于日报总结一个周期。"

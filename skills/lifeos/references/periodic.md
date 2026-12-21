@@ -1,6 +1,6 @@
 # Periodic 工作流
 
-周期报把一段时间内已经确认的日报整理成更长的判断变化。它只消费 Reports Runtime 中的 confirmed 日报，不重新读取 Sessions、Git、DChat 或 Work，也不补采证据。
+周期报把一段时间内已落定的日报整理成更长的判断变化。已落定指 `recorded` 或 `confirmed`。它只消费 Reports Runtime 中已落定的日报，不重新读取 Sessions、Git、DChat 或 Work，也不补采证据。
 
 ## 一、确定周期与现状
 
@@ -19,9 +19,9 @@ lab lifeos reports periodic path --period <PERIOD> --json
 lab lifeos reports periodic sources --period <PERIOD> --json
 ```
 
-先用 `path` 读取既有状态，再用 `sources` 取得 CLI 计算的唯一窗口。`sources` 默认每页返回 7 份 confirmed 日报正文；第一页的 `coverage` 给出完整来源、缺失日期和 draft 日期，存在 `next_offset` 时继续以 `--offset <next_offset>` 读取，直到它为 `null`。逐页保留已经收敛的主线与日期，不因前一页已形成初步结论而省略后续页。已确认周期报保持不变；只有本人明确要求重做时才使用 `begin --redo`。没有 confirmed 日报时停止，不用空白、draft 日报或重新采集的证据代替。
+先用 `path` 读取既有状态，再用 `sources` 取得 CLI 计算的唯一窗口。`sources` 默认每页返回 7 份已落定日报正文；第一页的 `coverage` 给出完整来源、缺失日期和 draft 日期，存在 `next_offset` 时继续以 `--offset <next_offset>` 读取，直到它为 `null`。逐页保留已经收敛的主线与日期，不因前一页已形成初步结论而省略后续页。已确认周期报保持不变；只有本人明确要求重做时才使用 `begin --redo`。没有已落定日报时停止，不用空白、draft 日报或重新采集的证据代替。
 
-完成标准：规范周期和 CLI 窗口一致；所有分页都已读取且来源只包含 confirmed 日报；缺失与 draft 日期已掌握但没有被误写成“这些天没有工作”。
+完成标准：规范周期和 CLI 窗口一致；所有分页都已读取且来源只包含已落定日报；缺失与 draft 日期已掌握但没有被误写成“这些天没有工作”。
 
 ## 二、建立跨日主线
 
@@ -57,9 +57,9 @@ lab lifeos reports periodic begin --period <PERIOD> --json
 lab lifeos reports periodic write --period <PERIOD> --body-file <PATH|-> --json
 ```
 
-`begin` 会确认当时至少存在一份 confirmed 日报，建立只含周期、窗口和状态的紧凑草稿，并在命令输出中返回当次来源覆盖；正文通过 `write` 写入既有 draft，不直接编辑 Runtime 文件，也不在正文中提供 frontmatter。若 `begin` 返回的来源清单与写作时读取的 `sources` 不一致，重新读取来源后再写，不使用旧正文覆盖新来源。
+`begin` 会确认当时至少存在一份已落定日报，建立只含周期、窗口和状态的紧凑草稿，并在命令输出中返回当次来源覆盖；正文通过 `write` 写入既有 draft，不直接编辑 Runtime 文件，也不在正文中提供 frontmatter。若 `begin` 返回的来源清单与写作时读取的 `sources` 不一致，重新读取来源后再写，不使用旧正文覆盖新来源。
 
-向本人交付草稿时，说明周期、confirmed 日报覆盖数、缺失日和 draft 日；这些属于确认依据，不自动进入报告正文。本人明确确认后才运行：
+向本人交付草稿时，说明周期、已落定日报覆盖数、缺失日和 draft 日；这些属于确认依据，不自动进入报告正文。本人明确确认后才运行：
 
 ```bash
 lab lifeos reports periodic confirm --period <PERIOD> --json

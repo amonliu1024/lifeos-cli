@@ -1,9 +1,14 @@
 # Daily 工作流
 
-本文件拥有日报生成、补写、重做与确认的**执行顺序与交付检查**；正文怎么写和正反例样张见 [`daily-writing-guide.md`](daily-writing-guide.md)，只读问答走 [`daily-readonly.md`](daily-readonly.md)。
+日报是每天自动写下的日记忆：读者是以后的 Agent 和本人，用来找回那天做了什么、定了什么、到了哪一步。写完即落定，不等本人确认；本人只回一张短清单。本文件管执行顺序，轻重判断与正文写法见 [`daily-writing-guide.md`](daily-writing-guide.md)，只读问答走 [`daily-readonly.md`](daily-readonly.md)。
 
-- 若 `~/.local/share/amon-lab/config/lifeos/agent-profile.md` 存在，读取其中的日期时区约定（如 `TZ=Asia/Shanghai date +%F`）与各项目关注视角。
-- 日报不再保留「待办与依赖」「需要关注」两节，也不再从上期日报滚雪球对账；持续跟进交由 `lab lifeos work` 承担，当天新冒出的线索在交付时列为候选。
+若 `~/.local/share/amon-lab/config/lifeos/agent-profile.md` 存在，先读其中的日期时区约定与各项目关注视角。
+
+| 状态 | 含义 |
+| --- | --- |
+| `draft` | 还有该读的来源没读到，下游不读 |
+| `recorded` | 证据齐全、已落定；可以继续按本人的回答改正文 |
+| `confirmed` | 改版前由本人确认过的历史日报，只有本人明确要求重做才动 |
 
 ## 一、准备上下文
 
@@ -11,69 +16,92 @@
 lab lifeos reports prepare --day <YYYY-MM-DD> --json
 ```
 
-`prepare` 只读返回目标自然日 `[from, to)` 窗口、当前日报状态、最近一份已确认前序日报、项目清单摘要、四路来源 `ready` 状态，以及当日 `work.window_events` 与 `work.same_day_entries`。
+返回自然日窗口、当前状态、上一篇已落定日报（`previous_report`）、项目清单、四路来源的就绪状态和当日 Work 动态。
 
-- 目标日已是 `confirmed` 时保持不变；只有本人明确要求重做时，才在第四步使用 `begin --redo`。
-- 前序已确认日报只用来避免重复交代旧背景，不逐项继承旧待办。
+- 目标日已是 `recorded` 或 `confirmed`：保持不变，说明现状后停下。本人明确要求重做时，第五步用 `begin --redo`。
+- 上一篇的「待回答」留到第六步处理，其余正文只用来避免重复交代旧背景。
+- `gap_draft_days` 或 `gap_missing_days` 有日期：来源现在能读到的先补成 `recorded`，补不了的在清单开头说一句缺什么。
 
-## 二、补齐未就绪来源
+## 二、补齐来源
 
-只对 `prepare` 报告 `ready=false` 且已配置的来源执行扫描；尚未配置（`enabled=false` 或无注册 Git 仓库）直接跳过：
+只扫描 `ready=false` 且已配置的来源，未配置的跳过：
 
-1. **Sessions**（必需）：若未就绪，运行 `sessions scan --source all --from <from> --to <to> --json` 并 `sessions validate --scan <scan-id>`，随后读取无过滤的完整 `sessions index`。细则见 [`session-evidence.md`](session-evidence.md)。来源缺失、校验失败或覆盖不足以支撑结论时停下来报告 Pending，不把空 index 写成「当天没有工作」。
-2. **Git**（有启用仓库时）：未就绪时运行 `git scan` 与 `git validate --scan <id>`。正文出现任何提交、推送或部署层结论时，对应仓库窗口内必须有通过校验的快照，否则降级为「会话陈述」。
-3. **DChat**（`enabled=true` 时）：未就绪时按 [`dchat-evidence.md`](dchat-evidence.md) 执行 `dchat scan`、`dchat validate` 与 `dchat index`；遇到 `client_ipc_forbidden` 时保持命令不变，在允许本机 IPC 的环境重试，不操作桌面客户端。
-4. **Calendar**（`enabled=true` 时）：未就绪时按 [`calendar-evidence.md`](calendar-evidence.md) 执行 `calendar scan` 与 `calendar index`，按「性质 → 证据 → 名单」生成「准备记入」和「剔除」两张会议清单。
+| 来源 | 动作 | 读不到时 |
+| --- | --- | --- |
+| Sessions（必需） | `sessions scan --source all --from <from> --to <to> --json` 后 `sessions validate --scan <id>`，细则见 [`session-evidence.md`](session-evidence.md) | 停下报告 Pending，不把空结果写成「当天没有工作」 |
+| DChat | 按 [`dchat-evidence.md`](dchat-evidence.md) | 照常写，但用 `--draft` 存草稿 |
+| Calendar | 按 [`calendar-evidence.md`](calendar-evidence.md) | 照常写，省略「会议」，用 `--draft` 存草稿 |
+| Git | `git scan` 后 `git validate --scan <id>` | 照常写，提交、推送、部署只写成会话里的说法 |
 
-## 三、定调与两阶段收敛
+## 三、读完当天
 
-1. **先抓本人定调（不阻塞出稿）**：优先读取本人在本次对话里给的重点/取舍原话，以及 `prepare` 返回的 `work.same_day_entries`（当天记下的 `note` / `question` / `insight` 是高置信人工锚点）。本人未提前给定调时，直接按证据出稿，在第五步交付时单独列「主线定调核对」。
-2. **渐进深读**：核心主题调用 `sessions pack --activity` 与必要 Slice 的 `sessions show`（必要时 `--evidence-ref`）；次要变化读到对象与终态即停；DChat 只对可能改变主线或终态的会话调用 `dchat pack`。
-3. **先收内部「当日事实简报」再动笔**：写正文前，先在脑内或临时草稿里收出干净的事实简报，把原始 JSON、文件路径和工具日志留在写作窗口之外。每条拟入主线只留四要素：
-   - 昨天为止的旧状态 → 今天之后的新状态（能拿它干什么）
-   - 促成变化的关键拍板或推翻（优先引用本人原话）
-   - 证据实际能证明到的最高交付层
-   - 仍影响下一步或风险的现实缺口（无则省略）
-4. **依简报写正文**：严格按 [`daily-writing-guide.md`](daily-writing-guide.md) 成文，并跑完文末的**写入前 10 项自检**。
+1. **对话稿**：`lab lifeos sessions transcript --day <YYYY-MM-DD>`，按页尾 `--offset` 读到没有下一页。这是主要材料，每一轮都在；只看 `index` 的概貌会漏事。侧聊会重复带上母会话的前几轮，只算一次。答复被截断又关系到结论时，用该轮的 Slice ID 执行 `sessions show`。
+2. **聊天**：先看 `dchat index`，本人发过言的会话都用 `dchat pack` 读原文。很多事是在聊天里定的，会话里没有。
+3. **日历**：按 [`calendar-evidence.md`](calendar-evidence.md) 分成记入、不记和拿不准。
+4. **Work**：`work.same_day_entries` 与 `work.window_events`。本人当天记下的每一笔都是他自己给的重点。
 
-## 四、写入草稿
+✓ 对话稿已到最后一页，本人发过言的聊天都读过；没读到的来源写得出名字。
+
+## 四、判断轻重再写
+
+按 [`daily-writing-guide.md`](daily-writing-guide.md) 先把材料归成事项、逐件判断轻重、定出主线，再写正文，最后过一遍文末自检。本人在这次对话里说过哪件重要时，以他说的为准。
+
+## 五、写入
 
 ```bash
-lab lifeos reports begin --day <YYYY-MM-DD> --json          # 重做已确认日报时加 --redo
+lab lifeos reports begin --day <YYYY-MM-DD> --json          # 重做已落定的日报时加 --redo
 lab lifeos reports write --day <YYYY-MM-DD> --body-file - \
   --sessions-scan-id <SESS_SCAN_ID> \
-  [--git-scan-id <GIT_SCAN_ID> --git-commit-id <REPO@SHA> ...] \
   [--calendar-scan-id <CAL_SCAN_ID>] \
+  [--git-scan-id <GIT_SCAN_ID> --git-commit-id <REPO@SHA> ...] \
   [--work-event-id <EVT_ID> ...] \
-  [--user-notes <N>] [--unresolved <N>] --json
-```
-
-- 优先传 `--sessions-scan-id`（由 CLI 自动吸纳全部唯一 `ACT-*` ID 与清洗计数）和 `--calendar-scan-id`（不传 `--calendar-event-id` 时自动吸纳窗口内全部日程 ID）。
-- `reports write` 会拦截正文中泄漏的内部 ID、40 位 SHA、本机路径及超过 10 条的「还做了」；若返回 `lint_warnings`，先对照规范修完再交付。
-- 日历已启用时，草稿可先写占位或暂不写 `## 会议`，**必须等本人在对话里确认两张会议清单后，再把确认参加的会写入 `## 会议` 并更新草稿**。
-
-## 五、交付、候选与确认
-
-每次交付（首次出稿、收到补录、确认日报）随回复一并给出以下检查结果（无内容时省略对应区）：
-
-1. **主线定调核对**（仅当本人事前未给定调时）：用 1–2 句简问「今天最看重的是否就是这两条、关键取舍原因是否准确」，方便本人一句话纠偏。
-2. **会议确认清单**（日历启用且未定稿时）：列出「准备记入」与「剔除」两张表，说明项目/性质和依据；本人若说某个循环系列以后默认去/不去，顺手调用 `lab lifeos calendar series set`。
-3. **待你判断（当日新线索）**：当天新冒出、事实成立且与本人有关、但拿不准要不要长期跟踪的事项，写清「事实来源 + 与本人关系 + 建议去向（记成 Work 待办 / 随记或疑问 / 不跟踪）」。未经本人确认，绝不自动写入 Work。
-4. **关联更新检查**：用 `lab lifeos work entries --live` 与相关项目 `CURRENT.md`（沿已有引用只查一跳，含 `（lifeos关注）` 标记）核对当天变化：
-   - 已有 Work 或项目表述过时/需了结：列出「目标 ID 或文档位置 + 现状 + 建议改成 + 依据」；
-   - 本人已认领且需持续跟踪的新结果：列新增 Work 候选；
-   - 全部一致或无对应记录：明确写「本次关联检查无需更新」。
-   - 收到补录时先区分发生时间：属于目标日结束前的补入草稿；目标日之后新做的决定留到对应日期和当前更新候选。
-
-本人明确确认后执行：
-
-```bash
-lab lifeos reports confirm --day <YYYY-MM-DD> --json
+  [--user-notes <N>] [--unresolved <「待回答」条数>] [--draft] --json
 lab lifeos reports validate
 ```
 
-若本人同时明确授权了某条 Work 写入或更新候选，转顶层 Work 分支按授权执行并分别回读验证。
+返回的 `status` 是 `recorded` 才算落定。`write` 报错时按提示改正文再写；有 `lint_warnings` 时先改完再交付。
+
+## 六、交付短清单
+
+对话里只给下面这些，不复述正文：
+
+```text
+12-16 已记录
+今天的主线是这几件：报表导出方案定稿（约 1 小时）；门禁改造排期谈妥（约 1.5 小时）；读书笔记站点上线（约 2.5 小时）
+
+会议去了没有
+1. 10:00–12:00 需求评审会
+
+更新建议
+2. 待办「整理报表导出方案」：进展改成「方案已定稿，等研发排期」
+3. 门禁改造 CURRENT：排期一项改为「已谈妥，1 月中旬开工」
+4. 新线索：旧门禁卡停用后没有补办入口，建议记成待办
+
+回「1 去了，2–3 可以，4 不跟」这样就行；主线排得不对也直接说。
+```
+
+- **会议**：只列拿不准的，撞时间之类的疑点跟在后面。
+- **更新建议**：用 `lab lifeos work entries --live` 和当天动过的项目的 `CURRENT.md` 核对，只列当天的事让它过时或了结的记录，以及值得长期跟的新线索。每条写清对象和改成什么，拿不准依据的不列。带 `（lifeos关注）` 的推进项按 [`work.md`](work.md) 的「项目关注联动候选」核对。
+- **顺延**：上一篇「待回答」里的更新建议，仍成立的并进今天，已被后来的事了结的去掉；会议不顺延，留到填工时时再问。
+- 没有要本人定的，写「没有要你定的」。是草稿时，第一行写「草稿」和缺哪一路来源。
+
+同一批问题也写进正文「待回答」，条数与 `--unresolved` 一致。这样换个会话也接得上。
+
+✓ 本人不用打开正文就能逐条回答。
+
+## 七、处理回答
+
+1. 逐条执行并回读，只做本人点头的那几条：
+   - 会议：`lab lifeos calendar attendance set --instance <instance_id> --rule attend|skip [--project <project_key>]`；说「这个系列以后都去／不去」时用 `calendar series set`。
+   - Work：转 [`work.md`](work.md) 的写入分支。
+   - 项目文档：按那个项目自己的规则改。
+2. 把结果并回当天正文：去了的会写进「会议」，纠正过的主线重写，答过的从「待回答」删掉，决定不跟的线索在「新线索」里注明「不跟」，以后不再提。
+3. `lab lifeos reports write --day <YYYY-MM-DD> --body-file - --unresolved <剩余条数> --json`，不带其他证据参数，原有证据会保留，旧正文自动留一份快照。再跑 `reports validate`。
+
+回答里新说的事先看发生时间：目标日当天的补进这一篇，之后才定的留给对应那天。
+
+✓ 每条已采纳的都有回读结果，没提到的仍留在「待回答」。
 
 ## 边界
 
-- 不生成周期报（转 [`periodic.md`](periodic.md)）；不替本人确认日报或自动写入 Work；Git 只读本地注册仓库；DChat 只读 `p2p / extp2p` 私聊与项目清单声明的群聊；日历只读不改日程；重做留下的旧快照仅在本人明确要求时用 `reports prune --apply` 清理。
+写日报不等于可以改别的：没有本人对具体条目的点头，不写 Work、不改项目文档、不动 Git。DChat 只读私聊与项目清单声明的群聊，日历只读。周期报转 [`periodic.md`](periodic.md)。旧稿快照只在本人要求时用 `reports prune --apply` 清理。

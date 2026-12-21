@@ -37,8 +37,8 @@
 
 ## 渐进深读
 
-1. 使用完整 index 盘点全部 Activity，并对每个高重要性 Activity 给出处理结论。
-2. 对核心工作主线，使用与 index 完全相同的窗口和 gap，通过 `pack --activity` 读取所有相关 Activity。
+1. 用 `sessions transcript --day` 读完当天全部对话，这是写日报的主要材料；完整 index 用来核对有没有漏掉的 Activity 和清洗计数。
+2. 对话稿不足以说清某条主线时，使用与 index 完全相同的窗口和 gap，通过 `pack --activity` 读取相关 Activity。
 3. 对承载终态结果、验证、矛盾或影响叙事的非完成边界的 Slice，使用 `show` 深读。摘要仍不足时，从该 Slice 的 `source_meta.evidence_records` 选择对应引用，使用 `sessions show <slice-id> --evidence-ref <ref> --json` 核对原始工具记录；有 `next_offset` 时按需继续分页。引用缺失、来源不可读或哈希变化时，重采相同来源窗口后重新取证；仍缺失则保留该结论的证据缺口。
 4. 次要工作在行动、结果和边界已经成立后停止；轻微信号可以保留在 index 粒度。
 5. pack 报告省略 Activity / block、无法容纳或丢失所需终态 Slice 时，提高边界或精确读取该 Slice，不得从邻近内容或 Agent 声称中补齐。
