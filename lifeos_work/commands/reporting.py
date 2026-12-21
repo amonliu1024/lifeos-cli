@@ -31,15 +31,11 @@ def command_brief(args):
 
 
 def command_show(args):
-    """One record plus, for an entry, the audit events that shaped it."""
-    projects, entries = read_current_data()
-    project = next(
-        (item for item in projects["projects"] if item.get("project_key") == args.id),
-        None,
-    )
-    record = project or find_item(entries["entries"], args.id, "记录")
+    """One entry plus the audit events that shaped it."""
+    _projects, entries = read_current_data()
+    record = find_item(entries["entries"], args.id, "记录")
     print(json.dumps(record, ensure_ascii=False, indent=2))
-    if project or args.no_history:
+    if args.no_history:
         return
     history = [event for event in read_events() if args.id in event_entry_ids(event)]
     if not history:

@@ -1,6 +1,6 @@
 # Work 工作流
 
-通过 `lab lifeos work` 读写 LifeOS 私有工作账本。项目正文和正式状态仍归对应项目工作区；项目身份与入口由 Project Catalog 中的 `lifeos-project.json` 动态派生。Work 只保存按天记下的每一笔（待办、随记、疑问、洞见）、稳定 `project_key` 与个人跟踪状态。
+通过 `lab lifeos work` 读写 LifeOS 私有工作账本。项目正文和正式状态仍归对应项目工作区；项目身份与入口由 Project Catalog 中的 `lifeos-project.json` 动态派生。Work 只保存按天记下的每一笔（待办、随记、疑问、洞见），挂项目时只存 `project_key`，不需要先登记项目。
 
 ## 高频命令速查
 
@@ -50,4 +50,4 @@
 
 Daily 交接候选时保留本人原话、事实来源、已确认字段和不可变来源身份；Work 写入后只向 Daily 返回 ID 与摘要，不复制 Runtime 内容。
 
-入口、Schema、Project Catalog、权限或校验失败时报告具体阶段和原始错误，保持账本不变；先按原幂等键回读，不换参数或换键把失败改写成已完成。单个跟踪项目暂时不可用时保留 `project_key` 和记录，只报告 linkage warning，不猜测路径或自动取消跟踪。
+入口、Schema、Project Catalog、权限或校验失败时报告具体阶段和原始错误，保持账本不变；先按原幂等键回读，不换参数或换键把失败改写成已完成。挂的项目找不到时保留 `project_key` 和记录，只报告 `work validate` 的提醒，不猜测路径或自动改挂。

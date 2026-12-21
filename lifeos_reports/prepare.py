@@ -11,8 +11,10 @@ from lifeos_calendar.store import CalendarStore
 from lifeos_company_time import store as company_time_store
 from lifeos_config.core import ConfigError, LifeOSConfig, load_config
 from lifeos_dchat.store import DChatStore
+from lifeos_git.core import GitEvidenceError
+from lifeos_git.repositories import collected_repositories
 from lifeos_git.store import GitStore, GitStoreError
-from lifeos_projects.catalog import discover_projects
+from lifeos_projects.catalog import ProjectCatalog, discover_projects
 from lifeos_sessions.core import TimeWindow
 from lifeos_sessions.store import SessionsStore
 from lifeos_work.commands.reporting import _within_window
@@ -80,17 +82,21 @@ def _safe_load_config() -> tuple[Optional[LifeOSConfig], Optional[str]]:
         return None, str(exc)
 
 
-def _projects_summary(config: Optional[LifeOSConfig]) -> Dict[str, Any]:
-    if config is None:
+def _projects_summary(catalog: Optional[ProjectCatalog]) -> Dict[str, Any]:
+    if catalog is None:
         return {"roots": [], "valid_count": 0, "complete": False, "findings": [], "projects": []}
-    catalog = discover_projects(config)
     return {
         "roots": list(catalog.roots),
         "valid_count": len(catalog.projects),
         "complete": catalog.complete,
         "findings": [item.to_dict() for item in catalog.findings],
         "projects": [
-            {"project_key": item.project_key, "name": item.name, "scope": item.scope}
+            {
+                "project_key": item.project_key,
+                "name": item.name,
+                "scope": item.scope,
+                "status": item.status,
+            }
             for item in catalog.projects
         ],
     }
@@ -149,13 +155,16 @@ def _git_readiness(
     data_dir: Path,
     window_from: datetime,
     window_to: datetime,
-    config: Optional[LifeOSConfig],
+    catalog: Optional[ProjectCatalog],
 ) -> Dict[str, Any]:
     git_store = GitStore(data_dir)
     error: Optional[str] = None
-    repos = list(config.git_repositories) if config else []
-    repos_total = len(repos)
-    repos_enabled = sum(1 for item in repos if item.enabled)
+    repos_total = 0
+    if catalog is not None:
+        try:
+            repos_total = len(collected_repositories(catalog))
+        except GitEvidenceError as exc:
+            error = str(exc)
 
     latest: Optional[Dict[str, Any]] = None
     try:
@@ -165,7 +174,6 @@ def _git_readiness(
     ready = _supporting_scan_ready(latest, window_to)
     return {
         "repos_total": repos_total,
-        "repos_enabled": repos_enabled,
         "ready": ready,
         "error": error,
         "latest_scan": (
@@ -320,6 +328,7 @@ def prepare_daily_context(data_dir: Path, day: date) -> Dict[str, Any]:
             report_info["error"] = str(exc)
 
     config, config_error = _safe_load_config()
+    catalog = discover_projects(config) if config else None
     previous = store.previous_report(reports_root, day)
 
     return {
@@ -331,10 +340,10 @@ def prepare_daily_context(data_dir: Path, day: date) -> Dict[str, Any]:
         "recent_reports": _recent_settled_reports(reports_root, day),
         "unsettled": store.unsettled_days(reports_root, day),
         "company_time": _company_time_summary(data_dir, day),
-        "projects": _projects_summary(config),
+        "projects": _projects_summary(catalog),
         "sources": {
             "sessions": _sessions_readiness(data_dir, window_from, window_to, config),
-            "git": _git_readiness(data_dir, window_from, window_to, config),
+            "git": _git_readiness(data_dir, window_from, window_to, catalog),
             "dchat": _dchat_readiness(data_dir, window_from, window_to, config),
             "calendar": _calendar_readiness(data_dir, window_from, window_to, config),
         },

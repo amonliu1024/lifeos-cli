@@ -31,6 +31,7 @@ RETIRED_COMMANDS = (
     "idea-add", "idea-update", "achievements", "achievement-add",
     "achievement-update", "achievement-archive", "achievement-supersede",
     "migrate-project-catalog", "task-schedule",
+    "projects", "project-track", "project-update",
 )
 
 
@@ -131,12 +132,11 @@ class WorkRuntimeInitTest(unittest.TestCase):
         created = self.run_cli("init", "--source", "本人确认")
         self.assertIn("已初始化", created.stdout)
         work_dir = self.data_dir / "work"
-        for name, collection in (("projects.json", "projects"), ("entries.json", "entries")):
-            payload = json.loads((work_dir / name).read_text(encoding="utf-8"))
-            self.assertEqual({"updated_at", collection}, set(payload))
-            self.assertEqual([], payload[collection])
+        payload = json.loads((work_dir / "entries.json").read_text(encoding="utf-8"))
+        self.assertEqual({"updated_at", "entries"}, set(payload))
+        self.assertEqual([], payload["entries"])
         for retired in (
-            "tasks.json", "work-items.json", "ideas.json", "achievements.json",
+            "projects.json", "tasks.json", "work-items.json", "ideas.json", "achievements.json",
             "glossary.json", "now.md", "projects.md", "insights.md", "glossary.md",
         ):
             self.assertFalse((self.data_dir / retired).exists())
@@ -185,53 +185,36 @@ class WorkRuntimeInitTest(unittest.TestCase):
 
 
 class WorkTransactionFailureTest(unittest.TestCase):
-    def _commit_with_failure(self, data_dir, targets, *, failing_path=None, failing_event=False):
+    def _commit_with_failure(self, data_dir, *, backup=False, failing_write=False, failing_event=False):
         work_dir = data_dir / "work"
         state_dir = data_dir / ".state"
-        backups_dir = state_dir / "backups"
         work_dir.mkdir(mode=0o700)
-        projects_path = work_dir / "projects.json"
         entries_path = work_dir / "entries.json"
         events_path = work_dir / "events.jsonl"
-        projects_path.write_text("old projects\n", encoding="utf-8")
         entries_path.write_text("old entries\n", encoding="utf-8")
         events_path.write_text("old event\n", encoding="utf-8")
-        current = [
-            {"changed": "projects" in targets},
-            {"changed": "entries" in targets},
-        ]
-        transaction = WorkTransaction(SimpleNamespace(), current, [])
-        transaction.original[0] = {"changed": False}
-        transaction.original[1] = {"changed": False}
-        writes = []
+        transaction = WorkTransaction(SimpleNamespace(), {"changed": False}, [])
+        transaction.entries_data["changed"] = True
 
         from lifeos_work import runtime as work_runtime
 
         original_atomic_write_json = work_runtime.atomic_write_json
 
-        def failing_write(path, value):
-            writes.append(path)
-            if path == failing_path:
+        def write(path, value):
+            if failing_write and path == entries_path:
                 raise OSError("synthetic write failure")
             return original_atomic_write_json(path, value)
 
         stderr = io.StringIO()
         with (
-            patch(
-                "lifeos_work.runtime.CURRENT_TARGETS",
-                {"projects": (projects_path, 0), "entries": (entries_path, 1)},
-            ),
             patch("lifeos_work.runtime.DATA_DIR", data_dir),
             patch("lifeos_work.runtime.WORK_DIR", work_dir),
             patch("lifeos_work.runtime.STATE_DIR", state_dir),
-            patch("lifeos_work.runtime.BACKUPS_DIR", backups_dir),
-            patch("lifeos_work.runtime.PROJECTS_PATH", projects_path),
+            patch("lifeos_work.runtime.BACKUPS_DIR", state_dir / "backups"),
             patch("lifeos_work.runtime.ENTRIES_PATH", entries_path),
             patch("lifeos_work.runtime.EVENTS_PATH", events_path),
-            patch("lifeos_work.runtime.compact_projects_data", side_effect=lambda x: x),
             patch("lifeos_work.runtime.current_data_errors", return_value=[]),
-            patch("lifeos_work.runtime.project_registry_errors", return_value=[]),
-            patch("lifeos_work.runtime.atomic_write_json", side_effect=failing_write),
+            patch("lifeos_work.runtime.atomic_write_json", side_effect=write),
             patch(
                 "lifeos_work.runtime.append_event",
                 side_effect=OSError("synthetic event failure") if failing_event else None,
@@ -239,30 +222,23 @@ class WorkTransactionFailureTest(unittest.TestCase):
             redirect_stderr(stderr),
             self.assertRaises(SystemExit),
         ):
-            transaction.commit(targets, {"event_id": "EVT-TEST", "kind": "test", "summary": "synthetic"})
+            transaction.commit(
+                {"event_id": "EVT-TEST", "kind": "test", "summary": "synthetic"}, backup=backup
+            )
         self.assertIn("已恢复事务前状态", stderr.getvalue())
-        self.assertEqual(b"old projects\n", projects_path.read_bytes())
         self.assertEqual(b"old entries\n", entries_path.read_bytes())
         self.assertEqual(b"old event\n", events_path.read_bytes())
         self.assertFalse(list(state_dir.glob(".work-transaction-*")))
-        return writes
 
-    def test_multi_target_failure_restores_runtime_and_keeps_audit_backup(self):
+    def test_fact_write_failure_restores_runtime_and_keeps_audit_backup(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             data_dir = Path(temporary_directory)
-            writes = self._commit_with_failure(
-                data_dir,
-                ("projects", "entries"),
-                failing_path=data_dir / "work" / "entries.json",
-            )
-            self.assertIn(data_dir / "work" / "projects.json", writes)
+            self._commit_with_failure(data_dir, backup=True, failing_write=True)
             self.assertTrue(any((data_dir / ".state" / "backups").iterdir()))
 
-    def test_single_target_event_failure_restores_fact_and_event_log(self):
+    def test_event_failure_restores_fact_and_event_log(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
-            self._commit_with_failure(
-                Path(temporary_directory), "entries", failing_event=True
-            )
+            self._commit_with_failure(Path(temporary_directory), failing_event=True)
 
 
 class PublicInterfaceTest(unittest.TestCase):
@@ -758,21 +734,28 @@ class EntryWorkflowTest(CLITestCase):
         refused = self.run_cli("entry-update", note_id, "--star", check=False)
         self.assertIn("只有待办和疑问可以标星", refused.stderr)
 
-    def test_projects_are_referenced_by_key(self):
+    def test_entries_attach_to_discovered_projects_and_survive_their_removal(self):
         unknown = self.run_cli("task-add", "--text", "挂错项目", "--project", "nope", "--source", "x", check=False)
-        self.assertIn("没有跟踪这个项目", unknown.stderr)
-        projects = self.load_json("projects.json")
-        projects["projects"].append(
-            {"project_key": "sample", "tracking_state": "active", "status_reason": None,
-             "updated_at": "2026-09-01T10:00:00+08:00"}
-        )
-        (self.work_dir / "projects.json").write_text(json.dumps(projects), encoding="utf-8")
+        self.assertIn("找不到这个项目：nope", unknown.stderr)
+
+        manifest = self.data_dir / "sample" / "lifeos-project.json"
+        manifest.parent.mkdir()
+        manifest.write_text(json.dumps({
+            "schema_version": 1, "project_key": "sample", "name": "样例项目", "aliases": [],
+            "scope": "project", "status": "active", "sources": {},
+        }), encoding="utf-8")
+
         task_id = self.add("task-add", "--text", "挂对项目", "--project", "sample", "--source", "x")
         self.assertEqual("sample", self.entry(task_id)["project"])
-        found = json.loads(self.run_cli("entries", "--project", "sample", "--json").stdout)
+        found = json.loads(self.run_cli("entries", "--project", "样例", "--json").stdout)
         self.assertEqual([task_id], [item["id"] for item in found])
-        self.run_cli("project-update", "sample", "--tracking-state", "paused", "--reason", "先停", "--source", "x")
-        self.assertEqual("paused", self.load_json("projects.json")["projects"][0]["tracking_state"])
+
+        manifest.unlink()
+        checked = self.run_cli("validate")
+        self.assertIn("警告：有 1 笔挂在找不到的项目上：sample", checked.stdout)
+        self.run_cli("task-done", task_id, "--note", "做完了", "--source", "x")
+        self.assertEqual("done", self.entry(task_id)["status"])
+        self.assertIn("sample", self.run_cli("entries", "--project", "sample").stdout)
 
     def test_idempotency_key_prevents_duplicate_entries(self):
         for _ in range(2):

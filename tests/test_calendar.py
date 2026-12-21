@@ -337,7 +337,8 @@ class CalendarCLITest(unittest.TestCase):
         root = Path(self.temporary.name) / "Ai" / "crm" / "alpha"
         root.mkdir(parents=True)
         (root / "lifeos-project.json").write_text(json.dumps({
-            "schema_version": 1, "project_key": "alpha", "name": "alpha", "aliases": [], "scope": "project",
+            "schema_version": 1, "project_key": "alpha", "name": "alpha", "aliases": [],
+            "scope": "project", "status": "active",
             "sources": {"dchat": {"groups": []}, "cooper": {"resources": []}},
         }), encoding="utf-8")
         self.run_lifeos("config", "project-root", "add", str(root.parent.parent))

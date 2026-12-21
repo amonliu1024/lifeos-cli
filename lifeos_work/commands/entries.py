@@ -37,6 +37,7 @@ from ..model import (
 )
 from ..runtime import read_current_data, read_events, transaction
 from ..views import render_entries
+from lifeos_projects import catalog_for_work
 
 
 CREATE_VERBS = {
@@ -66,11 +67,9 @@ def new_entry(kind, entries, args, *, timestamp):
     return entry
 
 
-def ensure_project(projects_data, project_key):
-    if project_key and not any(
-        item.get("project_key") == project_key for item in projects_data["projects"]
-    ):
-        fail(f"没有跟踪这个项目：{project_key}；先用 project-track 跟踪")
+def ensure_project(project_key):
+    if project_key and project_key not in catalog_for_work().by_key:
+        fail(f"找不到这个项目：{project_key}；用 lab lifeos project discover 查看现有项目")
 
 
 def take_source(entries, source_id, new_kind):
@@ -88,9 +87,9 @@ def add_entry(args, kind, prepare=None):
     with transaction(args) as tx:
         if tx.idempotent_result():
             return
-        data = tx.data("entries")
+        data = tx.entries_data
         entries = data["entries"]
-        ensure_project(tx.data("projects"), getattr(args, "project", None))
+        ensure_project(getattr(args, "project", None))
         source = None
         if getattr(args, "from_id", None):
             source = take_source(entries, args.from_id, kind)
@@ -120,7 +119,7 @@ def add_entry(args, kind, prepare=None):
         )
         if kind == "task" and entry.get("due"):
             event["schedule"] = {"due": entry["due"]}
-        tx.commit("entries", event)
+        tx.commit(event)
 
 
 def command_task_add(args):
@@ -170,7 +169,7 @@ def update_entry(args, kinds, summary, event_kind, change):
     with transaction(args) as tx:
         if tx.idempotent_result():
             return
-        data = tx.data("entries")
+        data = tx.entries_data
         entry = find_entry(data["entries"], args.id, kinds)
         before = entry.get("status")
         previous = tracked_values(entry)
@@ -198,7 +197,7 @@ def update_entry(args, kinds, summary, event_kind, change):
             status_change=(before, after, event_note) if changed else None,
             field_changes=field_changes,
         )
-        tx.commit("entries", event)
+        tx.commit(event)
 
 
 def require_editable(entry, args):
@@ -244,7 +243,7 @@ def command_entry_update(args):
         elif args.clear_note:
             set_field("note", None)
         if args.project is not None:
-            ensure_project(tx.data("projects"), args.project)
+            ensure_project(args.project)
             set_field("project", args.project)
         elif args.clear_project:
             set_field("project", None)
@@ -284,7 +283,7 @@ def command_task_reschedule(args):
     with transaction(args) as tx:
         if tx.idempotent_result():
             return
-        data = tx.data("entries")
+        data = tx.entries_data
         entry = find_entry(data["entries"], args.id, {"task"})
         if not is_live(entry):
             fail("已经了结的待办不能调整截止时间")
@@ -314,7 +313,7 @@ def command_task_reschedule(args):
             event["reason_code"] = args.reason_code
         if args.note:
             event["reason_note"] = args.note
-        tx.commit("entries", event)
+        tx.commit(event)
 
 
 def command_task_schedule_history(args):
@@ -411,7 +410,7 @@ def command_entry_backfill(args):
     with transaction(args) as tx:
         if tx.idempotent_result():
             return
-        entry = find_entry(tx.data("entries")["entries"], args.id)
+        entry = find_entry(tx.entries_data["entries"], args.id)
         if args.as_of < logged_on(entry):
             fail(f"{args.id} 记于 {logged_on(entry)}，补记不能早于这一天")
         versions = note_versions(entry, tx.events)
@@ -431,7 +430,7 @@ def command_entry_backfill(args):
         )
         event["as_of"] = args.as_of
         event["note"] = args.note
-        tx.commit((), event)
+        tx.commit(event, entries_changed=False)
 
 
 def command_entry_keep(args):

@@ -4,13 +4,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from lifeos_config.core import (
-    ConfigError,
-    configure_git_repo_add,
-    configure_git_repo_delete,
-    configure_git_repo_update,
-    load_config,
-)
 from lifeos_evidence import EvidenceDB, compress_json, decompress_json
 
 
@@ -68,31 +61,6 @@ class EvidenceDBTest(unittest.TestCase):
         blob = compress_json(payload)
         self.assertIsInstance(blob, bytes)
         self.assertEqual(payload, decompress_json(blob))
-
-    def test_config_git_repositories_crud_and_uniqueness(self):
-        cfg_path = self.data_dir / "config.json"
-        repo_a = self.data_dir / "repo-a"
-        repo_b = self.data_dir / "repo-b"
-        repo_a.mkdir()
-        repo_b.mkdir()
-
-        added = configure_git_repo_add("alpha", repo_a, value=cfg_path)
-        self.assertTrue(added["changed"])
-        self.assertEqual(1, len(load_config(cfg_path).git_repositories))
-
-        with self.assertRaises(ConfigError):
-            configure_git_repo_add("alpha", repo_b, value=cfg_path)
-        with self.assertRaises(ConfigError):
-            configure_git_repo_add("beta", repo_a, value=cfg_path)
-
-        updated = configure_git_repo_update("alpha", root=repo_b, enabled=False, value=cfg_path)
-        self.assertTrue(updated["changed"])
-        loaded = load_config(cfg_path).git_repositories[0]
-        self.assertEqual(("alpha", os.path.realpath(repo_b), False), (loaded.key, loaded.root, loaded.enabled))
-
-        deleted = configure_git_repo_delete("alpha", value=cfg_path)
-        self.assertTrue(deleted["changed"])
-        self.assertEqual((), load_config(cfg_path).git_repositories)
 
 
 if __name__ == "__main__":

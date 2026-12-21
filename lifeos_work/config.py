@@ -18,7 +18,6 @@ WORK_DIR = DATA_DIR / "work"
 STATE_DIR = DATA_DIR / ".state"
 LOCKS_DIR = STATE_DIR / "locks"
 BACKUPS_DIR = STATE_DIR / "backups"
-PROJECTS_PATH = WORK_DIR / "projects.json"
 ENTRIES_PATH = WORK_DIR / "entries.json"
 EVENTS_PATH = WORK_DIR / "events.jsonl"
 LOCK_PATH = LOCKS_DIR / "work.lock"
@@ -117,14 +116,11 @@ SCHEDULE_REASON_CODES = {
     "self_delay",
     "date_correction",
 }
-PROJECT_TRACKING_STATES = {"active", "paused", "archived"}
 
 # Work 事实文件不带 schema 版本：结构对不对靠逐字段校验。
 CURRENT_TOP_LEVEL_FIELDS = {
-    "projects.json": {"updated_at", "projects"},
     "entries.json": {"updated_at", "entries"},
 }
-PROJECT_FIELDS = {"project_key", "tracking_state", "status_reason", "updated_at"}
 
 # 紧急：已过截止或 7 天内到期；这个窗口同时决定简报里相对日期的写法。
 URGENT_WINDOW_DAYS = 7

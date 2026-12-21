@@ -1,21 +1,16 @@
-"""Merge Work tracking overlays with the dynamic Project Catalog."""
+"""Views derived from the dynamic Project Catalog for the other domains."""
 
 from __future__ import annotations
 
-from copy import deepcopy
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Iterable, Mapping
 
 from lifeos_config.core import ConfigError
 
 from .catalog import CatalogFinding, ProjectCatalog, discover_projects
 
 
-# Work 只按 project_key 保存个人跟踪状态；名称、目录和来源由 Catalog 即时补全。
-STORED_PROJECT_FIELDS = ("project_key", "tracking_state", "status_reason", "updated_at")
-
-
-def _catalog_for_work() -> ProjectCatalog:
+def catalog_for_work() -> ProjectCatalog:
     """Keep core Work readable when project discovery configuration is broken."""
 
     try:
@@ -29,87 +24,47 @@ def _catalog_for_work() -> ProjectCatalog:
         )
 
 
-def hydrate_project_record(
-    record: Dict[str, Any],
-    catalog: ProjectCatalog | None = None,
-) -> Dict[str, Any]:
-    resolved_catalog = catalog or _catalog_for_work()
-    project = resolved_catalog.by_key.get(str(record.get("project_key") or ""))
-    stored = {key: record.get(key) for key in STORED_PROJECT_FIELDS}
-    if project is None:
-        return {
-            **stored,
-            "name": record.get("project_key"),
-            "aliases": [],
-            "scope": None,
-            "sources": {},
-            "fact_source": None,
-            "availability": "missing",
-        }
+def projects_payload(catalog: ProjectCatalog | None = None) -> Dict[str, Any]:
+    """Project identities for Work views; Work itself stores only ``project_key``."""
+
+    resolved = catalog or catalog_for_work()
     return {
-        **stored,
-        "name": project.name,
-        "aliases": list(project.aliases),
-        "scope": project.scope,
-        "sources": project.sources,
-        "fact_source": {
-            "kind": "local_workspace",
-            "location": project.root,
-        },
-        "availability": "available",
-    }
-
-
-def hydrate_projects_data(
-    projects_data: Dict[str, Any],
-    catalog: ProjectCatalog | None = None,
-) -> Dict[str, Any]:
-    resolved_catalog = catalog or _catalog_for_work()
-    result = deepcopy(projects_data)
-    result["projects"] = [
-        hydrate_project_record(item, resolved_catalog)
-        for item in projects_data.get("projects", [])
-    ]
-    return result
-
-
-def compact_projects_data(projects_data: Dict[str, Any]) -> Dict[str, Any]:
-    return {
-        "updated_at": projects_data.get("updated_at"),
         "projects": [
-            {key: item.get(key) for key in STORED_PROJECT_FIELDS}
-            for item in projects_data.get("projects", [])
-        ],
+            {
+                "project_key": item.project_key,
+                "name": item.name,
+                "aliases": list(item.aliases),
+                "scope": item.scope,
+                "status": item.status,
+            }
+            for item in resolved.projects
+        ]
     }
-
-
-def project_registry_errors(projects_data: Dict[str, Any]) -> list[str]:
-    errors: list[str] = []
-    projects = projects_data.get("projects", [])
-    keys = [item.get("project_key") for item in projects if isinstance(item, dict)]
-    if any(not key for key in keys):
-        errors.append("项目引用存在空 project_key")
-    if len(keys) != len(set(keys)):
-        errors.append("project_key 在当前 Work 跟踪中重复")
-    return errors
 
 
 def project_linkage_findings(
-    projects_data: Dict[str, Any],
+    entries: Iterable[Mapping[str, Any]],
     catalog: ProjectCatalog | None = None,
 ) -> list[str]:
-    resolved_catalog = catalog or _catalog_for_work()
-    known = set(resolved_catalog.by_key)
+    """Name every project that entries point at but discovery cannot find."""
+
+    resolved = catalog or catalog_for_work()
+    counts: Dict[str, int] = {}
+    for entry in entries:
+        key = entry.get("project")
+        if key and key not in resolved.by_key:
+            counts[key] = counts.get(key, 0) + 1
     return [
-        f"跟踪的项目当前不可用：{item.get('project_key')}"
-        for item in projects_data.get("projects", [])
-        if item.get("tracking_state") != "archived"
-        and item.get("project_key") not in known
+        f"有 {count} 笔挂在找不到的项目上：{key}"
+        for key, count in sorted(counts.items())
     ]
 
 
 def project_map_payload(_data_dir: Path | None = None) -> Dict[str, Any]:
-    catalog = discover_projects()
+    return project_map_from_catalog(discover_projects())
+
+
+def project_map_from_catalog(catalog: ProjectCatalog) -> Dict[str, Any]:
     return {
         "schema_version": 1,
         "projects": [
@@ -127,9 +82,14 @@ def project_map_payload(_data_dir: Path | None = None) -> Dict[str, Any]:
     }
 
 
-def dchat_project_rows(_data_dir: Path | None = None) -> list[Dict[str, Any]]:
+def dchat_project_rows(
+    _data_dir: Path | None = None, *, active_only: bool = False
+) -> list[Dict[str, Any]]:
+    """Declared groups; scans pass ``active_only`` so archived projects stop collecting."""
+
+    catalog = discover_projects()
     by_vid: Dict[str, list[str]] = {}
-    for project in discover_projects().projects:
+    for project in catalog.active_projects if active_only else catalog.projects:
         for chat in project.sources.get("dchat", {}).get("groups", []):
             by_vid.setdefault(chat["vid"], []).append(project.project_key)
     return [
@@ -139,12 +99,10 @@ def dchat_project_rows(_data_dir: Path | None = None) -> list[Dict[str, Any]]:
 
 
 __all__ = [
-    "STORED_PROJECT_FIELDS",
-    "compact_projects_data",
+    "catalog_for_work",
     "dchat_project_rows",
-    "hydrate_project_record",
-    "hydrate_projects_data",
     "project_linkage_findings",
+    "project_map_from_catalog",
     "project_map_payload",
-    "project_registry_errors",
+    "projects_payload",
 ]

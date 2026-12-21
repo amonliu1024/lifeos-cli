@@ -1,6 +1,6 @@
 # Project 数字化工作流
 
-通过项目根 `lifeos-project.json` 记录 LifeOS 与项目工作区需要共同识别的静态身份和核心协作入口。文件由项目单边维护，LifeOS、Sessions、DChat 只读取，不复制这些字段。
+通过项目根 `lifeos-project.json` 记录 LifeOS 与项目工作区需要共同识别的身份、在用状态和核心协作入口。文件由项目单边维护，LifeOS、Sessions、DChat 只读取，不复制这些字段。
 
 ## 写入门槛与边界
 
@@ -15,6 +15,7 @@
   "name": "项目规范名称",
   "aliases": [],
   "scope": "project",
+  "status": "active",
   "sources": {
     "dchat": {
       "groups": [
@@ -31,6 +32,8 @@
 ```
 
 不增加 `content_scope`、`since`、类型枚举、同步状态或其他推导字段。`scope` 只允许 `project` / `project-group`；`project_group` 不属于 v1 合同，发现后报告校验失败，不做转换。
+
+`status` 只有 `active`（在用）和 `archived`（已归档），必填，由本人决定，不从目录位置、提交频率或 `CURRENT.md` 推断。归档的项目仍认得名字，历史照常可查，只是不再采集它的群聊和提交；项目暂停仍写 `active`，原因留在项目自己的状态文档。代码仓不写进清单，按目录自动发现。
 
 ## 来源准入
 
@@ -54,7 +57,6 @@
 3. 群聊用 `dchat groups add/delete`，其余字段创建或最小更新项目根 `lifeos-project.json`，不顺手改项目状态文档。
 4. 运行 `lab lifeos project validate <项目根>`；失败时只修清单，不绕过 Schema。
 5. 运行 `lab lifeos project discover --json`，确认该 `project_key` 在已配置发现根中唯一有效；未覆盖项目根时，只有本人明确授权维护本机发现范围后才运行 `lab lifeos config project-root add <稳定上级目录>`。
-6. 若该项目尚未进入 Work 且本人同时授权个人跟踪，运行 `lab lifeos work project-track --project-key <project_key> --source <依据>`。项目搬迁不更新 Work 路径；保持键不变并重新发现即可。
-7. 回读 `lab lifeos work projects --json`、`lab lifeos sessions projects --json` 和相关 `lab lifeos dchat groups list --project <project_key> --json`，确认三处均由同一 Catalog 项目派生。
+6. 项目搬迁时保持键不变并重新发现即可，不需要改账本。用 `lab lifeos git repos list` 确认它的代码仓归属正确，用 `lab lifeos dchat groups list --project <project_key> --json` 确认群聊。
 
-完成标准：清单位于正确项目根、精确通过校验并在 Catalog 中唯一可见；只含已核实的静态身份、核心群聊和核心 Cooper 入口；LifeOS 没有第二份静态项目内容需要维护。是否进入个人 Work 跟踪单独报告。
+完成标准：清单位于正确项目根、精确通过校验并在 Catalog 中唯一可见；只含已核实的身份与状态、核心群聊和核心 Cooper 入口；LifeOS 没有第二份项目内容需要维护。

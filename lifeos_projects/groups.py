@@ -31,12 +31,12 @@ def list_groups(
     project_key: str | None = None,
     query: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Return one row per group; a shared group carries every declaring project."""
+    """Return one row per collected group with every active project declaring it."""
 
     if project_key:
         require_project(catalog, project_key)
     rows: dict[str, dict[str, Any]] = {}
-    for project in catalog.projects:
+    for project in catalog.active_projects:
         for group in _groups(project):
             row = rows.setdefault(
                 group["vid"], {"vid": group["vid"], "names": [], "projects": []}
@@ -63,6 +63,8 @@ def add_group(
     """Declare one group in a project manifest and return the manifest path."""
 
     project = require_project(catalog, project_key)
+    if project.archived:
+        raise ProjectManifestError(f"{project_key} 已归档，不再采集群聊，不能登记")
 
     def change(manifest: dict[str, Any]) -> None:
         groups = manifest["sources"].setdefault("dchat", {"groups": []})["groups"]

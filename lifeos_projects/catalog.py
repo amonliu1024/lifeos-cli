@@ -1,11 +1,11 @@
-"""Dynamic discovery of project-owned ``lifeos-project.json`` manifests."""
+"""Dynamic discovery of ``lifeos-project.json`` manifests and local Git checkouts."""
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from lifeos_config.core import LifeOSConfig, load_config
 
@@ -48,9 +48,14 @@ class CatalogProject:
     name: str
     aliases: tuple[str, ...]
     scope: str
+    status: str
     sources: dict[str, Any]
     manifest_path: str
     root: str
+
+    @property
+    def archived(self) -> bool:
+        return self.status == "archived"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -58,6 +63,7 @@ class CatalogProject:
             "name": self.name,
             "aliases": list(self.aliases),
             "scope": self.scope,
+            "status": self.status,
             "sources": self.sources,
             "manifest_path": self.manifest_path,
             "root": self.root,
@@ -70,6 +76,13 @@ class ProjectCatalog:
     projects: tuple[CatalogProject, ...]
     findings: tuple[CatalogFinding, ...]
     complete: bool
+    repositories: tuple[str, ...] = ()
+
+    @property
+    def active_projects(self) -> tuple[CatalogProject, ...]:
+        """Projects still collected from; archived ones only keep their identity."""
+
+        return tuple(item for item in self.projects if not item.archived)
 
     @property
     def by_key(self) -> dict[str, CatalogProject]:
@@ -91,26 +104,40 @@ class ProjectCatalog:
             "summary": {
                 "roots": len(self.roots),
                 "projects": len(self.projects),
+                "archived": len(self.projects) - len(self.active_projects),
                 "findings": len(self.findings),
                 "errors": len(self.hard_findings),
             },
         }
 
 
-def _manifest_paths(root: Path, excludes: set[str]) -> Iterable[Path]:
+def _scan_root(root: Path, excludes: set[str]) -> tuple[list[Path], list[str]]:
+    """Walk one root once, returning its manifests and Git checkout directories.
+
+    Only a ``.git`` directory marks a checkout: linked worktrees and submodules
+    use a ``.git`` file and share the history of a repository found elsewhere.
+    """
+
     def raise_error(error: OSError) -> None:
         raise error
 
+    manifests: list[Path] = []
+    repositories: list[str] = []
     for current, directories, files in os.walk(
         root, followlinks=False, onerror=raise_error
     ):
+        if ".git" in directories and not (Path(current) / ".git").is_symlink():
+            repositories.append(str(Path(current).absolute()))
         directories[:] = sorted(
             name
             for name in directories
-            if name not in excludes and not (Path(current) / name).is_symlink()
+            if name != ".git"
+            and name not in excludes
+            and not (Path(current) / name).is_symlink()
         )
         if MANIFEST_NAME in files:
-            yield Path(current) / MANIFEST_NAME
+            manifests.append(Path(current) / MANIFEST_NAME)
+    return manifests, repositories
 
 
 def discover_projects(config: LifeOSConfig | None = None) -> ProjectCatalog:
@@ -120,6 +147,7 @@ def discover_projects(config: LifeOSConfig | None = None) -> ProjectCatalog:
     findings: list[CatalogFinding] = []
     candidates: list[CatalogProject] = []
     seen_manifest_paths: set[str] = set()
+    repositories: set[str] = set()
     complete = True
 
     for raw_root in roots:
@@ -133,7 +161,7 @@ def discover_projects(config: LifeOSConfig | None = None) -> ProjectCatalog:
             ))
             continue
         try:
-            paths = list(_manifest_paths(root, excludes))
+            paths, found_repositories = _scan_root(root, excludes)
         except OSError as exc:
             complete = False
             findings.append(CatalogFinding(
@@ -142,6 +170,7 @@ def discover_projects(config: LifeOSConfig | None = None) -> ProjectCatalog:
                 (str(root),),
             ))
             continue
+        repositories.update(found_repositories)
         for path in paths:
             normalized_path = str(path.absolute())
             if normalized_path in seen_manifest_paths:
@@ -161,6 +190,7 @@ def discover_projects(config: LifeOSConfig | None = None) -> ProjectCatalog:
                 name=manifest["name"],
                 aliases=tuple(manifest["aliases"]),
                 scope=manifest["scope"],
+                status=manifest["status"],
                 sources=manifest["sources"],
                 manifest_path=normalized_path,
                 root=str(path.parent.absolute()),
@@ -207,6 +237,7 @@ def discover_projects(config: LifeOSConfig | None = None) -> ProjectCatalog:
         projects=tuple(sorted(valid, key=lambda item: item.project_key)),
         findings=tuple(findings),
         complete=complete,
+        repositories=tuple(sorted(repositories)),
     )
 
 

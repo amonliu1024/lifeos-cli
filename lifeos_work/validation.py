@@ -14,8 +14,6 @@ from .config import (
     ENTRY_KINDS,
     ENTRY_STATUSES,
     NOTE_REQUIRED,
-    PROJECT_FIELDS,
-    PROJECT_TRACKING_STATES,
     REF_ALLOWED,
     REF_REQUIRED,
     SCHEDULE_REASON_CODES,
@@ -37,44 +35,19 @@ def _text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def current_data_errors(projects_data, entries_data, events, *, legacy_task_status=False):
+def current_data_errors(entries_data, events, *, legacy_task_status=False):
     errors = []
-    collections = [
-        ("projects.json", projects_data, "projects"),
-        ("entries.json", entries_data, "entries"),
-    ]
-    for filename, data, array_name in collections:
-        if not isinstance(data, dict):
-            errors.append(f"{filename} 必须为对象")
-            continue
-        unknown = sorted(set(data) - CURRENT_TOP_LEVEL_FIELDS[filename])
-        if unknown:
-            errors.append(f"{filename} 包含非当前字段：{', '.join(unknown)}")
-        if not isinstance(data.get(array_name), list):
-            errors.append(f"{filename} {array_name} 缺少数组")
+    if not isinstance(entries_data, dict):
+        return ["entries.json 必须为对象"]
+    unknown = sorted(set(entries_data) - CURRENT_TOP_LEVEL_FIELDS["entries.json"])
+    if unknown:
+        errors.append(f"entries.json 包含非当前字段：{', '.join(unknown)}")
+    if not isinstance(entries_data.get("entries"), list):
+        errors.append("entries.json entries 缺少数组")
     if errors:
         return errors
 
-    projects = projects_data["projects"]
     entries = entries_data["entries"]
-
-    project_keys = []
-    for project in projects:
-        if not isinstance(project, dict):
-            errors.append("项目引用必须为对象数组")
-            continue
-        key = project.get("project_key")
-        project_keys.append(key)
-        if set(project) != PROJECT_FIELDS:
-            errors.append(f"{key} 项目引用字段不符合当前合同")
-        if not isinstance(key, str) or not key:
-            errors.append("项目引用缺少 project_key")
-        if project.get("tracking_state") not in PROJECT_TRACKING_STATES:
-            errors.append(f"{key} 跟踪状态非法")
-        if project.get("tracking_state") in {"paused", "archived"} and not project.get("status_reason"):
-            errors.append(f"{key} 暂停或归档必须有 status_reason")
-    if len(project_keys) != len(set(project_keys)):
-        errors.append("project_key 重复")
 
     entry_ids = []
     for entry in entries:
@@ -89,7 +62,6 @@ def current_data_errors(projects_data, entries_data, events, *, legacy_task_stat
     if errors:
         return errors
 
-    known_projects = set(project_keys)
     entries_by_id = {item.get("id"): item for item in entries}
     if not legacy_task_status and any(
         entry.get("kind") == "task" and "month" in entry for entry in entries
@@ -129,8 +101,8 @@ def current_data_errors(projects_data, entries_data, events, *, legacy_task_stat
             continue
         if not _text(entry.get("text")):
             errors.append(f"{item_id} 正文不能为空")
-        if entry.get("project") is not None and entry.get("project") not in known_projects:
-            errors.append(f"{item_id} 挂在没有跟踪的项目上：{entry.get('project')}")
+        if entry.get("project") is not None and not _text(entry.get("project")):
+            errors.append(f"{item_id} project 不能是空文本")
         for field in ("note", "context"):
             if entry.get(field) is not None and not _text(entry.get(field)):
                 errors.append(f"{item_id} {field} 不能是空文本")

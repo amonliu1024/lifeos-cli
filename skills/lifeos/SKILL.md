@@ -24,11 +24,11 @@ description: 读写 LifeOS 私有工作账本、上下班时间与请假，生�
 | 生成、补写或重做日报，或回答日报短清单（如「1 去了，2–3 可以，4 不跟」） | 并行读取 [`references/daily.md`](references/daily.md) 和 [`references/daily-writing-guide.md`](references/daily-writing-guide.md) |
 | 只读问某一天做了什么，或跨日回查某项目/某人/某决定 | 读取 [`references/daily-readonly.md`](references/daily-readonly.md)，零写入 |
 | 生成、补写、重做或确认周/月/季/半年/年报 | 读取 [`references/periodic.md`](references/periodic.md)，只消费已落定日报（`recorded` / `confirmed`） |
-| 为项目创建、补充或校验 `lifeos-project.json`，查看、登记或移除项目群聊 | 读取 [`references/project.md`](references/project.md) |
+| 为项目创建、补充、归档或校验 `lifeos-project.json`，查看、登记或移除项目群聊 | 读取 [`references/project.md`](references/project.md) |
 | 备份证据库、镜像推送、打开工作台或清理旧稿快照 | 本机备份：`lab lifeos backup [--if-older 7] [--to DIR]`；镜像推送：先 `lab lifeos push -n` 预览，经明确授权再 `lab lifeos push`；本地工作台：`lab lifeos web serve --open`；清理旧稿快照：先 `lab lifeos reports prune`，本人确认后加 `--apply` |
 
 ## 组合顺序与完成标准
 
-同时涉及多个分支时按依赖推进：Project（静态身份与 Catalog 可发现）→ Work（按 `project_key` 维护跟踪）→ Daily（写完即落定，更新建议须本人逐条点头再进 Work）→ Periodic（只消费已落定日报）。
+同时涉及多个分支时按依赖推进：Project（清单可被发现）→ Work（记录按 `project_key` 挂项目）→ Daily（写完即落定，更新建议须本人逐条点头再进 Work）→ Periodic（只消费已落定日报）。
 
 ✓ 每个请求命中明确分支，仅加载必要参考；事实、本人确认与推导分开报告；所有写入经 CLI 回读校验，授权未跨分支扩张。

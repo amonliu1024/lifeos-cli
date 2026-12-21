@@ -24,14 +24,12 @@ from lifeos_work.model import (
 )
 
 
-def _project_summary(project: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not project:
+def _project_summary(key: str | None, projects: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """Fall back to the key itself when the project can no longer be found."""
+
+    if not key:
         return None
-    return {
-        "key": project.get("project_key"),
-        "name": project.get("name") or project.get("project_key"),
-        "availability": project.get("availability"),
-    }
+    return {"key": key, "name": projects.get(key, {}).get("name") or key}
 
 
 def _note_progress(entry: dict[str, Any], events: list[dict[str, Any]]) -> dict[str, Any]:
@@ -81,7 +79,7 @@ def _entry_projection(
         "due": entry.get("due"),
         "days_until_due": days_until_due(entry.get("due"), reference_date),
         "context": entry.get("context"),
-        "project": _project_summary(projects.get(entry.get("project"))),
+        "project": _project_summary(entry.get("project"), projects),
         "logged_on": logged_on(entry),
         "created_at": entry.get("created_at"),
         "updated_at": entry.get("updated_at"),

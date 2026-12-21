@@ -19,19 +19,13 @@ from .config import (
     EVENTS_PATH,
     LOCK_PATH,
     LOCKS_DIR,
-    PROJECTS_PATH,
     STATE_DIR,
     WORK_DIR,
 )
 from .errors import fail
 from .model import idempotent_event, iso_now, make_event, now, request_fingerprint
 from .validation import current_data_errors
-from lifeos_projects import (
-    compact_projects_data,
-    hydrate_projects_data,
-    project_linkage_findings,
-    project_registry_errors,
-)
+from lifeos_projects import project_linkage_findings, projects_payload
 
 
 DIR_MODE = 0o700
@@ -42,11 +36,7 @@ TRANSACTION_RECOVERY_PREFIX = ".work-transaction-"
 def managed_runtime_paths():
     """Return the Work files whose confidentiality is owned by this module."""
 
-    return (
-        PROJECTS_PATH,
-        ENTRIES_PATH,
-        EVENTS_PATH,
-    )
+    return (ENTRIES_PATH, EVENTS_PATH)
 
 
 def _ensure_private_directory(path):
@@ -200,28 +190,25 @@ def ensure_not_duplicate(events, args):
 def current_runtime_active():
     return all(
         path.exists()
-        for path in [PROJECTS_PATH, ENTRIES_PATH, EVENTS_PATH]
+        for path in [ENTRIES_PATH, EVENTS_PATH]
     )
 
 
 def read_current_data_unvalidated():
     if not current_runtime_active():
         fail("当前 Runtime 尚未初始化；请先运行 lab lifeos work init")
-    return (
-        read_json(PROJECTS_PATH),
-        read_json(ENTRIES_PATH),
-    )
+    return read_json(ENTRIES_PATH)
 
 
 def read_current_data():
+    """Return Catalog project identities beside the validated entries."""
+
     _require_no_pending_transaction()
-    data = read_current_data_unvalidated()
-    errors = current_data_errors(*data, read_events())
-    errors.extend(project_registry_errors(data[0]))
+    entries_data = read_current_data_unvalidated()
+    errors = current_data_errors(entries_data, read_events())
     if errors:
         fail("当前 Runtime 不符合当前 Schema：\n- " + "\n- ".join(errors))
-    projects = hydrate_projects_data(data[0])
-    return (projects, data[1])
+    return (projects_payload(), entries_data)
 
 
 def require_current_runtime():
@@ -232,10 +219,7 @@ def command_init(args):
     """Create a new current Work runtime without importing existing data."""
 
     moment = iso_now()
-    current = [
-        {"updated_at": moment, "projects": []},
-        {"updated_at": moment, "entries": []},
-    ]
+    entries_data = {"updated_at": moment, "entries": []}
     event = make_event(
         [],
         args,
@@ -243,12 +227,11 @@ def command_init(args):
         "初始化 LifeOS Work Runtime",
         sources=args.source,
     )
-    errors = current_data_errors(*current, [event])
-    errors.extend(project_registry_errors(current[0]))
+    errors = current_data_errors(entries_data, [event])
     if errors:
         fail("初始化数据不符合当前 Schema：" + "；".join(errors))
 
-    managed_paths = (PROJECTS_PATH, ENTRIES_PATH, EVENTS_PATH)
+    managed_paths = (ENTRIES_PATH, EVENTS_PATH)
     created_paths = []
     with exclusive_lock():
         existing = sorted(path.name for path in managed_paths if path.exists())
@@ -259,14 +242,8 @@ def command_init(args):
             )
         try:
             _ensure_private_directory(WORK_DIR)
-            stored = list(current)
-            stored[0] = compact_projects_data(stored[0])
-            for path, payload in (
-                (PROJECTS_PATH, stored[0]),
-                (ENTRIES_PATH, stored[1]),
-            ):
-                atomic_write_json(path, payload)
-                created_paths.append(path)
+            atomic_write_json(ENTRIES_PATH, entries_data)
+            created_paths.append(ENTRIES_PATH)
             atomic_write_text(
                 EVENTS_PATH,
                 json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n",
@@ -283,12 +260,6 @@ def command_init(args):
                     pass
             fail(f"Work Runtime 初始化失败，已清理本次写入：{exc}")
     print(f"已初始化 LifeOS Work Runtime：{WORK_DIR}")
-
-
-CURRENT_TARGETS = {
-    "projects": (PROJECTS_PATH, 0),
-    "entries": (ENTRIES_PATH, 1),
-}
 
 
 def _create_transaction_recovery(paths, targets, event):
@@ -348,48 +319,29 @@ def _restore_transaction_snapshot(snapshots):
 class WorkTransaction:
     """A locked, validated snapshot for one ordinary Work mutation."""
 
-    def __init__(self, args, current, events):
+    def __init__(self, args, entries_data, events):
         self.args = args
-        self.current = current
+        self.entries_data = entries_data
         self.events = events
-        self.original = deepcopy(current)
-
-    def data(self, target):
-        try:
-            _path, index = CURRENT_TARGETS[target]
-        except KeyError:
-            raise ValueError(f"未知 Work transaction target：{target}") from None
-        return self.current[index]
+        self.original = deepcopy(entries_data)
 
     def idempotent_result(self):
         return ensure_not_duplicate(self.events, self.args)
 
-    def commit(self, target, event, *, backup=False):
-        targets = (target,) if isinstance(target, str) else tuple(target)
-        unknown = [value for value in targets if value not in CURRENT_TARGETS]
-        if unknown:
-            raise ValueError(f"未知 Work transaction target：{unknown[0]}")
-        expected_targets = [
-            name for name in CURRENT_TARGETS if name in targets
-        ]
-        changed_targets = [
-            name
-            for name, (_candidate_path, candidate_index) in CURRENT_TARGETS.items()
-            if self.current[candidate_index] != self.original[candidate_index]
-        ]
-        if changed_targets != expected_targets:
+    def commit(self, event, *, entries_changed=True, backup=False):
+        """Append one event, together with ``entries.json`` unless it is audit-only."""
+
+        if (self.entries_data != self.original) != entries_changed:
             fail(
                 "Work transaction 必须且只能修改声明的事实源："
-                f"targets={expected_targets}，changed={changed_targets}"
+                f"entries_changed={entries_changed}"
             )
-        stored_current = list(self.current)
-        stored_current[0] = compact_projects_data(stored_current[0])
-        errors = current_data_errors(*stored_current, [*self.events, event])
-        errors.extend(project_registry_errors(stored_current[0]))
+        errors = current_data_errors(self.entries_data, [*self.events, event])
         if errors:
             fail("写入结果校验失败：" + "；".join(errors))
+        targets = ["entries"] if entries_changed else []
         backup_dir = None
-        if backup or len(expected_targets) > 1:
+        if backup:
             backup_name = "transaction-" + now().strftime("%Y%m%dT%H%M%S%f")
             backup_dir = BACKUPS_DIR / backup_name
             _ensure_private_directory(STATE_DIR)
@@ -406,27 +358,23 @@ class WorkTransaction:
                 backup_dir / "manifest.json",
                 {
                     "schema_version": 1,
-                    "operation": event["kind"] if backup else "lifeos-multi-target-transaction",
+                    "operation": event["kind"],
                     "created_at": iso_now(),
                     "source_runtime": str(WORK_DIR),
-                    "targets": expected_targets,
+                    "targets": targets,
                     "files": copied,
                 },
             )
-        affected_paths = [
-            *(CURRENT_TARGETS[name][0] for name in expected_targets),
-            EVENTS_PATH,
-        ]
+        affected_paths = [ENTRIES_PATH, EVENTS_PATH] if entries_changed else [EVENTS_PATH]
         try:
             recovery_dir, snapshots = _create_transaction_recovery(
-                affected_paths, expected_targets, event
+                affected_paths, targets, event
             )
         except Exception as exc:
             fail(f"Work 写入前快照创建失败，未修改 Runtime：{exc}")
         try:
-            for name in expected_targets:
-                path, index = CURRENT_TARGETS[name]
-                atomic_write_json(path, stored_current[index])
+            if entries_changed:
+                atomic_write_json(ENTRIES_PATH, self.entries_data)
             append_event(event)
         except Exception as exc:
             try:
@@ -457,24 +405,21 @@ def transaction(args, *, legacy_task_status=False):
 
     with exclusive_lock():
         _require_no_pending_transaction()
-        stored = list(read_current_data_unvalidated())
+        entries_data = read_current_data_unvalidated()
         events = read_events()
-        errors = current_data_errors(*stored, events, legacy_task_status=legacy_task_status)
+        errors = current_data_errors(
+            entries_data, events, legacy_task_status=legacy_task_status
+        )
         if errors:
             fail("当前 Runtime 不符合当前 Schema：\n- " + "\n- ".join(errors))
-        registry_errors = project_registry_errors(stored[0])
-        if registry_errors:
-            fail("当前 Runtime 不符合当前 Schema：\n- " + "\n- ".join(registry_errors))
-        current = list(stored)
-        current[0] = hydrate_projects_data(stored[0])
-        yield WorkTransaction(args, current, events)
+        yield WorkTransaction(args, entries_data, events)
 
 
 def command_migrate_task_status(args):
     with transaction(args, legacy_task_status=True) as tx:
         if tx.idempotent_result():
             return
-        entries_data = tx.data("entries")
+        entries_data = tx.entries_data
         legacy_tasks = [
             entry for entry in entries_data["entries"]
             if entry["kind"] == "task" and "month" in entry
@@ -495,7 +440,7 @@ def command_migrate_task_status(args):
             sources=args.source,
         )
         event["legacy_task_months"] = original_months
-        tx.commit("entries", event, backup=True)
+        tx.commit(event, backup=True)
 
 
 def current_validation_errors():
@@ -506,9 +451,7 @@ def current_validation_errors():
             "发现未完成的 Work 事务："
             + "、".join(path.name for path in pending)
         )
-    projects, entries = read_current_data_unvalidated()
-    errors.extend(current_data_errors(projects, entries, read_events()))
-    errors.extend(project_registry_errors(projects))
+    errors.extend(current_data_errors(read_current_data_unvalidated(), read_events()))
     if DATA_DIR.exists() and _mode(DATA_DIR) != DIR_MODE:
         errors.append(
             f"Runtime 目录权限必须为 0700，当前为 {_mode(DATA_DIR):04o}：{DATA_DIR}"
@@ -535,10 +478,9 @@ def command_validate(_args):
         for error in errors:
             print(f"- {error}", file=sys.stderr)
         raise SystemExit(1)
-    projects = read_current_data_unvalidated()[0]
-    for finding in project_linkage_findings(projects):
+    for finding in project_linkage_findings(read_current_data_unvalidated()["entries"]):
         print(f"警告：{finding}")
-    print("OK: 项目引用、记下的每一笔与内部审计一致")
+    print("OK: 记下的每一笔与内部审计一致")
 
 
 __all__ = [
@@ -548,7 +490,6 @@ __all__ = [
     "EVENTS_PATH",
     "LOCK_PATH",
     "LOCKS_DIR",
-    "PROJECTS_PATH",
     "STATE_DIR",
     "WORK_DIR",
     "WorkTransaction",

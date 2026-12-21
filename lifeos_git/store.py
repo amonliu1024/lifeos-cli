@@ -1,4 +1,4 @@
-"""Private Git commit evidence backed by unified ``evidence.sqlite`` and global config."""
+"""Private Git commit evidence backed by the unified ``evidence.sqlite``."""
 
 from __future__ import annotations
 
@@ -6,19 +6,12 @@ import re
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional
 from zoneinfo import ZoneInfo
 
-from lifeos_config.core import (
-    ConfigError,
-    configure_git_repo_add,
-    configure_git_repo_delete,
-    configure_git_repo_update,
-    load_config,
-)
 from lifeos_evidence import EvidenceDB, EvidenceDBError, now_iso, parse_epoch_ms
 
-from .core import GIT_SHA_RE, REPO_KEY_RE, GitEvidenceError, Repository, _parse_git_datetime
+from .core import GIT_SHA_RE, REPO_KEY_RE, GitEvidenceError, _parse_git_datetime
 
 
 TIMEZONE = ZoneInfo("Asia/Shanghai")
@@ -27,7 +20,7 @@ SCAN_ID_RE = re.compile(r"^GITSCAN-[0-9]{8}T[0-9]{6}[+-][0-9]{4}-[0-9a-f]{8}$")
 
 
 class GitStoreError(RuntimeError):
-    """Raised when Git evidence storage or configuration is missing or malformed."""
+    """Raised when Git evidence storage is missing or malformed."""
 
 
 def _summary_count(summary: Mapping[str, Any], key: str) -> int:
@@ -38,78 +31,11 @@ def _summary_count(summary: Mapping[str, Any], key: str) -> int:
 
 
 class GitStore:
-    """Manage Git commit evidence in ``evidence.sqlite`` and repository config in ``config.json``."""
+    """Manage Git commit evidence in ``evidence.sqlite``."""
 
-    def __init__(
-        self,
-        data_dir: str | Path,
-        *,
-        config_path: Optional[str | Path] = None,
-    ):
+    def __init__(self, data_dir: str | Path):
         self.data_dir = Path(data_dir).expanduser()
         self.db = EvidenceDB(self.data_dir)
-        self.config_path = Path(config_path).expanduser() if config_path else None
-
-    # ---- repository registry (backed by global config.json) --------------
-
-    def load_registry(self) -> List[Repository]:
-        try:
-            config = load_config(self.config_path, allow_missing=True)
-        except ConfigError as exc:
-            raise GitStoreError(str(exc)) from exc
-        return [
-            Repository(key=item.key, root=item.root, enabled=item.enabled)
-            for item in config.git_repositories
-        ]
-
-    def add_repository(self, repository: Repository) -> Dict[str, Any]:
-        try:
-            return configure_git_repo_add(
-                repository.key,
-                repository.root,
-                enabled=repository.enabled,
-                value=self.config_path,
-            )
-        except ConfigError as exc:
-            raise GitStoreError(str(exc)) from exc
-
-    def update_repository(
-        self,
-        key: str,
-        *,
-        root: Optional[str] = None,
-        enabled: Optional[bool] = None,
-    ) -> Dict[str, Any]:
-        try:
-            return configure_git_repo_update(
-                key,
-                root=root,
-                enabled=enabled,
-                value=self.config_path,
-            )
-        except ConfigError as exc:
-            raise GitStoreError(str(exc)) from exc
-
-    def delete_repository(self, key: str) -> Dict[str, Any]:
-        try:
-            return configure_git_repo_delete(key, value=self.config_path)
-        except ConfigError as exc:
-            raise GitStoreError(str(exc)) from exc
-
-    def select_repositories(self, keys: Optional[Sequence[str]] = None) -> List[Repository]:
-        repositories = self.load_registry()
-        if keys:
-            selected: List[Repository] = []
-            by_key = {item.key: item for item in repositories}
-            for key in keys:
-                if key not in by_key:
-                    raise GitStoreError(f"仓库 key 不存在：{key}")
-                if by_key[key].enabled:
-                    selected.append(by_key[key])
-            return selected
-        return [item for item in repositories if item.enabled]
-
-    # ---- scans & commits (backed by evidence.sqlite) ---------------------
 
     def new_scan_id(self) -> str:
         stamp = datetime.now(TIMEZONE).strftime("%Y%m%dT%H%M%S%z")
@@ -350,12 +276,7 @@ class GitStore:
         }
 
     def validate(self, scan_id: Optional[str] = None) -> List[Dict[str, str]]:
-        findings: List[Dict[str, str]] = []
-        try:
-            self.load_registry()
-        except GitStoreError as exc:
-            findings.append({"scope": "repos", "problem": str(exc)})
-        findings.extend(self.db.validate())
+        findings: List[Dict[str, str]] = list(self.db.validate())
         if scan_id:
             if not SCAN_ID_RE.fullmatch(scan_id):
                 raise GitStoreError(f"scan_id 非法：{scan_id}")

@@ -22,18 +22,10 @@ from typing import Any
 from lifeos_company_time.store import FILENAME as COMPANY_TIME_FILENAME, Records, read_records
 from lifeos_reports.store import ReportError, locked as reports_locked
 from lifeos_web.publish import write_site
-from lifeos_work.config import (
-    ENTRIES_PATH,
-    EVENTS_PATH,
-    PROJECTS_PATH,
-)
+from lifeos_work.config import ENTRIES_PATH, EVENTS_PATH
 from lifeos_work.runtime import atomic_write_json, exclusive_lock
 
-MIRROR_WORK_PATHS = (
-    PROJECTS_PATH,
-    ENTRIES_PATH,
-    EVENTS_PATH,
-)
+MIRROR_WORK_PATHS = (ENTRIES_PATH, EVENTS_PATH)
 SSH_COMMAND = "ssh -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR"
 
 

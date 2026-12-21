@@ -1,7 +1,7 @@
 """Pure terminal presentation helpers for the LifeOS Work domain.
 
 The functions in this module render a supplied current snapshot to Markdown
-for CLI output (``brief``, ``now``, ``entries``, ``projects``). They do not
+for CLI output (``brief``, ``now``, ``entries``). They do not
 read or write Runtime files.
 """
 
@@ -397,35 +397,4 @@ def render_now(projects_data, entries_data):
             continue
         lines += [entry_detail_line(entry, projects_by_key) for entry in members]
         lines.append("")
-    return "\n".join(lines)
-
-
-def render_projects(projects_data):
-    projects = projects_data.get("projects", [])
-    lines = [
-        "# 项目引用",
-        "",
-        f"> 更新：{display_iso_time(projects_data.get('updated_at'))}",
-        "> Work 只保存个人跟踪关系；名称与当前目录由 Project Catalog 动态补全。",
-        "",
-    ]
-    append_horizontal_rule(lines)
-    if not projects:
-        lines += ["当前没有个人跟踪项目。", ""]
-    for index, project in enumerate(
-        sorted(projects, key=lambda value: value.get("project_key", ""))
-    ):
-        if index:
-            append_horizontal_rule(lines)
-        source = project.get("fact_source") or {}
-        aliases = "、".join(project.get("aliases", [])) or "无"
-        lines += [
-            f"## {project['project_key']} · {project['name']}",
-            "",
-            f"- **跟踪状态**：{project.get('tracking_state')}",
-            f"- **引用类型**：{project.get('reference_type', 'project')}",
-            f"- **别名**：{aliases}",
-            f"- **事实源**：{source.get('kind', 'unknown')} · {source.get('location', '未记录')}",
-            "",
-        ]
     return "\n".join(lines)

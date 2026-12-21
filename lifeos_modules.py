@@ -16,10 +16,10 @@ from typing import Any, Callable
 ROOT_DESCRIPTION = "LifeOS CLI：本地运行的个人工作系统，用子弹笔记的方式记录工作，由 Agent 起草日报和周期复盘。"
 ROOT_EPILOG = """领域边界：
   project  校验项目工作区的 lifeos-project.json；不写 Private Runtime。
-  work     个人工作记录（按天记的每一笔：• 待办、– 随记、? 疑问、! 洞见，以及项目引用和名词）；查询与写入都在此域。
+  work     个人工作记录（按天记的每一笔：• 待办、– 随记、? 疑问、! 洞见，都可以挂在项目上）；查询与写入都在此域。
   company-time  上班簿，按日期记录个人的上下班时间和请假时段。
   sessions 只读 Agent 应用来源，维护私有派生索引；不写来源日志、Work 或日报。
-  git      只读本地 Git 提交，维护日报辅助证据快照；不修改仓库、remote、Work 或日报正文。
+  git      自动发现本地仓库，归档本人的提交作日报证据；不改仓库、remote、Work 或日报。
   dchat    只读 p2p / extp2p 私聊与项目清单群聊，维护私有原始证据；不发送消息、修改 DChat 或写 Work。
   calendar 只读 D-Chat 日历日程，维护私有快照与循环会议出席名单；不改日程、不回复邀请、不写 Work。
   reports  日报与周期报的结构和状态；正文由 lifeos Skill 的对应分支维护。

@@ -12,7 +12,7 @@ lifeos-cli 仓库
                     |
                     v
 $LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
-  work/               Work 权威事实（entries.json、projects.json、events.jsonl）
+  work/               Work 权威事实（entries.json、events.jsonl）
   company-time.json   上班簿
   reports/            日报与周期报（daily/、periodic/）
   evidence.sqlite     四路纯本地辅助证据
@@ -33,8 +33,8 @@ $LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
 
 - `lifeos_sessions.adapters.SESSION_SOURCES` 将受支持的来源名称映射到延迟加载的适配器工厂和来源根探测器。
 - `lifeos_projects.sources.PROJECT_SOURCE_ADAPTERS` 负责项目清单中来源特有字段的校验。
-- `lifeos_projects.catalog.ProjectCatalog` 从私人配置声明的根目录动态发现清单，隔离非法清单与同键冲突，并为 Work、Sessions、DChat 和 Git 提供唯一项目目录 seam。
-- DChat 扫描从 Project Catalog 派生群 VID 并集；同一份清单关系同时决定群正文采集与项目索引，不用 Runtime 映射维护第二套 scope。
+- `lifeos_projects.catalog.ProjectCatalog` 从私人配置声明的根目录一次遍历，同时发现项目清单和本地 Git 检出，隔离非法清单与同键冲突，并为 Work、Sessions、DChat 和 Git 提供唯一项目目录 seam。
+- DChat 扫描从 Project Catalog 的在用项目派生群 VID 并集；同一份清单关系同时决定群正文采集与项目索引，不用 Runtime 映射维护第二套 scope。
 - `lifeos_config` 负责本机私有模块设置和无副作用的能力检查。
 - `lifeos_web` 把现有 Work、上班簿与 Reports 读取入口投影为仅回环可达的只读页面；投影不落盘、不缓存，也不拥有任何个人事实。
 - `lifeos_mirror`（命令 `lab lifeos push`）在 Work 与 Reports 锁内暂存 `data/`（Work 事实、审计事件、`reports/`），一次读取上班簿，供数据镜像和 `lifeos_web.publish` 渲染 `site/` 共用，再用 rsync 单向推到私有配置 `modules.mirror.target`；`site/` 以与回环服务相同的 `/api/*` 路径保存 JSON，前端不区分宿主，镜像端只读、不回写本机。
@@ -46,10 +46,10 @@ $LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
 | 数据 | 唯一 Owner | 写入路径 |
 | --- | --- | --- |
 | 当前发布行为与 Schema | 仓库代码和文档 | 经审查的 Git 变更 |
-| 项目身份与来源链接 | 项目根 `lifeos-project.json` | 群聊用 `lab lifeos dchat groups add/delete`，其余由项目维护者写入，再执行 `lab lifeos project validate` |
+| 项目身份、在用状态与来源链接 | 项目根 `lifeos-project.json` | 群聊用 `lab lifeos dchat groups add/delete`，其余由项目维护者写入，再执行 `lab lifeos project validate` |
 | 项目发现范围 | 私有配置 `modules.projects` | `lab lifeos config project-root` |
-| 当前项目目录 | 动态 Project Catalog | 只读完整扫描；不持久化为第二事实源 |
-| 已启用模块、Git 仓库清单与本机路径 | 私有配置 | `lab lifeos config` 或模块配置命令（含 `lab lifeos git repo-add/update/delete`） |
+| 当前项目与 Git 仓库目录 | 动态 Project Catalog | 只读完整扫描；不持久化为第二事实源 |
+| 已启用模块与本机路径 | 私有配置 | `lab lifeos config` 或模块配置命令 |
 | 个人工作事实 | Work Runtime | 仅通过 `lab lifeos work` |
 | 上下班时间 | 私有 Runtime 中的 `company-time.json` | 仅通过 `lab lifeos company-time set`，按归属日期锁内更新并原子替换 |
 | 四路辅助证据（Sessions / DChat / Git / Calendar） | 私有 Runtime 中的 `evidence.sqlite` | `lab lifeos sessions scan/rebuild`、`lab lifeos git scan`、`lab lifeos dchat scan`、`lab lifeos calendar scan/series/attendance` |
@@ -76,6 +76,7 @@ Schema 1 把稳定的项目外壳与来源适配器分开：
   "name": "示例项目",
   "aliases": [],
   "scope": "project",
+  "status": "active",
   "sources": {
     "dchat": {"groups": []},
     "cooper": {"resources": []}
@@ -83,9 +84,9 @@ Schema 1 把稳定的项目外壳与来源适配器分开：
 }
 ```
 
-核心层只校验项目身份和作用域，每个来源适配器只校验自己的 payload。当前仓库只接受 Schema 1，不包含公开前格式的读取 fallback 或迁移路径。
+核心层只校验项目身份、作用域和状态，每个来源适配器只校验自己的 payload。当前仓库只接受 Schema 1，不包含公开前格式的读取 fallback 或迁移路径。
 
-Project Catalog 扫描全部配置根，不跟随符号链接，也不从 Work 历史路径猜测项目。一个合法清单无需 Work 注册即可被证据模块消费；Work 的项目记录按 `project_key` 保存个人跟踪状态、状态原因和更新时间，不再生成或保存 `PRJ-*` 编号。项目移动后只要键不变且当前路径唯一，下一次扫描直接使用新位置；同键多路径全部隔离，单个非法或失联项目不会阻断其他项目。
+Project Catalog 扫描全部配置根，不跟随符号链接，也不从 Work 历史路径猜测项目。一个合法清单无需注册即可被 Work 和证据模块消费；Work 不保存项目表，每一笔只存 `project_key`，写入时要求项目能找到，之后找不到只提醒、不拒绝读写。`status` 为 `archived` 的项目保留身份解析，DChat 与 Git 采集跳过它；归档只由这个字段决定，不看目录位置。项目移动后只要键不变且当前路径唯一，下一次扫描直接使用新位置；同键多路径全部隔离，单个非法或失联项目不会阻断其他项目。
 
 ## 证据流
 
@@ -103,7 +104,7 @@ Project Catalog 扫描全部配置根，不跟随符号链接，也不从 Work �
 
 来源适配器保留来源身份；输入不完整或未知时直接报告，不做猜测。Sessions、Git、DChat 和日历证据不会写入 Work。日报工作流可以组合这些证据；周期报只消费已落定的日报正文，不回到这些底层来源。两类报告里的候选工作都只有经过用户单独授权后才能成为 Work 事实。
 
-Git 注册的本地仓库统一保存在私有配置 `config.json` 的 `modules.git.repositories` 中；扫描结果按 `(repo_key, commit_id)` 去重存入 `git_commits`，支持通过 `lab lifeos git list --from ... --to ...` 跨日按时间窗口或项目检索。
+Git 仓库不登记：Catalog 遍历时遇到 `.git` 目录就算一个检出（`.git` 是文件的 worktree 与 submodule 不算），`repo_key` 是目录名，归属取最近的项目清单。`git scan` 只读本地历史，只收作者邮箱与该仓 `user.email` 一致的提交，按 `(repo_key, commit_id)` 去重存入 `git_commits`，支持通过 `lab lifeos git list --from ... --to ...` 跨日按时间窗口或项目检索；两个在采集的检出同名时，这一项记为失败并写明两个路径；发现根没扫完整时整次拒绝，避免漏仓。
 
 DChat 的 `p2p / extp2p` 私聊全部进入正文采集；`channel / extchannel` 只有 VID 至少由一份当前有效项目清单声明时进入。多个项目声明同一 VID 时只采集一次，索引保留全部项目关联；VID 从全部清单退出只停止后续正文读取，既有记录继续保留。`dchat groups add/delete` 直接改对应项目的清单：登记前从 DChat 会话目录确认 VID 是群聊并取群名，写入时锁项目根目录、校验后原子替换。群首次登记时补采最近 30 天的消息，已登记的群用 `dchat groups backfill` 补；补采只写会话与消息，不记 `scan_runs`，因为一条扫描记录代表窗口内全部会话都读过。会话元数据每个会话只留最新一行（`dchat_conversations`），消息正文经 `zlib` 压缩按 `(conversation_id, message_id)` 去重存于 `dchat_messages`，支持任意时间窗口 `index` 与 `pack` 查询。
 

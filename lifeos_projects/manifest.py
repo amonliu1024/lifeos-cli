@@ -18,12 +18,14 @@ from .validation import ProjectManifestError, object_value, string_list, text
 MANIFEST_NAME = "lifeos-project.json"
 SCHEMA_VERSION = 1
 SCOPES = {"project", "project-group"}
+STATUSES = {"active", "archived"}
 TOP_LEVEL_FIELDS = {
     "schema_version",
     "project_key",
     "name",
     "aliases",
     "scope",
+    "status",
     "sources",
 }
 PROJECT_KEY_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -58,12 +60,18 @@ def normalize_manifest(payload: Any) -> dict[str, Any]:
         raise ProjectManifestError(
             f"scope 必须为以下值之一：{', '.join(sorted(SCOPES))}"
         )
+    status = text(root.get("status"), "status")
+    if status not in STATUSES:
+        raise ProjectManifestError(
+            f"status 必须为以下值之一：{', '.join(sorted(STATUSES))}"
+        )
     return {
         "schema_version": SCHEMA_VERSION,
         "project_key": project_key,
         "name": name,
         "aliases": aliases,
         "scope": scope,
+        "status": status,
         "sources": normalize_sources(root.get("sources")),
     }
 

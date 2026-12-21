@@ -6,10 +6,13 @@
 
 ### 不兼容变更
 
-- `$LIFEOS_HOME` 目录按域重整：Work 事实文件（`entries.json`、`events.jsonl`、`projects.json`）收进 `work/` 子目录，各域锁文件与事务备份统一收进隐藏目录 `.state/locks/` 与 `.state/backups/`；同步更新 `lab lifeos push` 镜像路径为 `data/work/`。
-- 移除无消费方的 4 个磁盘派生 Markdown 视图（`now.md`、`projects.md`、`insights.md`、`glossary.md`）及 `lab lifeos work refresh` 命令；终端浏览继续使用 `work brief`、`work now`、`work entries`、`work projects` 与 Web 工作台。
+- `lifeos-project.json` 新增必填字段 `status`，取值 `active`（在用）或 `archived`（已归档），缺少时清单校验不通过。归档项目仍认得名字，不再采集群聊和提交；是否归档不再看目录位置。
+- Git 仓库改为自动发现，移除 `git repos add/update/delete`，私有配置不再接受 `modules.git`，升级前需删掉这一段。仓库名固定为目录名。`git scan` 只收本人的提交（作者邮箱与仓库的 `user.email` 一致）；`reports prepare` 的 Git 状态去掉 `repos_enabled`，`repos_total` 是会采集的仓库数。
+- 移除项目跟踪表 `work/projects.json` 及 `work projects`、`work project-track`、`work project-update`。待办等记录直接挂扫描到的项目；项目后来找不到时记录照常可读可改，`work validate` 只提醒。`work show` 不再接受项目键。
+- `$LIFEOS_HOME` 目录按域重整：Work 事实文件（`entries.json`、`events.jsonl`）收进 `work/` 子目录，各域锁文件与事务备份统一收进隐藏目录 `.state/locks/` 与 `.state/backups/`；同步更新 `lab lifeos push` 镜像路径为 `data/work/`。
+- 移除无消费方的 4 个磁盘派生 Markdown 视图（`now.md`、`projects.md`、`insights.md`、`glossary.md`）及 `lab lifeos work refresh` 命令；终端浏览继续使用 `work brief`、`work now`、`work entries` 与 Web 工作台。
 - 移除 `glossary.json` 实体名词表及 `work glossary`、`work term-add`、`work term-update` 命令，`work init` 同步移除 `--self-name` / `--self-alias` 参数；历史 `events.jsonl` 中的旧事件保持原样可读。
-- 四路本地辅助证据（Sessions、DChat、Git、Calendar）统一收敛到单一私有 SQLite 数据库 `$LIFEOS_HOME/evidence.sqlite`（WAL 模式、`zlib` 压缩正文、属主 `0600` 权限），不再按条写入散落 JSON 文件或独立域数据库；Git 本地仓库清单并入私有配置 `config.json` 的 `modules.git.repositories`，移除孤立的 `dchat/config.json`。
+- 四路本地辅助证据（Sessions、DChat、Git、Calendar）统一收敛到单一私有 SQLite 数据库 `$LIFEOS_HOME/evidence.sqlite`（WAL 模式、`zlib` 压缩正文、属主 `0600` 权限），不再按条写入散落 JSON 文件或独立域数据库；移除孤立的 `dchat/config.json`。
 - 移除 `sessions index`、`sessions pack`、`sessions prune` 及 `sessions show --evidence-ref`（含 Activity 聚合与 `source_meta.evidence_records`）；按天阅读统一使用 `sessions transcript --day`，关键词检索用 `sessions list --query`，单轮深读用 `sessions show <slice-id>`。
 - 待办改用「未开始、进行中、完成、划掉」。进行中始终在办，未开始的事项在截止前 14 天进入在办。用 `entry-update --status` 修改这两个状态，旧的按月排期入口移除。已有账本通过 `work migrate-task-status` 备份并迁移，旧月份留在历史中。
 - 移除写入命令的 `--actor-kind` 与 `--actor-name`，`LIFEOS_ACTOR` 环境变量也不再读取：新写入的审计事件不再记录操作者，记录出处看 `--source`。已有事件里的操作者字段保持原样。

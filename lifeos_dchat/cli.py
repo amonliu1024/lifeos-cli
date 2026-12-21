@@ -82,7 +82,7 @@ def command_scan(args: Any) -> None:
         config = load_config(allow_missing=False)
         if not config.dchat.enabled:
             raise ConfigError("DChat 未启用；先运行 lab lifeos dchat configure")
-        project_rows = _project_rows(args)
+        project_rows = dchat_project_rows(args.data_dir, active_only=True)
         service = DChatService(
             DwsDChatAdapter(str(config.dchat.dws_wrapper)),
             {row["conversation_id"] for row in project_rows},
@@ -204,7 +204,11 @@ def command_groups_list(args: Any) -> None:
     _emit(
         args,
         {"groups": rows, "total": len(rows), "findings": findings},
-        lines or ["没有符合条件的已登记群聊。"],
+        lines or [
+            "项目已归档，不再采集群聊。"
+            if args.project and catalog.by_key[args.project].archived
+            else "没有符合条件的已登记群聊。"
+        ],
     )
 
 

@@ -24,7 +24,7 @@
    - 查周期完成与复盘：`lab lifeos work history` / `lab lifeos work review`
 3. **补原始证据（日报未覆盖或需核对原话/提交时）**：
    - 会话全文检索：`lab lifeos sessions list --query <词> [--from <ISO> --to <ISO>] --json`，定位后 `sessions show <slice-id> --json`。
-   - 本地提交：`lab lifeos git list [--from <ISO> --to <ISO>] [--project <key>] --json`。
+   - 本人提交：`lab lifeos git list [--from <ISO> --to <ISO>] [--project <key>] --json`。
    - DChat / 日历：按缩小后的时间窗查 `dchat index` / `pack` 或 `calendar index`。
 
 ## 回答边界

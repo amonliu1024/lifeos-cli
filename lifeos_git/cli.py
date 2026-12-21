@@ -9,11 +9,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from lifeos_config.core import ConfigError
-from lifeos_projects.manifest import ProjectManifestError
-from lifeos_projects.registry import project_map_payload
-from lifeos_sessions.projects import ProjectMap
+from lifeos_projects.catalog import ProjectCatalog, discover_projects
 
-from .core import GitEvidenceError, GitScanner, GitWindow, Repository, verify_repository_root
+from .core import GitEvidenceError, GitScanner, GitWindow
+from .repositories import collected_repositories, discovered_repositories
 from .store import GitStore, GitStoreError
 
 
@@ -34,90 +33,34 @@ def _store(args: Any) -> GitStore:
     return GitStore(args.data_dir)
 
 
-def _project_map(args: Any) -> ProjectMap:
+def _catalog() -> ProjectCatalog:
     try:
-        return ProjectMap.from_dict(project_map_payload(args.data_dir))
-    except (ConfigError, ProjectManifestError, ValueError) as exc:
+        return discover_projects()
+    except ConfigError as exc:
         _fail(str(exc))
 
 
 def command_repos_list(args: Any) -> None:
     try:
-        repositories = _store(args).load_registry()
-    except GitStoreError as exc:
+        rows = [item.to_dict() for item in discovered_repositories(_catalog())]
+    except (GitEvidenceError, ValueError) as exc:
         _fail(str(exc))
-    rows = [item.to_dict() for item in repositories]
     _emit(
         args,
         {"repositories": rows, "total": len(rows)},
         [
-            f"{item['key']} · {'启用' if item['enabled'] else '停用'} · {item['root']}"
+            f"{item['key']} · {item['project_key']}"
+            f"{' · 项目已归档，不采集' if item['archived'] else ''} · {item['root']}"
             for item in rows
-        ] or ["没有已注册的 Git 仓库。"],
+        ] or ["项目目录下没有 Git 仓库。"],
     )
-
-
-def _verified_root(args: Any, value: Optional[str]) -> Optional[str]:
-    if value is None:
-        return None
-    try:
-        return verify_repository_root(value)
-    except GitEvidenceError as exc:
-        _fail(str(exc))
-    return None
-
-
-def command_repos_add(args: Any) -> None:
-    root = _verified_root(args, args.root)
-    repository = Repository(key=args.key, root=root or args.root, enabled=True)
-    try:
-        payload = _store(args).add_repository(repository)
-    except GitStoreError as exc:
-        _fail(str(exc))
-    _emit(args, payload, [f"已注册 Git 仓库：{args.key} · {repository.root}"])
-
-
-def command_repos_update(args: Any) -> None:
-    root = _verified_root(args, args.root)
-    enabled = None
-    if args.enable:
-        enabled = True
-    elif args.disable:
-        enabled = False
-    if root is None and enabled is None:
-        _fail("update 至少需要 --root、--enable 或 --disable")
-    try:
-        payload = _store(args).update_repository(args.key, root=root, enabled=enabled)
-    except GitStoreError as exc:
-        _fail(str(exc))
-    repository = payload["repository"]
-    _emit(
-        args,
-        payload,
-        [
-            f"{'已更新' if payload['changed'] else '未变化'} Git 仓库：{repository['key']}"
-            f" · {'启用' if repository['enabled'] else '停用'} · {repository['root']}"
-        ],
-    )
-
-
-def command_repos_delete(args: Any) -> None:
-    try:
-        payload = _store(args).delete_repository(args.key)
-    except GitStoreError as exc:
-        _fail(str(exc))
-    _emit(args, payload, [f"已移除 Git 仓库注册：{args.key}（历史提交记录保留）"])
 
 
 def command_scan(args: Any) -> None:
     try:
         window = GitWindow.from_values(args.from_value, args.to_value)
-        store = _store(args)
-        repositories = store.select_repositories(args.repo_keys or None)
-        project_map = _project_map(args)
-        manifest = GitScanner().scan(repositories, window, project_map)
-        manifest["project_catalog"] = project_map.to_dict()["catalog"]
-        payload = store.write_scan(manifest)
+        repositories = collected_repositories(_catalog(), args.repo_keys)
+        payload = _store(args).write_scan(GitScanner().scan(repositories, window))
     except (GitEvidenceError, GitStoreError, ValueError) as exc:
         _fail(str(exc))
     summary = payload["summary"]
@@ -210,25 +153,17 @@ def command_validate(args: Any) -> None:
         findings = store.validate(args.scan_id)
     except GitStoreError as exc:
         _fail(str(exc))
-    try:
-        repositories = store.load_registry()
-    except GitStoreError:
-        repositories = []
-    for repository in repositories:
-        if not repository.enabled:
-            continue
-        try:
-            verify_repository_root(repository.root)
-        except GitEvidenceError as exc:
-            findings.append({
-                "scope": f"repo:{repository.key}",
-                "problem": str(exc),
-            })
-    project_map = _project_map(args)
-    findings.extend({
-        "scope": "project_catalog",
-        "problem": item.get("message", "Project Catalog finding"),
-    } for item in project_map.catalog_findings if item.get("severity") == "error")
+    catalog = _catalog()
+    findings.extend(
+        {"scope": "project_catalog", "problem": item.message}
+        for item in catalog.hard_findings
+    )
+    if catalog.complete:
+        findings.extend(
+            {"scope": f"repo:{item.key}", "problem": item.problem}
+            for item in collected_repositories(catalog)
+            if item.problem
+        )
     payload = {"ok": not findings, "findings": findings}
     _emit(
         args,
@@ -250,49 +185,28 @@ def register_git_parser(domains: Any, data_dir: Path) -> None:
         "git",
         help="读取本地 Git 提交作为日报辅助证据",
         description=(
-            "管理显式注册的本地 Git 仓库（写入全局配置）并将提交归档进统一本地证据库。"
-            "只读取本地历史，不修改仓库、不访问 remote、不写 Work。"
+            "自动发现项目目录下的 Git 仓库，把本人的提交归档进统一本地证据库；"
+            "同事的提交不归档。只读取本地历史，不写 Work。"
         ),
         epilog=(
-            "scan 会在 evidence.sqlite 写入去重提交与扫描记录；"
+            "仓库不需要登记，名字就是目录名；已归档项目的仓库不再采集。"
+            "scan 只读本地历史，按仓库的 user.email 认出本人提交，写入去重提交与扫描记录；"
             "提交只证明 commit 阶段，不能推出测试、推送或部署状态。"
         ),
     )
     git.set_defaults(data_dir=data_dir)
     commands = git.add_subparsers(dest="command", required=True)
 
-    repos = commands.add_parser(
-        "repos", help="管理显式注册的本地 Git 仓库（写入全局配置，不修改仓库）"
-    )
+    repos = commands.add_parser("repos", help="查看自动发现的本地 Git 仓库（只读）")
     repos.set_defaults(command_group="repos")
     repo_commands = repos.add_subparsers(dest="repo_command", required=True)
 
-    command = repo_commands.add_parser("list", help="列出已注册仓库")
+    command = repo_commands.add_parser("list", help="列出发现的仓库、所属项目和是否采集")
     _add_json(command)
     command.set_defaults(handler=command_repos_list)
 
-    command = repo_commands.add_parser("add", help="注册一个 Git 仓库根目录")
-    command.add_argument("--key", required=True, help="稳定仓库 key（字母、数字、点、下划线和短横线）")
-    command.add_argument("--root", required=True, help="Git checkout 根目录")
-    _add_json(command)
-    command.set_defaults(handler=command_repos_add)
-
-    command = repo_commands.add_parser("update", help="更新仓库路径或启用状态")
-    command.add_argument("key")
-    command.add_argument("--root", help="新的 Git checkout 根目录")
-    toggle = command.add_mutually_exclusive_group()
-    toggle.add_argument("--enable", action="store_true", help="启用扫描")
-    toggle.add_argument("--disable", action="store_true", help="停用扫描")
-    _add_json(command)
-    command.set_defaults(handler=command_repos_update)
-
-    command = repo_commands.add_parser("delete", help="移除仓库注册（历史提交记录保留）")
-    command.add_argument("key")
-    _add_json(command)
-    command.set_defaults(handler=command_repos_delete)
-
     command = commands.add_parser(
-        "scan", help="扫描窗口内提交并写入统一本地证据库"
+        "scan", help="扫描窗口内本人的提交并写入统一本地证据库"
     )
     command.add_argument("--from", dest="from_value", required=True, help="窗口起点（YYYY-MM-DD 或带时区 ISO）")
     command.add_argument("--to", dest="to_value", required=True, help="窗口终点（YYYY-MM-DD 或带时区 ISO）")
@@ -319,7 +233,7 @@ def register_git_parser(domains: Any, data_dir: Path) -> None:
     _add_json(command)
     command.set_defaults(handler=command_show)
 
-    command = commands.add_parser("validate", help="校验仓库配置与 Git 证据库")
+    command = commands.add_parser("validate", help="校验仓库发现与 Git 证据库")
     command.add_argument("--scan", dest="scan_id", help="校验指定 scan_id 是否存在")
     _add_json(command)
     command.set_defaults(handler=command_validate)

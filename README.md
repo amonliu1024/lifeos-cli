@@ -88,9 +88,9 @@ lab lifeos company-time set 2026-11-20 --end "2026-11-21 00:40"
 
 ## 工作模型
 
-Work 的当前事实保存在 `$LIFEOS_HOME/work/` 下，只有两类：按天记下的每一笔（`work/entries.json`）和按 `project_key` 保存的项目跟踪状态（`work/projects.json`）。每一笔都是扁平的一行：
+Work 的当前事实保存在 `$LIFEOS_HOME/work/entries.json`，只有按天记下的每一笔，每一笔都是扁平的一行：
 
-- 四种都有：`id`、`kind`、`text`、`project`（挂在哪个项目，可空）、`status`、`note`（进展：这一笔现在怎样，只留最新一句；了结时写结果、原因或答案）、`ref`（当前状态指向的另一笔）、`context`（背景；洞见必填，就是来由）、`created_at`、`updated_at`。
+- 四种都有：`id`、`kind`、`text`、`project`（挂在哪个项目的 `project_key`，可空）、`status`、`note`（进展：这一笔现在怎样，只留最新一句；了结时写结果、原因或答案）、`ref`（当前状态指向的另一笔）、`context`（背景；洞见必填，就是来由）、`created_at`、`updated_at`。
 - 待办另有 `starred`、`owner`（空表示本人）和 `due`（结果的硬截止）。疑问另有 `starred`。
 - 待办状态为未开始、进行中、完成、划掉。随记状态为记着、转成别的、划掉。疑问状态为没想通、想通了、转成别的、划掉。洞见状态为有效、退役。完成、划掉、想通和退役都要写一句进展。
 
@@ -102,9 +102,11 @@ Work 的当前事实保存在 `$LIFEOS_HOME/work/` 下，只有两类：按天�
 
 项目位置不逐个写进 Runtime；项目身份只在项目根的 `lifeos-project.json` 中保存一次，再用 `lab lifeos config project-root add` 维护发现根让 LifeOS 自己找到它们。发现不跟随符号链接，同一 `project_key` 存在于多个路径时全部隔离，等待人工裁决。项目搬家后只要键不变，下一次发现直接使用新位置。
 
+清单里的 `status` 只有两个取值：`active` 在用，`archived` 已归档。归档的项目仍认得名字，挂在上面的记录和历史证据照常显示，只是不再采集它的群聊和提交；是否归档只看这个字段，与项目放在哪个目录无关。记录挂项目不需要先登记；项目后来找不到时记录照常保留，`lab lifeos work validate` 会提醒。
+
 ## 辅助证据
 
-Sessions、Git、DChat 和 Calendar 四类证据全部只读来源，统一写入本机单一私有数据库 `$LIFEOS_HOME/evidence.sqlite`（WAL 模式、属主 `0600` 权限、正文载荷 `zlib` 压缩），既不改动来源，也不写入 Work，且不随 `lab lifeos push` 离开本机。Sessions 适配器只读来源文件；Git 证据只读取在私有配置 `config.json` 中显式注册的本地检出，不联系远端，可用 `lab lifeos git list --from ... --to ...` 跨日检索；DChat 群聊只在当前有效 `lifeos-project.json` 的 `sources.dchat.groups` 中声明时读取正文。Calendar 只读日程并保存私有快照，出席规则只存本人说过的，支持任意时间窗口查询。各来源的采集窗口、列表与 JSON 输出以 `lab lifeos sessions/git/dchat/calendar --help` 为准。
+Sessions、Git、DChat 和 Calendar 四类证据全部只读来源，统一写入本机单一私有数据库 `$LIFEOS_HOME/evidence.sqlite`（WAL 模式、属主 `0600` 权限、正文载荷 `zlib` 压缩），既不改动来源，也不写入 Work，且不随 `lab lifeos push` 离开本机。Sessions 适配器只读来源文件；Git 仓库在发现项目时一并找到，不需要登记，名字就是目录名；`git scan` 只读本地历史，按仓库的 `user.email` 留下本人的提交，可用 `lab lifeos git list --from ... --to ...` 跨日检索；DChat 群聊只在当前有效 `lifeos-project.json` 的 `sources.dchat.groups` 中声明时读取正文。Calendar 只读日程并保存私有快照，出席规则只存本人说过的，支持任意时间窗口查询。各来源的采集窗口、列表与 JSON 输出以 `lab lifeos sessions/git/dchat/calendar --help` 为准。
 
 要读某一天到底说了什么、做了什么，用 `lab lifeos sessions transcript --day YYYY-MM-DD`：当天每一轮都在，不抽样，按会话分组给出本人说的话、中断、最终答复开头、动作清单和时间。一页放不下时，按页尾的 `--offset` 接着读。超长粘贴保留开头和结尾，答复保留前 600 字，都注明原长，需要看某一轮的完整文本和工具摘要时用该轮的 Slice ID 执行 `lab lifeos sessions show <slice-id>`。按关键词检索历史会话轮次用 `lab lifeos sessions list --query <关键词>`。
 
@@ -122,7 +124,7 @@ Sessions、Git、DChat 和 Calendar 四类证据全部只读来源，统一写�
 
 纯 Python（3.9+），不依赖任何第三方包。命令层是唯一写入口，Work 事实与审计事件共用一条链路：互斥锁、校验、临时文件、原子替换、幂等检查和审计追加属于同一次写入，不允许只完成一半。
 
-数据分三处且方向单向：项目静态身份在各项目根的 `lifeos-project.json`，本机开关与来源路径在 `~/.local/share/amon-lab/config/lifeos/`，个人运行数据在 `~/.local/share/amon-lab/data/lifeos/`（分为 `work/`、`company-time.json`、`reports/`、`evidence.sqlite` 和隐藏运行态 `.state/`）。Sessions、Git、DChat 和 Calendar 四类证据只读来源、只写私有快照，不回写 Work。模块划分与安全属性见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+数据分三处且方向单向：项目身份与在用状态在各项目根的 `lifeos-project.json`，本机开关与来源路径在 `~/.local/share/amon-lab/config/lifeos/`，个人运行数据在 `~/.local/share/amon-lab/data/lifeos/`（分为 `work/`、`company-time.json`、`reports/`、`evidence.sqlite` 和隐藏运行态 `.state/`）。Sessions、Git、DChat 和 Calendar 四类证据只读来源、只写私有快照，不回写 Work。模块划分与安全属性见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## 配置与数据边界
 

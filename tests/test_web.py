@@ -26,10 +26,8 @@ SCRIPT = REPO_DIR / "lifeos.py"
 
 
 def fixture_current_data():
-    return tuple(
-        json.loads((FIXTURE_DIR / "work" / name).read_text(encoding="utf-8"))
-        for name in ("projects.json", "entries.json")
-    )
+    entries = json.loads((FIXTURE_DIR / "work" / "entries.json").read_text(encoding="utf-8"))
+    return {"projects": []}, entries
 
 
 def write_report(reports_root: Path, day_text: str = "2026-08-29") -> Path:
@@ -145,6 +143,17 @@ class WebProjectionTest(unittest.TestCase):
         )
         # 台账里没记下值的旧进展只显示当前一句，不补日期。
         self.assertEqual(("进展", None, []), tuple(by_id["TASK-20260901-002"][key] for key in ("note_label", "note_at", "note_history")))
+
+    def test_entry_keeps_its_project_key_when_the_project_is_gone(self):
+        data = copy.deepcopy(fixture_current_data())
+        data[0]["projects"].append({"project_key": "known", "name": "在用项目"})
+        self.entries(data)[0]["project"] = "known"
+        self.entries(data)[1]["project"] = "gone"
+
+        by_id = {item["id"]: item for item in build_snapshot(data, self.reports_root)["entries"]}
+
+        self.assertEqual({"key": "known", "name": "在用项目"}, by_id[self.entries(data)[0]["id"]]["project"])
+        self.assertEqual({"key": "gone", "name": "gone"}, by_id[self.entries(data)[1]["id"]]["project"])
 
     def test_snapshot_exposes_only_browser_fields(self):
         data = list(copy.deepcopy(fixture_current_data()))

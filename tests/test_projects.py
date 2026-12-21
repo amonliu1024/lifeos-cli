@@ -20,6 +20,7 @@ def manifest(**overrides):
         "name": "合成项目",
         "aliases": ["Synthetic"],
         "scope": "project",
+        "status": "active",
         "sources": {
             "dchat": {"groups": [{
                     "vid": "123456",
@@ -75,6 +76,14 @@ class ProjectManifestTest(unittest.TestCase):
             path.write_text(json.dumps(manifest(), ensure_ascii=False), encoding="utf-8")
             self.assertEqual("synthetic-project", load_manifest(directory)["project_key"])
 
+    def test_status_is_required_and_only_active_or_archived(self):
+        with self.assertRaisesRegex(ProjectManifestError, "status"):
+            normalize_manifest(manifest(status="paused"))
+        payload = manifest()
+        del payload["status"]
+        with self.assertRaisesRegex(ProjectManifestError, "缺少字段：status"):
+            normalize_manifest(payload)
+
     def test_unknown_schema_is_rejected(self):
         with self.assertRaisesRegex(ProjectManifestError, "schema_version 必须为 1"):
             normalize_manifest(manifest(schema_version=2))
@@ -128,6 +137,19 @@ class ProjectCatalogTest(unittest.TestCase):
             self.assertEqual(["healthy"], list(catalog.by_key))
             self.assertEqual("invalid_manifest", catalog.hard_findings[0].code)
 
+    def test_checkouts_are_found_beside_manifests_without_worktrees_or_excluded_directories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            self.write_manifest(root / "one", "one")
+            for path in ("one/app/.git", "loose/.git", "one/node_modules/dependency/.git"):
+                (root / path).mkdir(parents=True)
+            (root / "one" / "app-worktree").mkdir()
+            (root / "one" / "app-worktree" / ".git").write_text("gitdir: ../app/.git\n", encoding="utf-8")
+            catalog = discover_projects(self.config(root))
+            self.assertEqual(
+                (str(root / "loose"), str(root / "one" / "app")), catalog.repositories
+            )
+
     def test_overlapping_discovery_roots_do_not_duplicate_one_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -171,6 +193,18 @@ class ProjectGroupsTest(unittest.TestCase):
         self.assertEqual([], list_groups(self.catalog(), query="7"))
         with self.assertRaisesRegex(ProjectManifestError, "没有找到项目：gamma"):
             list_groups(self.catalog(), project_key="gamma")
+
+    def test_archived_project_keeps_its_groups_but_is_no_longer_collected(self):
+        self.path("alpha").write_text(
+            json.dumps(manifest(project_key="alpha", name="alpha", aliases=[], status="archived")),
+            encoding="utf-8",
+        )
+        catalog = self.catalog()
+        self.assertEqual(["beta"], [item.project_key for item in catalog.active_projects])
+        self.assertEqual(["beta"], [item["project_key"] for item in list_groups(catalog)[0]["projects"]])
+        self.assertEqual([], list_groups(catalog, project_key="alpha"))
+        with self.assertRaisesRegex(ProjectManifestError, "已归档"):
+            add_group(catalog, "alpha", vid="789", name="新群", description="协作")
 
     def test_add_then_delete_restores_the_file_and_its_mode(self):
         os.chmod(self.path("alpha"), 0o640)

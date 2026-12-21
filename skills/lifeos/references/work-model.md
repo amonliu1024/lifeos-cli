@@ -22,7 +22,7 @@
 | `due` | 仅待办：已确认的结果**硬截止**，过了算逾期、7 天内到期算紧急。改期用 `task-reschedule`（推迟或清除必带 `--reason-code`，输错用 `date_correction`） |
 | `owner` | 仅待办：空表示本人；他人负责且进入在办范围时显示在简报「等别人」 |
 | `starred` | 仅待办与疑问：本人明确认为重要才标星，Agent 不自行判断 |
-| `project` / `ref` | 挂已跟踪项目的 `project_key`（可空）；`ref` 指向转化目标、答案洞见或取代洞见 |
+| `project` / `ref` | 挂项目清单里的 `project_key`（可空，用 `lab lifeos project discover` 查看）；`ref` 指向转化目标、答案洞见或取代洞见 |
 
 - **过程与补记**：`--source` 写进审计事件，正文/背景/进展/项目/负责人/星标每次改动前后值都自动入审计事件（`work show ID` 按时间列出）。本人要求补记更早进展时，依证据用 `entry-backfill ID --as-of <证据当天> --note "当时那一句" --source <出处>`，不改当前进展；现状变化另用 `entry-update`。
 

@@ -13,16 +13,16 @@ import subprocess
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 from zoneinfo import ZoneInfo
 
-from lifeos_sessions.projects import ProjectMap, normalize_path
+from lifeos_sessions.projects import normalize_path
 
 
 UTC = timezone.utc
 TIMEZONE = ZoneInfo("Asia/Shanghai")
 GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-REPO_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+REPO_KEY_RE = re.compile(r"^[^/\x00-\x1f]+$")
 MAX_MESSAGE_CHARS = 8_000
 MAX_ERROR_CHARS = 2_000
 GIT_TIMEOUT_SECONDS = 30
@@ -73,14 +73,22 @@ class GitWindow:
 
 @dataclass(frozen=True)
 class Repository:
-    """One explicitly registered local checkout."""
+    """One discovered local checkout, named after its directory."""
 
     key: str
     root: str
-    enabled: bool = True
+    project_key: str
+    archived: bool = False
+    problem: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"key": self.key, "root": self.root, "enabled": self.enabled}
+        return {
+            "key": self.key,
+            "root": self.root,
+            "project_key": self.project_key,
+            "archived": self.archived,
+            "problem": self.problem,
+        }
 
 
 GitRunner = Callable[[Path, Sequence[str], int], str]
@@ -160,12 +168,88 @@ def verify_repository_root(root: os.PathLike[str] | str, runner: GitRunner = run
     expected = os.path.realpath(str(path))
     actual = os.path.realpath(reported)
     if os.path.normcase(expected) != os.path.normcase(actual):
-        raise GitEvidenceError(f"注册路径不是 Git 仓库根目录：{path}（实际为 {reported}）")
+        raise GitEvidenceError(f"不是 Git 仓库根目录：{path}（实际为 {reported}）")
     return normalize_path(reported)
 
 
+def own_email(root: Path, runner: GitRunner = run_git) -> str:
+    """The address this checkout commits with; it decides which commits are mine."""
+
+    try:
+        email = runner(root, ["config", "user.email"], GIT_TIMEOUT_SECONDS).strip()
+    except GitCommandError as exc:
+        if exc.returncode != 1:
+            raise
+        email = ""
+    if not email:
+        raise GitEvidenceError("仓库没有配置 user.email，分不出哪些是本人提交")
+    return email
+
+
+def read_commits(
+    root: Path,
+    window: GitWindow,
+    refs: Sequence[str],
+    runner: GitRunner = run_git,
+) -> List[Dict[str, Any]]:
+    """Read every commit in the window reachable from ``refs``, oldest first."""
+
+    since = (window.from_utc - timedelta(seconds=1)).isoformat()
+    until = window.to_utc.isoformat()
+    output = runner(
+        root,
+        [
+            "log",
+            "--no-ext-diff",
+            "--no-color",
+            "--format=%H%x00%cI%x00%an%x00%ae%x00%B%x00",
+            f"--since={since}",
+            f"--until={until}",
+            *refs,
+        ],
+        GIT_TIMEOUT_SECONDS,
+    )
+    parts = output.split("\x00")
+    commits: List[Dict[str, Any]] = []
+    for index in range(0, len(parts) - 4, 5):
+        sha, committed_raw, author, email, message = parts[index:index + 5]
+        sha = sha.strip()
+        if not GIT_SHA_RE.fullmatch(sha):
+            raise GitEvidenceError(f"Git log 返回非法 SHA：{sha!r}")
+        committed_at = _parse_git_datetime(committed_raw)
+        if not (window.from_utc <= committed_at < window.to_utc):
+            continue
+        commit_message, truncated = _truncate_message(message)
+        row: Dict[str, Any] = {
+            "sha": sha,
+            "committed_at": _local_iso(committed_at),
+            "author": author.strip(),
+            "author_email": email.strip(),
+            "commit_message": commit_message,
+        }
+        if truncated:
+            row["commit_message_truncated"] = True
+        commits.append(row)
+    commits.sort(key=lambda item: (item["committed_at"], item["sha"]))
+    return commits
+
+
+def read_head(root: Path, runner: GitRunner = run_git) -> Optional[str]:
+    """Return HEAD, or ``None`` for a repository without commits."""
+
+    try:
+        head_sha = runner(root, ["rev-parse", "--verify", "HEAD"], GIT_TIMEOUT_SECONDS).strip()
+    except GitCommandError as exc:
+        if exc.returncode == 128:
+            return None
+        raise
+    if not GIT_SHA_RE.fullmatch(head_sha):
+        raise GitEvidenceError(f"HEAD 不是有效 commit SHA：{head_sha}")
+    return head_sha
+
+
 class GitScanner:
-    """Scan explicit repositories into bounded commit metadata."""
+    """Collect the user's own commits from repositories into bounded metadata."""
 
     def __init__(self, runner: GitRunner = run_git):
         self.runner = runner
@@ -174,12 +258,8 @@ class GitScanner:
         self,
         repositories: Iterable[Repository],
         window: GitWindow,
-        project_map: Optional[ProjectMap] = None,
     ) -> Dict[str, Any]:
-        project_map = project_map or ProjectMap.default()
-        rows: List[Dict[str, Any]] = []
-        for repository in repositories:
-            rows.append(self._scan_repository(repository, window, project_map))
+        rows = [self._scan_repository(repository, window) for repository in repositories]
 
         failed = sum(1 for row in rows if row["status"] == "failed")
         complete = len(rows) - failed
@@ -202,100 +282,41 @@ class GitScanner:
             },
         }
 
-    def _scan_repository(
-        self,
-        repository: Repository,
-        window: GitWindow,
-        project_map: ProjectMap,
-    ) -> Dict[str, Any]:
-        root = Path(repository.root).expanduser()
+    def _scan_repository(self, repository: Repository, window: GitWindow) -> Dict[str, Any]:
+        root = Path(repository.root)
         base = {
             "repo_key": repository.key,
-            "root": normalize_path(repository.root),
+            "root": repository.root,
             "status": "failed",
-            "project_key": project_map.resolve(repository.root).project_key,
+            "project_key": repository.project_key,
             "head_sha": None,
             "commits": [],
             "warnings": [],
         }
         try:
+            if repository.problem:
+                raise GitEvidenceError(repository.problem)
             verify_repository_root(root, self.runner)
-            try:
-                head_sha = self.runner(
-                    root, ["rev-parse", "--verify", "HEAD"], GIT_TIMEOUT_SECONDS
-                ).strip()
-            except GitCommandError as exc:
-                if exc.returncode == 128:
-                    base["status"] = "complete"
-                    base["warnings"] = ["head_unborn"]
-                    return base
-                raise
-            if head_sha and not GIT_SHA_RE.fullmatch(head_sha):
-                raise GitEvidenceError(f"HEAD 不是有效 commit SHA：{head_sha}")
-            base["head_sha"] = head_sha or None
-            base["commits"] = self._read_commits(
-                root, repository.key, window, base["project_key"]
-            )
+            base["head_sha"] = read_head(root, self.runner)
+            if base["head_sha"] is None:
+                base["status"] = "complete"
+                base["warnings"] = ["head_unborn"]
+                return base
+            mine = own_email(root, self.runner).casefold()
+            # HEAD covers detached worktrees; --branches covers local branches but
+            # excludes remote refs.
+            for commit in read_commits(root, window, ["HEAD", "--branches"], self.runner):
+                email = commit.pop("author_email")
+                commit.pop("author")
+                if email.casefold() == mine:
+                    base["commits"].append({
+                        "repo_key": repository.key,
+                        "project_key": repository.project_key,
+                        **commit,
+                    })
             base["status"] = "complete"
             return base
         except (GitEvidenceError, OSError) as exc:
+            base["commits"] = []
             base["warnings"] = [str(exc)[:MAX_ERROR_CHARS]]
             return base
-
-    def _read_commits(
-        self,
-        root: Path,
-        repo_key: str,
-        window: GitWindow,
-        project_key: str,
-    ) -> List[Dict[str, Any]]:
-        # HEAD covers detached worktrees; --branches covers local branches but
-        # intentionally excludes remote refs and never contacts a remote.
-        since = (window.from_utc - timedelta(seconds=1)).isoformat()
-        until = window.to_utc.isoformat()
-        output = self.runner(
-            root,
-            [
-                "log",
-                "--no-ext-diff",
-                "--no-color",
-                "--format=%H%x00%cI%x00%B%x00",
-                f"--since={since}",
-                f"--until={until}",
-                "HEAD",
-                "--branches",
-            ],
-            GIT_TIMEOUT_SECONDS,
-        )
-        parts = output.split("\x00")
-        commits: List[Dict[str, Any]] = []
-        seen: set[str] = set()
-        index = 0
-        while index + 2 < len(parts):
-            sha = parts[index].strip()
-            committed_raw = parts[index + 1].strip()
-            message = parts[index + 2]
-            index += 3
-            if not sha and not committed_raw and not message:
-                continue
-            if not GIT_SHA_RE.fullmatch(sha):
-                raise GitEvidenceError(f"Git log 返回非法 SHA：{sha!r}")
-            committed_at = _parse_git_datetime(committed_raw)
-            if not (window.from_utc <= committed_at < window.to_utc):
-                continue
-            if sha in seen:
-                continue
-            seen.add(sha)
-            commit_message, truncated = _truncate_message(message)
-            row: Dict[str, Any] = {
-                "repo_key": repo_key,
-                "project_key": project_key,
-                "sha": sha,
-                "committed_at": _local_iso(committed_at),
-                "commit_message": commit_message,
-            }
-            if truncated:
-                row["commit_message_truncated"] = True
-            commits.append(row)
-        commits.sort(key=lambda item: (item["committed_at"], item["sha"]))
-        return commits

@@ -9,12 +9,11 @@ from .manifest import (
 )
 from .catalog import ProjectCatalog, discover_projects
 from .registry import (
-    compact_projects_data,
+    catalog_for_work,
     dchat_project_rows,
-    hydrate_projects_data,
     project_linkage_findings,
     project_map_payload,
-    project_registry_errors,
+    projects_payload,
 )
 
 __all__ = [
@@ -22,13 +21,12 @@ __all__ = [
     "SCHEMA_VERSION",
     "ProjectManifestError",
     "ProjectCatalog",
-    "compact_projects_data",
+    "catalog_for_work",
     "dchat_project_rows",
-    "hydrate_projects_data",
     "discover_projects",
     "load_manifest",
-    "project_map_payload",
     "project_linkage_findings",
-    "project_registry_errors",
+    "project_map_payload",
+    "projects_payload",
     "resolve_manifest_path",
 ]

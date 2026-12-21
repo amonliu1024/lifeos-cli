@@ -153,6 +153,7 @@ class SessionsCLIIntegrationTest(unittest.TestCase):
             "name": "空间与工位管理系统",
             "aliases": [],
             "scope": "project",
+            "status": "active",
             "sources": {"dchat": {"groups": []}, "cooper": {"resources": []}},
         }, ensure_ascii=False), encoding="utf-8")
         result = self.run_cli("projects", "--json")

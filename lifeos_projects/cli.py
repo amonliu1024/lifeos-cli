@@ -24,12 +24,14 @@ def _emit_catalog(args: Any, *, validation: bool) -> None:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         print(
-            f"项目发现：{len(catalog.projects)} 个有效项目 · "
+            f"项目发现：{len(catalog.active_projects)} 个在用项目 · "
+            f"{len(catalog.projects) - len(catalog.active_projects)} 个已归档 · "
             f"{len(catalog.findings)} 个 finding · "
             f"{len(catalog.roots)} 个根目录"
         )
         for project in catalog.projects:
-            print(f"- {project.project_key} · {project.name} · {project.root}")
+            state = " · 已归档" if project.archived else ""
+            print(f"- {project.project_key} · {project.name}{state} · {project.root}")
         for finding in catalog.findings:
             print(f"- [{finding.severity}] {finding.message}")
     if validation and catalog.hard_findings:
@@ -55,7 +57,7 @@ def command_validate(args: Any) -> None:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         print(
-            f"项目清单有效：{manifest['project_key']} · {manifest['scope']} · "
+            f"项目清单有效：{manifest['project_key']} · {manifest['scope']} · {manifest['status']} · "
             f"DChat {len(manifest['sources'].get('dchat', {}).get('groups', []))} · "
             f"Cooper {len(manifest['sources'].get('cooper', {}).get('resources', []))}"
         )
@@ -66,8 +68,8 @@ def register_project_parser(domains: Any) -> None:
         "project",
         help="校验项目工作区的 LifeOS 清单",
         description=(
-            "读取项目根 lifeos-project.json；该文件只保存项目静态身份与核心 "
-            "DChat/Cooper 资源，个人跟踪状态仍位于 Private Runtime。"
+            "读取项目根 lifeos-project.json；该文件只保存项目身份、在用或归档状态与核心 "
+            "DChat/Cooper 资源，进展仍写在项目自己的文档里。"
         ),
     )
     commands = project.add_subparsers(dest="project_command", required=True)

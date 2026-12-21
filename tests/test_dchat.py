@@ -777,6 +777,7 @@ class DChatCLITest(unittest.TestCase):
                 "name": key.title(),
                 "aliases": [],
                 "scope": "project",
+                "status": "active",
                 "sources": {"dchat": {"groups": [{
                     "vid": "123456",
                     "name": "Synthetic Project",
@@ -840,6 +841,23 @@ class DChatCLITest(unittest.TestCase):
         usage = json.loads(self.run_lifeos("dchat", "usage", "--json").stdout)
         self.assertEqual(3, usage["messages"])
         self.assertTrue(json.loads(self.run_lifeos("dchat", "validate", "--json").stdout)["ok"])
+
+    def test_archiving_every_owner_stops_collecting_a_group_but_keeps_its_history(self):
+        self.run_lifeos("dchat", "configure", "--dws-wrapper", str(self.wrapper))
+        window = ("--from", "2026-08-24", "--to", "2026-08-25", "--json")
+        for archived, collected in ((("alpha",), 3), (("alpha", "beta"), 1)):
+            for key in archived:
+                path = Path(self.temporary.name) / key / "lifeos-project.json"
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                path.write_text(json.dumps({**payload, "status": "archived"}), encoding="utf-8")
+            scanned = json.loads(self.run_lifeos("dchat", "scan", *window).stdout)
+            self.assertEqual(collected, scanned["summary"]["messages"])
+        packed = json.loads(self.run_lifeos(
+            "dchat", "pack", *window[:-1], "--conversation", "123456", "--max-bytes", "100000", "--json",
+        ).stdout)
+        self.assertEqual(["group-1", "thread-msg-1"], [m["message_key"] for m in packed["messages"]])
+        refused = self.run_lifeos("dchat", "groups", "list", "--project", "alpha")
+        self.assertIn("项目已归档，不再采集群聊", refused.stdout)
 
     def test_validate_distinguishes_an_unconfigured_optional_domain(self):
         result = self.run_lifeos("dchat", "validate", "--json", check=False)

@@ -92,7 +92,7 @@ class MirrorCLITest(unittest.TestCase):
             {path.name for path in data.iterdir()},
         )
         self.assertEqual(
-            {"projects.json", "entries.json", "events.jsonl"},
+            {"entries.json", "events.jsonl"},
             {path.name for path in (data / "work").iterdir()},
         )
         self.assertEqual(

@@ -10,7 +10,6 @@ import argparse
 from .config import (
     ENTRY_KINDS,
     ENTRY_STATUS_VALUES,
-    PROJECT_TRACKING_STATES,
     SCHEDULE_REASON_CODES,
     TASK_LIVE_STATUSES,
 )
@@ -38,7 +37,6 @@ from .commands.entries import (
     command_task_reschedule,
     command_task_schedule_history,
 )
-from .commands.projects import command_project_track, command_project_update, command_projects
 from .commands.reporting import (
     command_brief,
     command_changes,
@@ -49,12 +47,13 @@ from .commands.reporting import (
 )
 
 
-WORK_DESCRIPTION = """管理 LifeOS 的个人工作记录：按天记下的每一笔与项目引用。
+WORK_DESCRIPTION = """管理 LifeOS 的个人工作记录：按天记下的每一笔。
 
 每一笔用子弹笔记的四种符号：• 待办（定了要做的事）、– 随记（想到的、要记住的，还没决定做）、? 疑问（要查、要问或要拍板的问题）、! 洞见（本人认过有用的一句判断）。重要用星标，紧急只看截止时间。"""
 WORK_EPILOG = """查询与写入约定：
-  entries、projects 无过滤参数时返回全部记录；只有显式参数会缩小结果集。
-  写入命令会在锁内校验并更新声明的事实源，同时追加不可变 events.jsonl；跨事实源写入会先备份 Work 事实，validate 只读校验。
+  entries 无过滤参数时返回全部记录；只有显式参数会缩小结果集。
+  写入命令会在锁内校验并更新声明的事实源，同时追加不可变 events.jsonl；validate 只读校验。
+  --project 用项目清单 lifeos-project.json 里的 project_key，可用 lab lifeos project discover 查看，不需要先登记；项目后来找不到时记录照常保留，只提醒。
   --source 是本次记录的事实来源（可重复；多数写入必填），写进审计事件；--idempotency-key 是重试时使用的稳定键，命中后不重复写入。
   每一笔只保留一句进展（--note）：还在账上时写现在怎样，了结时写完成了什么、为什么划掉或疑问的答案，洞见写写进了哪里；每次改动的前后值都在审计事件里，show 会按时间列出。
   待办的 --due 是结果硬截止，只有 --due 过去才算逾期；7 天内到期算紧急。进行中始终在办，未开始有截止且剩余不超过 14 天时进入在办。等别人的事记成一条 --owner 是对方的待办。
@@ -76,9 +75,6 @@ COMMAND_DESCRIPTIONS = {
         "closeout 列 18:00 仍逾期的结果；monthly 是月初盘点，列出要逐笔给去向的记录。"
     ),
     "entries": "只读列出记下的每一笔，按日期倒序分组；无过滤参数时返回全部。",
-    "projects": "只读项目引用列表；无过滤参数时返回全部项目引用。",
-    "project-track": "按 Project Catalog 中唯一有效的 project_key 建立个人跟踪关系。",
-    "project-update": "更新已跟踪项目的跟踪状态；paused 或 archived 必须同时提供 --reason。",
     "task-add": "记一条 • 待办：定了要做的事。默认本人负责；等别人的事用 --owner 写对方名字。",
     "note-add": "记一条 – 随记：想到的点子或要记住的事，还没决定做，不进待办。",
     "question-add": "记一条 ? 疑问：要查、要问或要拍板的问题，可以标星。",
@@ -91,12 +87,12 @@ COMMAND_DESCRIPTIONS = {
     "entry-drop": "划掉一笔，--note 写原因；洞见被新洞见取代时用 --by 指向新的那条。",
     "entry-keep": "月初盘点里选择「继续」：记一次复核，30 天重新计时，本月不再出现在盘点清单。",
     "entry-backfill": "补记一版更早的进展：--as-of 写这句进展实际成立的日期（取自日报等证据），只追加审计事件，这一笔当前的进展、背景和更新时间都不变；日期须不早于记下那天、早于当前进展的日期。",
-    "show": "只读输出一条记录的原始 JSON，并列出这一笔的审计历史；可查项目（按 project_key）或某一笔。",
+    "show": "只读输出一条记录的原始 JSON，并列出这一笔的审计历史。",
     "history": "只读检索指定周期内完成的待办和完成了什么；不指定周期时返回全部。",
     "review": "只读生成一个月度、季度或半年度复盘：完成的待办和新留下的洞见；必须显式指定一个周期。",
     "changes": "只读读取不可变变更记录；无时间窗默认返回最近 20 条，提供时间窗时默认返回窗口内全部事件。",
     "migrate-task-status": "备份 Work Runtime，将旧的按月排期待办迁移到未开始，并保留原月份的历史记录。",
-    "validate": "只读校验当前事实源、项目跟踪关系和不可变变更记录的一致性。",
+    "validate": "只读校验当前事实源和不可变变更记录的一致性；挂在找不到的项目上的记录只提醒。",
 }
 
 
@@ -105,9 +101,6 @@ COMMAND_SUMMARIES = {
     "now": "按状态显示工作账本（只读）",
     "brief": "生成聊天窗口简报（只读）",
     "entries": "列出记下的每一笔（无过滤时全量）",
-    "projects": "列出项目引用（无过滤时全量）",
-    "project-track": "跟踪已发现项目（写入）",
-    "project-update": "更新项目引用（写入）",
     "task-add": "记一条 • 待办（写入）",
     "note-add": "记一条 – 随记（写入）",
     "question-add": "记一条 ? 疑问（写入）",
@@ -129,7 +122,7 @@ COMMAND_SUMMARIES = {
 
 
 QUERY_COMMANDS = {
-    "now", "brief", "entries", "projects", "task-schedule-history",
+    "now", "brief", "entries", "task-schedule-history",
     "show", "history", "review", "changes", "validate",
 }
 
@@ -190,7 +183,7 @@ def add_entry_common_arguments(parser, *, source_required=True, context_help=Non
     parser.add_argument(
         "--text", required=True, type=validate_nonempty_text, help="一句话正文。"
     )
-    parser.add_argument("--project", metavar="KEY", help="挂在哪个已跟踪项目上（project_key）；可以不挂。")
+    parser.add_argument("--project", metavar="KEY", help="挂在哪个项目上（project_key）；可以不挂。")
     parser.add_argument(
         "--context",
         required=context_help is not None,
@@ -281,40 +274,6 @@ def register_work_parser(domains):
     command.add_argument("--query", metavar="TEXT", help="按正文、上下文、来由或回答里的文字过滤。")
     command.add_argument("--json", action="store_true", help="以 JSON 输出，不改变查询范围。")
     command.set_defaults(handler=command_entries)
-
-    command = commands.add_parser("projects", help="显示项目引用")
-    command.add_argument(
-        "--tracking-state",
-        choices=sorted(PROJECT_TRACKING_STATES),
-        help="按 active/paused/archived 过滤；省略时返回全部项目引用。",
-    )
-    command.add_argument("--json", action="store_true", help="以 JSON 输出，不改变查询范围。")
-    command.set_defaults(handler=command_projects)
-
-    command = commands.add_parser("project-track", help="跟踪已发现项目")
-    command.add_argument("--project-key", required=True, help="Project Catalog 中的稳定项目键。")
-    command.add_argument(
-        "--tracking-state",
-        choices=sorted(PROJECT_TRACKING_STATES),
-        default="active",
-        help="LifeOS 跟踪状态，默认 active；paused/archived 需要 --reason。",
-    )
-    command.add_argument("--reason", help="暂停或归档的原因。")
-    add_source_argument(command, required=True)
-    add_idempotency_argument(command)
-    command.set_defaults(handler=command_project_track)
-
-    command = commands.add_parser("project-update", help="更新项目引用")
-    command.add_argument("project_key", metavar="KEY", help="已跟踪项目的 project_key。")
-    command.add_argument(
-        "--tracking-state",
-        choices=sorted(PROJECT_TRACKING_STATES),
-        help="LifeOS 跟踪状态；paused/archived 需要 --reason。",
-    )
-    command.add_argument("--reason", help="暂停或归档的原因。")
-    add_source_argument(command)
-    add_idempotency_argument(command)
-    command.set_defaults(handler=command_project_update)
 
     command = commands.add_parser("task-add", help="记一条待办")
     add_entry_common_arguments(command)
@@ -438,7 +397,7 @@ def register_work_parser(domains):
     command.set_defaults(handler=command_entry_backfill)
 
     command = commands.add_parser("show", help="显示一条记录与它的历史")
-    command.add_argument("id", help="某一笔的 ID，或项目的 project_key。")
+    command.add_argument("id", help="某一笔的 ID。")
     command.add_argument("--no-history", action="store_true", help="只输出记录本身，不列审计历史。")
     command.set_defaults(handler=command_show)
 

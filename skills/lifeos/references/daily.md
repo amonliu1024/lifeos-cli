@@ -40,7 +40,7 @@ lab lifeos reports prepare --day <YYYY-MM-DD> --json
 | Sessions（必需） | `ready=false` | `lab lifeos sessions scan --source all --from <from> --to <to> --json` 后 `lab lifeos sessions validate --scan <id>` | 停下报告 Pending，不把空结果写成「当天无工作」 |
 | DChat | `enabled=true` 且 `ready=false` | `lab lifeos dchat scan --from <from> --to <to> --json` | 照常写，第五步加 `--draft` |
 | Calendar | `enabled=true` 且 `ready=false` | `lab lifeos calendar scan --from <from> --to <to> --json` | 照常写，省略「会议」，第五步加 `--draft` |
-| Git | `repos_enabled > 0` 且 `ready=false` | `lab lifeos git scan --from <from> --to <to> --json` 后 `lab lifeos git validate --scan <id>` | 照常写，提交/推送/部署标「据会话」 |
+| Git | `repos_total > 0` 且 `ready=false` | `lab lifeos git scan --from <from> --to <to> --json` 后 `lab lifeos git validate --scan <id>` | 照常写，提交/推送/部署标「据会话」 |
 
 **统一异常处置**：
 - DChat / Calendar 返回 `client_ipc_forbidden`（或 `workspace-server` socket 权限拒绝）：交互会话下保持原命令不变，申请沙箱外重跑，不操作桌面客户端；无人值守定时任务直接降级 `--draft` 并在短清单首行说明缺哪一路。
