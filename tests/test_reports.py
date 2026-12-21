@@ -828,7 +828,45 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
         self.assertEqual("2026-08-06", prepared["previous_report"]["day"])
         self.assertEqual("recorded", prepared["previous_report"]["status"])
         self.assertEqual(
+            ["2026-08-05", "2026-08-06"],
+            [item["day"] for item in prepared["recent_reports"]],
+        )
+        self.assertEqual(
+            {"recorded": False, "started_at": None, "ended_at": None, "leave": None, "error": None},
+            prepared["company_time"],
+        )
+        self.assertEqual(
             {"missing_days": ["2026-08-08"], "draft_days": ["2026-08-07"]}, prepared["unsettled"]
+        )
+
+        # 上班簿与 7 天前边界：2026-08-01 超出前 7 天窗口，不应进入 recent_reports。
+        self.run_cli("begin", "--day", "2026-08-01")
+        self.write_body("2026-08-01", "# 当日概览\n\n更早一天。\n")
+        self.settle("2026-08-01", "recorded")
+        (self.data_dir / "company-time.json").write_text(
+            json.dumps({
+                "2026-08-09": {
+                    "started_at": "2026-08-09T14:00+08:00",
+                    "ended_at": "2026-08-09T19:30+08:00",
+                    "leave": "am",
+                }
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        prepared_with_ct = json.loads(self.run_cli("prepare", "--day", "2026-08-09", "--json").stdout)
+        self.assertEqual(
+            ["2026-08-05", "2026-08-06"],
+            [item["day"] for item in prepared_with_ct["recent_reports"]],
+        )
+        self.assertEqual(
+            {
+                "recorded": True,
+                "started_at": "2026-08-09T14:00+08:00",
+                "ended_at": "2026-08-09T19:30+08:00",
+                "leave": "am",
+                "error": None,
+            },
+            prepared_with_ct["company_time"],
         )
         self.assertTrue(prepared["sources"]["sessions"]["ready"])
         self.assertEqual("SCAN-20260809-001", prepared["sources"]["sessions"]["latest_scan"]["scan_id"])

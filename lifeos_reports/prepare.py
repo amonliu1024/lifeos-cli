@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from lifeos_calendar.store import CalendarStore
+from lifeos_company_time import store as company_time_store
 from lifeos_config.core import ConfigError, LifeOSConfig, load_config
 from lifeos_dchat.store import DChatStore
 from lifeos_git.store import GitStore, GitStoreError
@@ -18,6 +19,58 @@ from lifeos_work.commands.reporting import _within_window
 from lifeos_work.model import is_live
 
 from . import store
+
+
+RECENT_REPORTS_LOOKBACK_DAYS = 7
+
+
+def _company_time_summary(data_dir: Path, day: date) -> Dict[str, Any]:
+    try:
+        records = company_time_store.read_records(data_dir)
+    except company_time_store.CompanyTimeError as exc:
+        return {
+            "recorded": False,
+            "started_at": None,
+            "ended_at": None,
+            "leave": None,
+            "error": str(exc),
+        }
+    record = records.get(day.isoformat())
+    if record is None:
+        return {
+            "recorded": False,
+            "started_at": None,
+            "ended_at": None,
+            "leave": None,
+            "error": None,
+        }
+    return {
+        "recorded": True,
+        "started_at": record.get("started_at"),
+        "ended_at": record.get("ended_at"),
+        "leave": record.get("leave"),
+        "error": None,
+    }
+
+
+def _recent_settled_reports(
+    reports_root: Path,
+    before_day: date,
+    lookback_days: int = RECENT_REPORTS_LOOKBACK_DAYS,
+) -> List[Dict[str, Any]]:
+    start = before_day - timedelta(days=lookback_days)
+    items: List[Dict[str, Any]] = []
+    for row in store.list_reports(reports_root):
+        if row.get("error") or row.get("status") not in store.SETTLED_STATUSES:
+            continue
+        row_day = date.fromisoformat(row["day"])
+        if start <= row_day < before_day:
+            items.append({
+                "day": row["day"],
+                "status": row["status"],
+                "path": row["path"],
+            })
+    return items
 
 
 def _safe_load_config() -> tuple[Optional[LifeOSConfig], Optional[str]]:
@@ -275,7 +328,9 @@ def prepare_daily_context(data_dir: Path, day: date) -> Dict[str, Any]:
         "config_error": config_error,
         "report": report_info,
         "previous_report": previous,
+        "recent_reports": _recent_settled_reports(reports_root, day),
         "unsettled": store.unsettled_days(reports_root, day),
+        "company_time": _company_time_summary(data_dir, day),
         "projects": _projects_summary(config),
         "sources": {
             "sessions": _sessions_readiness(data_dir, window_from, window_to, config),

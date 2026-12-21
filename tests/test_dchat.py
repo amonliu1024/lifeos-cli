@@ -427,6 +427,37 @@ class DChatStoreTest(unittest.TestCase):
         self.assertTrue(index["conversations"][0]["projects_confirmed"])
         self.assertEqual(["alpha", "beta"], index["conversations"][0]["project_candidates"])
 
+    def test_index_summarizes_senders_per_conversation(self):
+        client = FakeDChatClient(
+            [
+                {"vchannel_id": "group-active", "type": "channel", "name": "项目群"},
+                {"vchannel_id": "group-quiet", "type": "channel", "name": "安静群"},
+            ],
+            {
+                "group-active": [
+                    {**message("m1", "2026-08-24T01:00:00+00:00", "a"), "sender_name": "王涛"},
+                    {**message("m2", "2026-08-24T02:00:00+00:00", "b"), "sender_name": "刘顺"},
+                    {**message("m3", "2026-08-24T03:00:00+00:00", "c"), "sender_name": "王涛"},
+                    message("m4", "2026-08-24T04:00:00+00:00", "no-sender"),
+                ],
+                "group-quiet": [],
+            },
+        )
+        self.store.write_scan(
+            DChatService(client, {"group-active", "group-quiet"}, limit=10).scan(self.window)
+        )
+        start, end = self.window.query_bounds()
+        display = self.window.to_dict()
+        index = build_index(
+            self.store, start, end,
+            source_window=(display["from"], display["to"]),
+        )
+        by_id = {row["conversation_id"]: row for row in index["conversations"]}
+        self.assertEqual({"王涛": 2, "刘顺": 1}, by_id["group-active"]["senders"])
+        self.assertEqual(["王涛", "刘顺"], list(by_id["group-active"]["senders"].keys()))
+        self.assertEqual(4, by_id["group-active"]["messages"])
+        self.assertEqual({}, by_id["group-quiet"]["senders"])
+
     def test_manifest_removal_stops_reads_without_erasing_archived_body(self):
         configured = FakeDChatClient(
             [{"vchannel_id": "group", "type": "channel"}],

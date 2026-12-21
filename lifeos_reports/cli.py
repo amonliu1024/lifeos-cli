@@ -509,7 +509,20 @@ def command_prepare(args: Any) -> None:
         f"{name}:{'就绪' if sources[name]['ready'] else '未就绪'}"
         for name in ("sessions", "git", "dchat", "calendar")
     )
-    print(f"{payload['day']} 日报准备 · 状态 {status} · 上一篇 {prev_label}")
+    print(f"{payload['day']} 日报准备 · 状态 {status} · 上一篇 {prev_label} · 近 7 天已落定 {len(payload['recent_reports'])} 份")
+    company_time = payload["company_time"]
+    if company_time["error"]:
+        ct_label = f"读取失败（{company_time['error']}）"
+    elif not company_time["recorded"]:
+        ct_label = "未记录"
+    else:
+        ct_parts = []
+        if company_time["leave"]:
+            ct_parts.append(company_time["leave"])
+        if company_time["started_at"] or company_time["ended_at"]:
+            ct_parts.append(f"{company_time['started_at'] or '?'} → {company_time['ended_at'] or '?'}")
+        ct_label = " · ".join(ct_parts)
+    print(f"上班簿：{ct_label}")
     print(f"项目：{payload['projects']['valid_count']} 个有效 · findings {len(payload['projects']['findings'])}")
     print(f"证据：{ready_flags}")
     unsettled = payload["unsettled"]

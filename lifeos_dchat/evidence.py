@@ -43,6 +43,7 @@ def build_index(
                 "completeness": item.get("status"),
                 "warnings": list(item.get("warnings") or []),
                 "messages": 0,
+                "senders": {},
                 "from": None,
                 "to": None,
                 "project_candidates": (projects.get(cid) or {}).get("projects", []),
@@ -61,6 +62,7 @@ def build_index(
             "conversation_id": cid,
             "name": (context or {}).get("name"),
             "messages": 0,
+            "senders": {},
             "from": row["occurred_at"],
             "to": row["occurred_at"],
             "project_candidates": (projects.get(cid) or {}).get("projects", []),
@@ -72,8 +74,17 @@ def build_index(
             "warnings": warnings or ([] if context else ["source_scan_missing"]),
         })
         bucket["messages"] += 1
+        sender = row.get("sender")
+        if isinstance(sender, str) and sender.strip():
+            sender_name = sender.strip()
+            bucket["senders"][sender_name] = bucket["senders"].get(sender_name, 0) + 1
         bucket["from"] = row["occurred_at"] if bucket["from"] is None else min(bucket["from"], row["occurred_at"])
         bucket["to"] = row["occurred_at"] if bucket["to"] is None else max(bucket["to"], row["occurred_at"])
+
+    for bucket in grouped.values():
+        bucket["senders"] = dict(
+            sorted(bucket["senders"].items(), key=lambda pair: (-pair[1], pair[0]))
+        )
 
     return {
         "schema_version": DCHAT_SCHEMA_VERSION,
