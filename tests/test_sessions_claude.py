@@ -274,6 +274,24 @@ class ClaudeAdapterFixtureTest(unittest.TestCase):
             self.assertEqual("complete", item["content_completeness"])
             self.assertEqual(["检查", "完成"], [block["text"] for block in item["blocks"]])
 
+    def test_prompt_relayed_by_t3_opens_a_turn_but_is_not_the_person(self):
+        relayed = '[T3 Code: the agent in T3 thread "t-1" sent this message, not the user.]\n\n审一下履历'
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            _write_events(
+                root,
+                "relayed.jsonl",
+                [
+                    {"type": "user", "sessionId": "target", "uuid": "relay-user", "timestamp": "2026-08-08T00:00:00Z", "message": {"role": "user", "content": relayed}},
+                    {"type": "assistant", "sessionId": "target", "uuid": "relay-final", "parentUuid": "relay-user", "timestamp": "2026-08-08T00:00:02Z", "message": {"role": "assistant", "content": "审完", "stop_reason": "end_turn"}},
+                ],
+            )
+            [item] = [_slice_dict(value) for value in ClaudeAdapter(root).scan(self.request()).slices]
+            self.assertEqual(
+                [("agent", relayed), ("agent", "审完")],
+                [(block["origin"], block["text"]) for block in item["blocks"]],
+            )
+
     def test_auto_compacted_turn_keeps_its_remainder_and_final_reply(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

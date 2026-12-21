@@ -110,6 +110,21 @@ class SemanticsHardeningTest(unittest.TestCase):
         self.assertEqual("实际提问", remaining3)
         self.assertEqual(["agents_md"], tags3)
 
+    def test_t3_preambles_leave_only_what_the_person_typed(self):
+        history = "Context handoff (full_thread_summary):\nProvider context handoff. Thread: t-1.\n" + "旧内容\n" * 500
+        for preamble, tag in (
+            (history, "context_handoff"),
+            ("<user_request>\n" + history, "context_handoff"),
+            ("You are in a side chat beside the main thread. Answer the user's questions.", "side_chat"),
+        ):
+            with self.subTest(tag=tag):
+                remaining, tags = strip_injected_sections(f"{preamble}\n\nUser message:\n按 B 方案改，别动接口")
+                self.assertEqual(("按 B 方案改，别动接口", [tag]), (remaining, tags))
+        # Codex receives the history as a part of its own, with no message in it.
+        self.assertEqual(("", ["context_handoff"]), strip_injected_sections(history))
+        quoted = "Context handoff 这个机制是怎么工作的？"
+        self.assertEqual((quoted, []), strip_injected_sections(quoted))
+
     def test_is_verifying_check_requires_command_position_and_handles_wrappers(self):
         self.assertFalse(is_verifying_check("rg pytest lifeos_sessions/: passed"))
         self.assertFalse(is_verifying_check('rg "a|pytest" tests/: passed'))

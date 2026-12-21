@@ -42,6 +42,9 @@ class BlockSemanticsTest(unittest.TestCase):
             "[Request interrupted by user for tool use]": "system_injected",
             "↪ 能不能自己开一个空间处理": "system_injected",
             "The following is the Codex agent history whose request action": "system_injected",
+            '[T3 Code: the agent in T3 thread "t-1" sent this message, not the user.]\n\n审一下': "agent",
+            '[T3 Code: scheduled task "s-1" sent this prompt, not the user typing in this chat.]\n复盘': "agent",
+            "[T3 Code: 这个前缀是什么意思]": "user",
             "帮我把会议纪要同步到项目里": "user",
             "<不是标签开头的普通中文>也要当成用户内容": "user",
         }

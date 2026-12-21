@@ -109,6 +109,19 @@ _INJECTED_PATTERNS = (
 )
 # A queued message the UI re-submits verbatim on the next turn.
 _RESUBMIT_PREFIX = "↪"
+# T3 Code replays another provider's history, or the main thread's state, in
+# front of what the person typed and marks where their own words begin.  The
+# preamble runs to tens of thousands of characters, so unless it is peeled the
+# request at its end is the part any excerpt drops.
+_T3_PREAMBLE_RE = re.compile(
+    r"\A\s*(?:<user_request>\s*)?(?:Context (?P<context_handoff>handoff) \("
+    r"|You are in a (?P<side_chat>side chat) beside the main thread\.)"
+)
+_T3_MESSAGE_MARKER = "\n\nUser message:\n"
+# T3 Code states when another agent or a schedule sent a prompt.  It is still
+# the request that opened the turn, so it is not scaffolding to hide -- it is
+# just not the person speaking.
+_T3_RELAY_RE = re.compile(r"\A\s*\[T3 Code: [^\n]{0,400}\bnot the user\b[^\n]{0,80}\]")
 
 # Targets are harvested from any tool payload key that looks like a path, so
 # screenshot caches and opaque handles arrive next to real edits.
@@ -329,6 +342,14 @@ def strip_injected_sections(value: Any) -> Tuple[str, List[str]]:
         if unwrapped:
             text = unwrapped.group(1).strip()
             changed = True
+            continue
+        preamble = _T3_PREAMBLE_RE.match(text)
+        if preamble:
+            stripped.append("context_handoff" if preamble.group("context_handoff") else "side_chat")
+            # Without the marker the whole text is replayed history; the
+            # person's message then arrives as a part of its own.
+            text = text.rpartition(_T3_MESSAGE_MARKER)[2].strip() if _T3_MESSAGE_MARKER in text else ""
+            changed = True
     return text, stripped
 
 
@@ -394,6 +415,8 @@ def classify_origin(author_role: Any, text: Any) -> str:
     value = str(text or "").strip()
     if not value:
         return "user"
+    if _T3_RELAY_RE.match(value):
+        return "agent"
     return "system_injected" if is_injected_text(value) else "user"
 
 
