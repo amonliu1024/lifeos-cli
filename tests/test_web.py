@@ -18,6 +18,7 @@ from lifeos_reports import store
 from lifeos_web.projection import build_snapshot, report_detail, resolve_openable_report
 from lifeos_web.server import create_server
 from lifeos_web.cli import _loopback_host
+from tests.test_project_records import write_projects
 
 
 REPO_DIR = Path(__file__).resolve().parents[1]
@@ -25,7 +26,7 @@ FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "runtime"
 SCRIPT = REPO_DIR / "lifeos.py"
 
 
-def fixture_current_data():
+def fixture_current_data(_catalog=None):
     entries = json.loads((FIXTURE_DIR / "work" / "entries.json").read_text(encoding="utf-8"))
     return {"projects": []}, entries
 
@@ -232,6 +233,7 @@ class WebServerTest(unittest.TestCase):
             "127.0.0.1",
             0,
             self.reports_root,
+            catalog_reader=lambda: write_projects(Path(self.temporary_directory.name) / "projects"),
             current_data_reader=fixture_current_data,
             events_reader=list,
             opener=self.opener,
@@ -310,6 +312,13 @@ class WebServerTest(unittest.TestCase):
         status, _headers, report = self.request_json("/api/reports/2026-08-29")
         self.assertEqual(200, status)
         self.assertIn("只读 Web 工作台", report["body"])
+
+    def test_snapshot_reads_requests_and_progress_without_local_paths(self):
+        _status, _headers, payload = self.request_json("/api/snapshot")
+        self.assertEqual(["导出报表"], [item["text"] for item in payload["requests"]])
+        self.assertIn("days_until_due", payload["requests"][0])
+        self.assertEqual(["上线导出报表"], [item["text"] for item in payload["progress"]])
+        self.assertNotIn(self.temporary_directory.name, json.dumps(payload, ensure_ascii=False))
 
     def test_live_snapshot_reads_company_time_without_a_web_write_route(self):
         record = set_record(self.reports_root.parent, "2026-10-31", start="10:00", end="2026-11-01 00:40")

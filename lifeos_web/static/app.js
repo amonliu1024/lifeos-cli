@@ -15,8 +15,10 @@ const companyTimeNext = document.querySelector("#company-time-next");
 const state = {
   snapshot: null,
   tab: "work",
+  board: "tasks",
   workMode: "doing",
-  closedGroup: "month",
+  foldedStates: new Set(["待定"]),
+  openProjects: new Set(),
   expanded: new Set(),
   expandedFor: null,
   noteMode: "open",
@@ -40,7 +42,7 @@ const labels = {
   confirmed: "已确认",
 };
 
-const kindLabels = { task: "待办", note: "随记", question: "疑问", insight: "洞见" };
+const kindLabels = { task: "待办", note: "随记", question: "疑问", insight: "洞见", progress: "推进" };
 const beijingDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short" });
 
 function workDate() {
@@ -131,6 +133,8 @@ function svg(body) {
 }
 
 function markName(entry) {
+  if (entry.kind === "progress") return "task";
+  if (entry.kind === "request") return { 推进中: "task", 已接: "not_started" }[entry.state] || "question";
   if (["done", "not_started", "converted"].includes(entry.status)) return entry.status;
   return entry.kind;
 }
@@ -170,28 +174,35 @@ function projectDay(project, day) {
   return `${name}<span>${monthDay(day)}</span>`;
 }
 
-function entryLine(entry, { aside = "", sub = "" } = {}) {
+function tagMark(label) {
+  return label ? `<span class="tag-mark">${esc(label)}</span>` : "";
+}
+
+function entryLine(entry, { aside = "", sub = "", tag = "", child = false } = {}) {
   const owner = entry.kind === "task" ? entry.owner : null;
   const badge = owner ? ownerMark(owner) : "";
   const classes = ["entry-line", `is-${entry.kind}`];
   if (["done", "converted"].includes(entry.status)) classes.push("is-done");
   if (entry.status === "dropped") classes.push("is-dropped");
   if (owner && entry.live) classes.push("is-waiting");
+  if (child) classes.push("is-child");
+  const detail = entry.warning || sub;
   return `<button class="${classes.join(" ")}" data-open-id="${esc(entry.id)}">
     ${bullet(entry)}
-    <span class="entry-body"><span class="entry-text">${esc(entry.text)}</span>${starMark(entry)}${badge}${sub ? `<span class="entry-sub">${esc(sub)}</span>` : ""}</span>
+    <span class="entry-body"><span class="entry-text">${esc(entry.text)}</span>${starMark(entry)}${tag}${badge}${detail ? `<span class="entry-sub${entry.warning ? " is-warning" : ""}">${esc(detail)}</span>` : ""}</span>
     <span class="entry-aside">${aside}</span>
   </button>`;
 }
 
-function workCard(title, lines, { fold = null, icon = false, count = null } = {}) {
-  const iconHtml = icon ? `<span class="work-head-icon">${svg(ICONS.folder)}</span>` : "";
-  const countHtml = count !== null ? `<span class="work-group-count">${count}</span>` : "";
-  const head = fold
-    ? `<button class="work-head fold-toggle" data-fold="${esc(fold.key)}" aria-expanded="${fold.open}">${iconHtml}<h2 class="work-title">${esc(title)}</h2><span class="card-summary">${esc(fold.summary)}</span><span class="fold-chevron">${svg(ICONS.chevron)}</span></button>`
-    : `<div class="work-head">${iconHtml}<h2 class="work-title">${esc(title)}</h2>${countHtml}</div>`;
-  const body = !fold || fold.open ? `<div class="entry-lines">${lines.join("")}</div>` : "";
-  return `<article class="work-card${fold && !fold.open ? " is-folded" : ""}">${head}${body}</article>`;
+function sheet(body) {
+  return `<div class="entry-lines">${body}</div>`;
+}
+
+function foldCard(key, summary, open, lines) {
+  return `<article class="work-card${open ? "" : " is-folded"}">
+    <button class="work-head fold-toggle" data-fold="${esc(key)}" aria-expanded="${open}"><h2 class="work-title">${esc(key)}</h2><span class="card-summary">${esc(summary)}</span><span class="fold-chevron">${svg(ICONS.chevron)}</span></button>
+    ${open ? sheet(lines.join("")) : ""}
+  </article>`;
 }
 
 function groupBy(items, keyOf) {
@@ -204,83 +215,110 @@ function groupBy(items, keyOf) {
   return groups;
 }
 
-const NO_PROJECT = "无项目";
-
-function projectTitle(task) {
-  return task.project?.name || NO_PROJECT;
-}
-
 function momentValue(value) {
   const parsed = Date.parse(value || "");
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-// 在办：自己的按简报的重要紧急顺序排在前，等别人的跟在同一个项目的最后；项目按组里最靠前的那条排。
-function doingCards(tasks, referenceDate) {
-  const doing = tasks.sort((left, right) => Number(!left.mine) - Number(!right.mine) || left.rank - right.rank);
-  const groups = [...groupBy(doing, (task) => task.project?.key || "").entries()].map(([key, members]) => ({
-    key,
-    members,
-    order: Math.min(...members.map((task) => (task.mine ? task.rank : task.rank + doing.length))),
-  })).sort((left, right) => Number(left.key === "") - Number(right.key === "") || left.order - right.order);
-  return groups.map(({ members }) => workCard(projectTitle(members[0]), members.map((task) => entryLine(task, {
+function byDue(left, right) {
+  return (left.due ?? "9999").localeCompare(right.due ?? "9999") || (left.rank ?? 0) - (right.rank ?? 0);
+}
+
+function taskLines(tasks, referenceDate) {
+  return tasks.sort(byDue).map((task) => entryLine(task, {
+    tag: tagMark(task.project?.name),
     aside: dueMark(task, referenceDate),
     sub: task.status === "not_started" ? task.status_label : "",
-  })), { icon: Boolean(members[0].project?.name), count: members.length }));
+  }));
 }
 
-function laterCards(tasks, referenceDate) {
-  const later = tasks.sort((left, right) => (left.due ?? "9999").localeCompare(right.due ?? "9999"));
-  return [...groupBy(later, (task) => task.project?.key || "").entries()]
-    .sort(([left], [right]) => Number(left === "") - Number(right === ""))
-    .map(([, members]) => workCard(projectTitle(members[0]), members.map((task) => entryLine(task, { aside: dueMark(task, referenceDate) })), {
-      icon: Boolean(members[0].project?.name),
-      count: members.length,
-    }));
-}
-
-// 已结束：完成和划掉放在一起，按时间（了结的月份）或按项目分组；默认只展开最近的一组。
+// 已结束：完成和划掉放在一起，按了结的月份分组；默认只展开最近的一组。
 function closedCards(tasks) {
   const closed = tasks.sort((left, right) => momentValue(right.updated_at) - momentValue(left.updated_at));
-  const byMonth = state.closedGroup === "month";
-  const groups = groupBy(closed, (task) => (byMonth ? String(task.updated_at).slice(0, 7) : projectTitle(task)));
-  // 最近的一组变了（第一次出现分组、跨月、换分组方式）就回到默认：只展开最近的一组。
+  const groups = groupBy(closed, (task) => {
+    const [year, month] = String(task.updated_at).split("-");
+    return `${year} 年 ${Number(month)} 月`;
+  });
+  // 跨月后回到默认：只展开最近的一组。
   const latest = groups.keys().next().value;
   if (latest !== state.expandedFor) {
     state.expanded = new Set(latest === undefined ? [] : [latest]);
     state.expandedFor = latest;
   }
-  const ordered = [...groups.entries()].sort(([left], [right]) => (byMonth ? 0 : Number(left === NO_PROJECT) - Number(right === NO_PROJECT)));
-  return ordered.map(([key, members]) => {
+  return [...groups.entries()].map(([key, members]) => {
     const done = members.filter((task) => task.status === "done").length;
     const dropped = members.length - done;
-    const [year, month] = key.split("-");
-    return workCard(byMonth ? `${year} 年 ${Number(month)} 月` : key, members.map((task) => entryLine(task, {
-      aside: byMonth ? projectDay(task.project, task.updated_at) : `<span>${monthDay(task.updated_at)}</span>`,
+    return foldCard(key, `完成 ${done}${dropped ? ` · 划掉 ${dropped}` : ""}`, state.expanded.has(key), members.map((task) => entryLine(task, {
+      tag: tagMark(task.project?.name),
+      aside: `<span>${monthDay(task.updated_at)}</span>`,
       sub: task.status === "dropped" && task.note ? `划掉：${task.note}` : "",
-    })), {
-      icon: !byMonth && key !== NO_PROJECT,
-      fold: { key, open: state.expanded.has(key), summary: `完成 ${done}${dropped ? ` · 划掉 ${dropped}` : ""}` },
-    });
+    })));
   });
 }
 
-function renderWork() {
-  const tasks = state.snapshot.entries.filter((entry) => entry.kind === "task");
+function renderTasks(referenceDate) {
   const mode = state.workMode;
-  const referenceDate = workDate();
-  const visible = tasks.filter((task) => {
-    const current = task.current_from ? task.current_from <= referenceDate : task.current;
+  const visible = state.snapshot.entries.filter((entry) => {
+    if (entry.kind !== "task") return false;
+    const current = entry.current_from ? entry.current_from <= referenceDate : entry.current;
     if (mode === "doing") return current;
-    if (mode === "later") return task.live && !current;
-    return !task.live;
+    if (mode === "later") return entry.live && !current;
+    return !entry.live;
   });
-  const cards = { doing: doingCards, later: laterCards, closed: closedCards }[mode](visible, referenceDate);
-  const empty = { doing: "现在没有在办的待办。", later: "没有留到以后的待办。", closed: "还没有结束的待办。" }[mode];
-  const controls = segmented("work", mode, [["doing", "在办"], ["later", "以后"], ["closed", "已结束"]])
-    + (mode === "closed" ? `<span class="heading-divider"></span>${segmented("closed", state.closedGroup, [["month", "按时间"], ["project", "按项目"]])}` : "");
-  app.innerHTML = `${viewHeading({ doing: "在办", later: "以后", closed: "已结束" }[mode], visible.length, controls)}
-    ${cards.length ? `<section class="work-list">${cards.join("")}</section>` : emptyState(empty)}`;
+  return {
+    label: { doing: "在办", later: "以后", closed: "已结束" }[mode],
+    count: visible.length,
+    controls: `<span class="heading-divider"></span>${segmented("work", mode, [["doing", "在办"], ["later", "以后"], ["closed", "已结束"]])}`,
+    body: mode === "closed" ? closedCards(visible).join("") : sheet(taskLines(visible, referenceDate).join("")),
+    empty: { doing: "现在没有在办的待办。", later: "没有留到以后的待办。", closed: "还没有结束的待办。" }[mode],
+  };
+}
+
+// 需求：按状态分组，待定默认收起；状态认不出来的单独放在最前面。
+function renderRequests(referenceDate) {
+  const requests = state.snapshot.requests;
+  const groups = groupBy([...requests].sort(byDue), (request) => request.state || "待核对");
+  return {
+    label: "未完成",
+    count: requests.length,
+    body: ["待核对", "推进中", "已接", "待定"].filter((key) => groups.has(key)).map((key) => {
+      const members = groups.get(key);
+      return foldCard(key, members.length, !state.foldedStates.has(key), members.map((request) => entryLine(request, {
+        tag: tagMark(request.project.name),
+        aside: dueMark(request, referenceDate),
+        sub: request.next,
+      })));
+    }).join(""),
+    empty: "没有未完成的需求。",
+  };
+}
+
+// 项目：项目是主行，推进项是子行；读不出推进项的项目写明原因。
+function renderProjects() {
+  const { projects, progress } = state.snapshot;
+  const groups = groupBy(progress, (item) => item.project.key);
+  const rows = projects.map(({ key, name, warning }) => {
+    const items = groups.get(key) || [];
+    const open = state.openProjects.has(key);
+    const note = warning ? `<span class="project-warning">${esc(warning)}</span>` : "";
+    const head = items.length
+      ? `<button class="project-row" data-fold="${esc(key)}" aria-expanded="${open}"><span class="fold-chevron">${svg(ICONS.chevron)}</span><span>${esc(name)}</span>${note}<span class="project-count">${items.length}</span></button>`
+      : `<div class="project-row"><span></span><span>${esc(name)}</span>${note}</div>`;
+    const lines = open ? items.map((item) => entryLine(item, {
+      tag: item.requests.map(({ code }) => tagMark(`需求 ${code}`)).join(""),
+      child: true,
+    })) : [];
+    return `<div class="project-group${open ? "" : " is-folded"}">${head}${lines.join("")}</div>`;
+  });
+  return { label: "推进", count: progress.length, body: rows.length ? sheet(rows.join("")) : "", empty: "没有正在推进的事。" };
+}
+
+function renderWork() {
+  const board = state.board;
+  const { label, count, controls = "", body, empty } = { tasks: renderTasks, requests: renderRequests, projects: renderProjects }[board](workDate());
+  const boards = segmented("board", board, [["tasks", "待办"], ["requests", "需求"], ["projects", "项目"]]);
+  app.innerHTML = `${viewHeading(label, count, boards + controls)}
+    ${count || (board === "projects" && body) ? `<section class="work-list">${body}</section>` : emptyState(empty)}`;
 }
 
 function reportMap() {
@@ -548,7 +586,11 @@ function detailSection(title, body) {
 }
 
 function findRecord(id) {
-  return state.snapshot.entries.find((entry) => entry.id === id) || null;
+  const { entries, requests, progress } = state.snapshot;
+  return entries.find((entry) => entry.id === id)
+    || requests.find((entry) => entry.id === id)
+    || progress.find((entry) => entry.id === id)
+    || null;
 }
 
 function relatedLink(id) {
@@ -594,30 +636,65 @@ function earlierLabel(count) {
   return `更早 ${count} 版`;
 }
 
-function openDetail(id) {
-  const item = findRecord(id);
-  if (!item) return;
-  const showStatus = item.kind === "task" || item.status !== "open";
-  const statusLabel = showStatus ? item.status_label || item.status : kindLabels[item.kind];
-  const status = `<span class="detail-status${item.status === "dropped" ? " is-dropped" : ""}">${bullet(item)}<span>${esc(statusLabel)}</span></span>`;
-  const project = item.project?.name ? `<span class="detail-project" title="${esc(item.project.name)}">${esc(item.project.name)}</span>` : "";
-  const dateFormat = { chinese: true };
-  let due = "";
-  if (item.kind === "task" && item.due) {
-    due = item.live
-      ? dueMark(item, workDate(), dateFormat)
-      : `<span class="due-mark" title="截止 ${esc(item.due)}">${monthDay(item.due, dateFormat)}</span>`;
-  }
+function entryDetail(item) {
   const refTitle = { converted: "转成了", done: "答案来自", dropped: "被它取代" }[item.status] || "指向";
-  const body = `
+  return `
     ${progressSection(item)}
     ${detailSection(refTitle, item.ref ? relatedLink(item.ref) : "")}
     ${detailSection("负责人", item.owner ? `<p>${text(item.owner)}</p>` : "")}
     ${detailSection(item.kind === "insight" ? "来由" : "背景", item.context ? `<p>${multiline(item.context)}</p>` : "")}
     ${detailSection("正文", item.text ? `<p>${multiline(item.text)}</p>` : "")}
     ${detailSection("记于", `<p>${esc(item.logged_on || "")}</p>`)}`;
+}
+
+function fieldSections(fields) {
+  return fields.map(({ name, text: value }) => detailSection(name, `<p>${multiline(value)}</p>`)).join("");
+}
+
+function warningSection(item) {
+  return item.warning ? detailSection("待核对", `<p>${esc(item.warning)}</p>`) : "";
+}
+
+// 需求的下一步和当前情况取自关联的推进项，需求登记里不另写一份。
+function requestDetail(item) {
+  const links = item.links.map(({ label, text: name, url }) => `<span>${label ? `${esc(label)} ` : ""}<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(name)}</a></span>`).join("");
+  const linked = item.progress.map(findRecord);
+  const stage = linked.flatMap(({ fields }) => ["下一步", "当前"].flatMap((name) => fields.filter((field) => field.name === name)));
+  return `${warningSection(item)}
+    ${detailSection("望岳", links ? `<div class="detail-links">${links}</div>` : "")}
+    ${fieldSections(stage)}
+    ${fieldSections(item.fields)}
+    ${detailSection("项目推进", item.progress.map(relatedLink).join(""))}`;
+}
+
+function progressDetail(item) {
+  return `${warningSection(item)}
+    ${fieldSections(item.fields)}
+    ${detailSection("对应需求", item.requests.map(({ id }) => relatedLink(id)).join(""))}`;
+}
+
+function detailStatus(item) {
+  if (item.kind === "request") return item.state || "待核对";
+  const showStatus = item.kind === "task" || (item.status && item.status !== "open");
+  return showStatus ? item.status_label || item.status : kindLabels[item.kind];
+}
+
+function openDetail(id) {
+  const item = findRecord(id);
+  if (!item) return;
+  const status = `<span class="detail-status${item.status === "dropped" ? " is-dropped" : ""}">${bullet(item)}<span>${esc(detailStatus(item))}</span></span>`;
+  const project = item.project?.name ? `<span class="detail-project" title="${esc(item.project.name)}">${esc(item.project.name)}</span>` : "";
+  const dateFormat = { chinese: true };
+  let due = "";
+  if (item.due) {
+    due = item.live || item.kind === "request"
+      ? dueMark(item, workDate(), dateFormat)
+      : `<span class="due-mark" title="截止 ${esc(item.due)}">${monthDay(item.due, dateFormat)}</span>`;
+  }
+  const label = { request: item.code, progress: "" }[item.kind] ?? item.id;
+  const body = ({ request: requestDetail, progress: progressDetail }[item.kind] || entryDetail)(item);
   drawerTitle.innerHTML = `${text(item.text)}${starMark(item)}`;
-  drawerMeta.innerHTML = [status, due, project, `<span class="id-label">${esc(item.id)}</span>`]
+  drawerMeta.innerHTML = [status, due, project, label ? `<span class="id-label">${esc(label)}</span>` : ""]
     .filter(Boolean).join('<span class="detail-separator" aria-hidden="true">/</span>');
   drawerBody.innerHTML = body;
   drawerBody.scrollTop = 0;
@@ -702,8 +779,8 @@ document.addEventListener("click", (event) => {
   const mode = event.target.closest("[data-mode]");
   if (mode) {
     const group = mode.dataset.modeGroup;
+    if (group === "board") state.board = mode.dataset.mode;
     if (group === "work") state.workMode = mode.dataset.mode;
-    if (group === "closed") { state.closedGroup = mode.dataset.mode; state.expandedFor = null; }
     if (group === "notes") state.noteMode = mode.dataset.mode;
     if (group === "insights") state.insightMode = mode.dataset.mode;
     render(); return;
@@ -711,9 +788,10 @@ document.addEventListener("click", (event) => {
   const fold = event.target.closest("[data-fold]");
   if (fold) {
     const key = fold.dataset.fold;
-    if (state.expanded.has(key)) state.expanded.delete(key);
-    else state.expanded.add(key);
-    render(); return;
+    const keys = { tasks: state.expanded, requests: state.foldedStates, projects: state.openProjects }[state.board];
+    if (!keys.delete(key)) keys.add(key);
+    render();
+    app.querySelector(`[data-fold="${CSS.escape(key)}"]`)?.focus({ preventScroll: true }); return;
   }
   const progressToggle = event.target.closest("[data-progress-toggle]");
   if (progressToggle) {

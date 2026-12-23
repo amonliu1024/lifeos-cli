@@ -127,6 +127,13 @@ def _report_index(reports_root: Path) -> list[dict[str, Any]]:
     return sorted(reports, key=lambda item: item["day"], reverse=True)
 
 
+def _due_requests(requests: list[dict[str, Any]], reference_date: date) -> list[dict[str, Any]]:
+    return [
+        {**request, "days_until_due": days_until_due(request["due"], reference_date)}
+        for request in requests
+    ]
+
+
 def build_snapshot(
     current_data: tuple[dict[str, Any], ...],
     reports_root: Path,
@@ -134,13 +141,16 @@ def build_snapshot(
     events: list[dict[str, Any]] | None = None,
     *,
     company_time: dict[str, Any] | None = None,
+    records: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the single browser projection without retaining or writing state.
 
     ``events`` is the audit log; only each entry's own 进展 versions leave it.
+    ``records`` is what ``project_records`` read from the project workspaces.
     """
 
     projects_data, entries_data = current_data
+    records = records or {"requests": [], "progress": [], "projects": []}
     reference_date = reference_date or now().date()
     events_by_entry: dict[str, list[dict[str, Any]]] = {}
     for event in events or []:
@@ -172,6 +182,9 @@ def build_snapshot(
         "reference_date": reference_date.isoformat(),
         "urgent_window_days": URGENT_WINDOW_DAYS,
         "entries": entries,
+        "requests": _due_requests(records["requests"], reference_date),
+        "progress": records["progress"],
+        "projects": records["projects"],
         "reports": _report_index(reports_root),
         "company_time": company_time if company_time is not None else {},
     }

@@ -16,6 +16,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 from lifeos_company_time.store import read_records
+from lifeos_projects import ProjectCatalog, catalog_for_work, project_records
 from lifeos_reports.store import ReportError
 from lifeos_work.runtime import read_current_data, read_events
 
@@ -69,11 +70,13 @@ class LifeOSWebServer(ThreadingHTTPServer):
         server_address: tuple[str, int],
         reports_root: Path,
         *,
-        current_data_reader: Callable[[], tuple[dict[str, Any], ...]] = read_current_data,
+        catalog_reader: Callable[[], ProjectCatalog] = catalog_for_work,
+        current_data_reader: Callable[[ProjectCatalog], tuple[dict[str, Any], ...]] = read_current_data,
         events_reader: Callable[[], list[dict[str, Any]]] = read_events,
         opener: Callable[..., Any] = subprocess.run,
     ) -> None:
         self.reports_root = reports_root
+        self.catalog_reader = catalog_reader
         self.current_data_reader = current_data_reader
         self.events_reader = events_reader
         self.opener = opener
@@ -140,11 +143,13 @@ class LifeOSRequestHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/snapshot":
             try:
+                catalog = self.server.catalog_reader()
                 payload = build_snapshot(
-                    self.server.current_data_reader(),
+                    self.server.current_data_reader(catalog),
                     self.server.reports_root,
                     events=self.server.events_reader(),
                     company_time=read_records(self.server.reports_root.parent),
+                    records=project_records(catalog),
                 )
             except SystemExit as exc:
                 self._error(HTTPStatus.CONFLICT, f"Work Runtime 无法读取（退出码 {exc.code}）")

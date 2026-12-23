@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from lifeos_company_time.store import Records
+from lifeos_projects import catalog_for_work, project_records
 from lifeos_work.runtime import read_current_data, read_events
 
 from .projection import build_snapshot, report_detail
@@ -28,8 +29,13 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
 def write_site(destination: Path, reports_root: Path, *, company_time: Records) -> int:
     """Write the static workspace into ``destination``; return published report count."""
 
+    catalog = catalog_for_work()
     snapshot = build_snapshot(
-        read_current_data(), reports_root, events=read_events(), company_time=company_time
+        read_current_data(catalog),
+        reports_root,
+        events=read_events(),
+        company_time=company_time,
+        records=project_records(catalog),
     )
     snapshot["published"] = True
     for route, (name, _content_type) in STATIC_FILES.items():

@@ -8,6 +8,7 @@ from .manifest import (
     resolve_manifest_path,
 )
 from .catalog import ProjectCatalog, discover_projects
+from .records import project_records
 from .registry import (
     catalog_for_work,
     dchat_project_rows,
@@ -27,6 +28,7 @@ __all__ = [
     "load_manifest",
     "project_linkage_findings",
     "project_map_payload",
+    "project_records",
     "projects_payload",
     "resolve_manifest_path",
 ]

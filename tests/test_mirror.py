@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from lifeos_config.core import ConfigError, default_payload, normalize_config
+from tests.test_project_records import CURRENT, REQUESTS, write_project
 from tests.test_web import FIXTURE_DIR, write_report
 
 
@@ -122,6 +123,22 @@ class MirrorCLITest(unittest.TestCase):
         )
         modes = {oct(path.stat().st_mode & 0o777) for path in data.rglob("*") if path.is_file()}
         self.assertEqual({"0o600"}, modes)
+
+    def test_push_publishes_project_records_only_inside_the_site_snapshot(self):
+        self.write_runtime()
+        project = write_project(self.root / "projects", "good", CURRENT, REQUESTS)
+        self.run_cli("project", "init", project.root, "--name", "合成项目")
+        self.run_cli("config", "project-root", "add", str(self.root / "projects"))
+        self.run_cli("config", "mirror", "--target", "lab:mirror")
+        self.run_cli("push")
+
+        snapshot = (self.capture / "site" / "api" / "snapshot").read_text(encoding="utf-8")
+        payload = json.loads(snapshot)
+        self.assertEqual(["导出报表"], [item["text"] for item in payload["requests"]])
+        self.assertEqual(["上线导出报表"], [item["text"] for item in payload["progress"]])
+        self.assertNotIn(str(self.root), snapshot)
+        data = "".join(path.read_text(encoding="utf-8") for path in (self.capture / "data").rglob("*") if path.is_file())
+        self.assertNotIn("导出报表", data)
 
     def test_dry_run_does_not_ask_rsync_to_write(self):
         self.write_runtime()

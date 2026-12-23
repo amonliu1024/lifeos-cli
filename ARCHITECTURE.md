@@ -34,10 +34,11 @@ $LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
 - `lifeos_sessions.adapters.SESSION_SOURCES` 将受支持的来源名称映射到延迟加载的适配器工厂和来源根探测器。
 - `lifeos_projects.sources.PROJECT_SOURCE_ADAPTERS` 负责项目清单中来源特有字段的校验。
 - `lifeos_projects.catalog.ProjectCatalog` 从私人配置声明的根目录一次遍历，同时发现项目清单和本地 Git 检出，隔离非法清单与同键冲突，并为 Work、Sessions、DChat 和 Git 提供唯一项目目录 seam。
+- `lifeos_projects.records` 只读在用项目的 `docs/product/requests.md` 与 `CURRENT.md`，取标题、状态、完成日期、下一步和两者的关联，其余字段原样带出。写法不符合约定时只在对应项目或条目上附原因，不猜测、不中断其他项目。
 - DChat 扫描从 Project Catalog 的在用项目派生群 VID 并集；同一份清单关系同时决定群正文采集与项目索引，不用 Runtime 映射维护第二套 scope。
 - `lifeos_config` 负责本机私有模块设置和无副作用的能力检查。
-- `lifeos_web` 把现有 Work、上班簿与 Reports 读取入口投影为仅回环可达的只读页面；投影不落盘、不缓存，也不拥有任何个人事实。
-- `lifeos_mirror`（命令 `lab lifeos push`）在 Work 与 Reports 锁内暂存 `data/`（Work 事实、审计事件、`reports/`），一次读取上班簿，供数据镜像和 `lifeos_web.publish` 渲染 `site/` 共用，再用 rsync 单向推到私有配置 `modules.mirror.target`；`site/` 以与回环服务相同的 `/api/*` 路径保存 JSON，前端不区分宿主，镜像端只读、不回写本机。
+- `lifeos_web` 把现有 Work、上班簿、Reports 与项目需求、推进的读取入口投影为仅回环可达的只读页面；投影不落盘、不缓存，也不拥有任何个人事实。
+- `lifeos_mirror`（命令 `lab lifeos push`）在 Work 与 Reports 锁内暂存 `data/`（Work 事实、审计事件、`reports/`），一次读取上班簿，供数据镜像和 `lifeos_web.publish` 渲染 `site/` 共用，再用 rsync 单向推到私有配置 `modules.mirror.target`；`site/` 以与回环服务相同的 `/api/*` 路径保存 JSON，项目的需求与推进只在这份快照里，不进 `data/`，前端不区分宿主，镜像端只读、不回写本机。
 
 是否在某台机器上启用内置模块，始终是本机私有配置的选择。
 

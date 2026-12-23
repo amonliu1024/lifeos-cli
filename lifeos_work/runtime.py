@@ -200,7 +200,7 @@ def read_current_data_unvalidated():
     return read_json(ENTRIES_PATH)
 
 
-def read_current_data():
+def read_current_data(catalog=None):
     """Return Catalog project identities beside the validated entries."""
 
     _require_no_pending_transaction()
@@ -208,7 +208,7 @@ def read_current_data():
     errors = current_data_errors(entries_data, read_events())
     if errors:
         fail("当前 Runtime 不符合当前 Schema：\n- " + "\n- ".join(errors))
-    return (projects_payload(), entries_data)
+    return (projects_payload(catalog), entries_data)
 
 
 def require_current_runtime():
