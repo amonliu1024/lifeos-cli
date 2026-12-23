@@ -176,7 +176,6 @@ button { color: inherit; }
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
-  padding-top: var(--space-4);
 }
 .workspace > * { margin-inline: var(--workspace-gutter); }
 /* 滚动区占满整个宽度，鼠标停在两侧空白处也能滚。 */
