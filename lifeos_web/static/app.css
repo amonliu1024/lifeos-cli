@@ -70,10 +70,7 @@
   --company-time-top: calc(var(--topbar-height) + var(--space-2));
   --tag-height: 24px;
   --icon-inline: 16px;
-  --hand-wave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='4' viewBox='0 0 24 4'%3E%3Cpath d='M0 2 Q3 1 6 2 T12 2 T18 2 T24 2' fill='none' stroke='black' stroke-width='1.25' stroke-linecap='round'/%3E%3C/svg%3E");
-  /* 按行重复绘制的线条要用背景图，颜色只能写死在 SVG 里：波浪线与 --blue、删除线与 --muted 同值。 */
-  --hand-wave-blue: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='4' viewBox='0 0 24 4'%3E%3Cpath d='M0 2 Q3 1 6 2 T12 2 T18 2 T24 2' fill='none' stroke='%23315efb' stroke-width='1.25' stroke-linecap='round'/%3E%3C/svg%3E");
-  --hand-wave-clear: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='4' viewBox='0 0 24 4'%3E%3Cpath d='M0 2 Q3 1 6 2 T12 2 T18 2 T24 2' fill='none' stroke='%23315efb' stroke-opacity='0' stroke-width='1.25' stroke-linecap='round'/%3E%3C/svg%3E");
+  /* 按行重复绘制的线条要用背景图，颜色只能写死在 SVG 里：与 --muted 同值。 */
   --hand-strike-muted: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='6' viewBox='0 0 60 6' preserveAspectRatio='none'%3E%3Cpath d='M1 3.6 C12 2.4 20 4.1 31 3.1 S50 2.5 59 3.3' fill='none' stroke='%236e6a78' stroke-width='1.3' stroke-linecap='round'/%3E%3C/svg%3E");
 }
 
@@ -107,6 +104,11 @@ body {
 
 button, a { font: inherit; }
 button { color: inherit; }
+.drawer-close:focus-visible, .related-link:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
 
 .topbar {
   display: grid;
@@ -363,6 +365,7 @@ h1, h2, h3, p { margin-top: 0; }
   height: 1px;
   background: var(--hairline);
 }
+.entry-line:hover { background: rgba(31, 29, 38, .035); }
 .entry-line:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 6px; }
 
 .bullet { display: flex; height: var(--line-body); align-items: center; justify-content: center; color: var(--ink); }
@@ -370,20 +373,16 @@ h1, h2, h3, p { margin-top: 0; }
 .bullet .is-filled { fill: currentColor; stroke: none; }
 
 .entry-body { min-width: 0; overflow-wrap: anywhere; }
-/* 删除线和 Hover 波浪线画在正文自己的背景上，正文换行时每一行各画一道；下方 4px 内边距只放波浪线，不占版面。 */
+/* 删除线画在正文自己的背景上，正文换行时每一行各画一道。 */
 .entry-text {
   --strike: none;
-  --wave: var(--hand-wave-clear);
-  padding-bottom: var(--space-1);
   font-size: var(--text-body);
   font-weight: var(--weight-body);
   line-height: var(--line-body);
-  background: var(--strike) 0 calc(50% - 1px) / 100% 6px no-repeat, var(--wave) left bottom / 24px 4px repeat-x;
+  background: var(--strike) 0 calc(50% - 1px) / 100% 6px no-repeat;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
-  transition: background-image 120ms ease;
 }
-.entry-line:hover .entry-text, .entry-line:focus-visible .entry-text { --wave: var(--hand-wave-blue); }
 
 /* 重要：文字后面一颗小红星。 */
 .star-mark { display: inline-block; width: 12px; height: 12px; margin-left: var(--space-1); color: var(--overdue); vertical-align: 0; }
@@ -765,7 +764,7 @@ h1, h2, h3, p { margin-top: 0; }
   width: max-content;
   max-width: 100%;
   margin: 0;
-  padding: 0 0 var(--space-1);
+  padding: 0;
   color: var(--ink);
   border: 0;
   background: transparent;
@@ -773,6 +772,7 @@ h1, h2, h3, p { margin-top: 0; }
   text-align: left;
   cursor: pointer;
 }
+.related-link:hover { color: var(--blue); }
 .detail-links { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
 .detail-links a { color: var(--blue); text-decoration: none; }
 .detail-links a:hover, .detail-links a:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
@@ -787,20 +787,6 @@ h1, h2, h3, p { margin-top: 0; }
   border-radius: 50%;
 }
 .related-link + .related-link { margin-top: var(--space-2); }
-.related-link::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: -1px;
-  left: calc(var(--space-1) + var(--space-2));
-  height: 4px;
-  background: var(--blue);
-  -webkit-mask: var(--hand-wave) repeat-x left bottom / 24px 4px;
-  mask: var(--hand-wave) repeat-x left bottom / 24px 4px;
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-.related-link:hover::after, .related-link:focus-visible::after { opacity: 1; }
 
 .toast {
   position: fixed;
