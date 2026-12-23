@@ -15,6 +15,7 @@ from lifeos_git.core import GitEvidenceError
 from lifeos_git.repositories import collected_repositories
 from lifeos_git.store import GitStore, GitStoreError
 from lifeos_projects.catalog import ProjectCatalog, discover_projects
+from lifeos_projects.records import project_records
 from lifeos_sessions.core import TimeWindow
 from lifeos_sessions.store import SessionsStore
 from lifeos_work.commands.reporting import _within_window
@@ -330,6 +331,12 @@ def prepare_daily_context(data_dir: Path, day: date) -> Dict[str, Any]:
     config, config_error = _safe_load_config()
     catalog = discover_projects(config) if config else None
     previous = store.previous_report(reports_root, day)
+    as_of = datetime.now(store.TIMEZONE).date()
+    records = (
+        project_records(catalog, reference_date=as_of)
+        if catalog is not None
+        else {"as_of": as_of.isoformat(), "requests": [], "progress": [], "projects": []}
+    )
 
     return {
         "day": day.isoformat(),
@@ -341,6 +348,7 @@ def prepare_daily_context(data_dir: Path, day: date) -> Dict[str, Any]:
         "unsettled": store.unsettled_days(reports_root, day),
         "company_time": _company_time_summary(data_dir, day),
         "projects": _projects_summary(catalog),
+        "project_records": records,
         "sources": {
             "sessions": _sessions_readiness(data_dir, window_from, window_to, config),
             "git": _git_readiness(data_dir, window_from, window_to, catalog),

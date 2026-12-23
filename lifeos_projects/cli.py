@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 import sys
 from typing import Any
@@ -12,6 +13,7 @@ from lifeos_config.core import ConfigError, load_config
 from .catalog import discover_projects, init_project
 from .cooper import add_resource, delete_resource, list_resources
 from .manifest import SCOPES, ProjectManifestError, load_manifest, resolve_manifest_path
+from .records import TIMEZONE, project_records
 
 
 def _emit_catalog(args: Any, *, validation: bool) -> None:
@@ -41,6 +43,62 @@ def _emit_catalog(args: Any, *, validation: bool) -> None:
 
 def command_discover(args: Any) -> None:
     _emit_catalog(args, validation=False)
+
+
+def _due_text(request: dict[str, Any]) -> str:
+    due = request.get("due")
+    if not due:
+        return ""
+    days = request.get("days_until_due")
+    if days is None:
+        return f"预计 {due}"
+    if days < 0:
+        return f"预计 {due}（已过 {-days} 天）"
+    if days == 0:
+        return f"预计 {due}（今天到期）"
+    return f"预计 {due}（剩 {days} 天）"
+
+
+def command_records(args: Any) -> None:
+    try:
+        catalog = discover_projects(load_config())
+        payload = project_records(
+            catalog,
+            project_key=args.project,
+            reference_date=datetime.now(TIMEZONE).date(),
+        )
+    except (ConfigError, ProjectManifestError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    requests = payload["requests"]
+    progress = payload["progress"]
+    projects = payload["projects"]
+    print(
+        f"项目推进（截至 {payload['as_of']}）：{len(requests)} 条未完成需求"
+        f" · {len(progress)} 条推进项 · {len(projects)} 个项目"
+    )
+    for project in projects:
+        if project.get("warning"):
+            print(f"! {project['name']}（{project['key']}）：{project['warning']}")
+    if requests:
+        print("\n未完成需求：")
+        for item in requests:
+            parts = [item.get("state") or "待核对"]
+            due_part = _due_text(item)
+            if due_part:
+                parts.append(due_part)
+            if item.get("warning"):
+                parts.append(f"待核对：{item['warning']}")
+            print(f"- [{item['project']['name']}] {item['code']} {item['text']} · {' · '.join(parts)}")
+    if progress:
+        print("\n当前推进：")
+        for item in progress:
+            suffix = f" · 下一步：{item['next']}" if item.get("next") else ""
+            warn = f" · 待核对：{item['warning']}" if item.get("warning") else ""
+            print(f"- [{item['project']['name']}] {item['text']}{suffix}{warn}")
 
 
 def command_init(args: Any) -> None:
@@ -197,6 +255,17 @@ def register_project_parser(domains: Any) -> None:
     )
     command.add_argument("--json", action="store_true")
     command.set_defaults(handler=command_discover)
+    command = commands.add_parser(
+        "records",
+        help="只读汇总在用项目的未完成需求与 CURRENT 推进项",
+        description=(
+            "按 Asia/Shanghai 当日日期现读各在用项目的 docs/product/requests.md 与 CURRENT.md，"
+            "返回未完成需求（含 days_until_due）与当前推进项；不写入任何文件。"
+        ),
+    )
+    command.add_argument("--project", metavar="KEY", help="只看某个项目")
+    command.add_argument("--json", action="store_true")
+    command.set_defaults(handler=command_records)
 
     cooper = commands.add_parser(
         "cooper",

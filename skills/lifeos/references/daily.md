@@ -16,7 +16,7 @@
 lab lifeos reports prepare --day <YYYY-MM-DD> --json
 ```
 
-一次返回目标日窗口、`report` 状态、`previous_report`（含正文）、`recent_reports`（近 7 天已落定日报路径）、`unsettled`（近 14 天缺日与草稿）、`company_time`（当天上下班与请假）、项目清单、四路来源 `ready` 状态和当日 Work 动态。
+一次返回目标日窗口、`report` 状态、`previous_report`（含正文）、`recent_reports`（近 7 天已落定日报路径）、`unsettled`（近 14 天缺日与草稿）、`company_time`（当天上下班与请假）、项目清单、`project_records`（截至上海时间当日的在用项目未完成需求及 `days_until_due`、全部 `CURRENT.md` 推进项）、四路来源 `ready` 状态和当日 Work 动态。
 
 - **已落定**：目标日已是 `recorded` 或 `confirmed` 时直接说明现状并停止；本人明确要求重做时，第五步用 `begin --redo`。
 - **当天未结束**：照常写，但第五步必须加 `--draft` 存草稿，次日重写落定。
@@ -86,7 +86,7 @@ lab lifeos reports lint --day <YYYY-MM-DD> --strict && lab lifeos reports valida
 
 ### 1. 决定每件事放哪
 
-更新候选取自 `lab lifeos work entries --live --json` 和当天动过的项目资料；新建待办的候选取自当天的会议、聊天、对话和 `CURRENT.md`「下一步」里新写给本人的事。
+更新候选取自 `lab lifeos work entries --live --json`、当天动过的项目资料，以及 `prepare` 返回的 `project_records`；新建待办的候选取自当天的会议、聊天、对话和 `project_records.progress`「下一步」里新写给本人的事。
 
 | 情况 | 放哪 |
 | --- | --- |
@@ -99,7 +99,9 @@ lab lifeos reports lint --day <YYYY-MM-DD> --strict && lab lifeos reports valida
 - **一件事一个编号**：同一件事要改几处，就在这个编号下列几处，不拆成几条。
 - **写明改哪里**：`LifeOS 待办`（或疑问、随记）写动作；`项目资料` 写项目名和具体文档，包括 CURRENT、需求登记、纪要、配合清单和知识页等，并说明现在写的哪句不对。
 - **默认改项目资料，只为本人要做的具体事建议新建待办**：三条都满足才建议：要本人动手，或要去催别人；本人已经答应、被指派，或 `CURRENT.md`「下一步」写明由本人做；当天办不完，而且还没记过。当天能办完的放提醒；整个迭代的上线、别人负责的事不建议。
-- **需求到期放提醒**：用 `lab lifeos project discover --json` 取在用项目，读各项目 `docs/product/requests.md` 里状态为「已接」「推进中」的需求；`完成日期` 在 7 天内或已经过了的，写清项目、需求和日期。
+- **需求与项目节点到期**：直接消费 `prepare` 返回的 `project_records`（按 `as_of` 上海日期判断），无需逐目录重翻文件：
+  - **未来 7 天内放提醒**：`requests` 里状态为「已接」「推进中」且 `0 <= days_until_due <= 7` 的需求，以及 `progress`（「当前」「下一步」）里写明具体日期或明确时间点（如周五、元旦前）、落在未来 7 天内且需本人关注、推进或核验的阶段检查点，写清项目、事项和日期；同一件事与需求重合时合成一条；远期日期和历史背景日期（如已过去的起始日、上线日）不提。
+  - **已过期且未更新进建议更新**：`requests` 的 `days_until_due < 0` 或 `progress` 阶段检查点已过期，查到当下仍未办完且对应 `requests.md` / `CURRENT.md` 未更新时，归入「建议更新」提示改哪份文档，不留在「提醒」里反复刷屏。
 - **截止日照原话**：只在这条待办自己的期限变了时提。原话没给具体日期就问改到哪天，不自己补成月底。
 
 ### 2. 按这个格式写

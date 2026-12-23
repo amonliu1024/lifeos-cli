@@ -18,7 +18,7 @@ $LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
   evidence.sqlite     四路纯本地辅助证据
   .state/             隐藏运行态（locks/ 与 backups/）
                     |
-                    | lab lifeos push（手动、单向）
+                    | lab lifeos push（单向）
                     v
 镜像目标 <target>/（可选）
   data/  work/、company-time.json 与 reports/ 原文
@@ -34,7 +34,7 @@ $LIFEOS_HOME（默认 ~/.local/share/amon-lab/data/lifeos）
 - `lifeos_sessions.adapters.SESSION_SOURCES` 将受支持的来源名称映射到延迟加载的适配器工厂和来源根探测器。
 - `lifeos_projects.sources.PROJECT_SOURCE_ADAPTERS` 负责项目清单中来源特有字段的校验。
 - `lifeos_projects.catalog.ProjectCatalog` 从私人配置声明的根目录一次遍历，同时发现项目清单和本地 Git 检出，隔离非法清单与同键冲突，并为 Work、Sessions、DChat 和 Git 提供唯一项目目录 seam。
-- `lifeos_projects.records` 只读在用项目的 `docs/product/requests.md` 与 `CURRENT.md`，取标题、状态、完成日期、下一步和两者的关联，其余字段原样带出。写法不符合约定时只在对应项目或条目上附原因，不猜测、不中断其他项目。
+- `lifeos_projects.records` 只读在用项目的 `docs/product/requests.md` 与 `CURRENT.md`，取标题、状态、完成日期、下一步和两者的关联，其余字段原样带出，并供只读工作台、`lab lifeos project records` 与 `lab lifeos reports prepare` 共用（按 `Asia/Shanghai` 当日计算 `days_until_due`）。写法不符合约定时只在对应项目或条目上附原因，不猜测、不中断其他项目。
 - DChat 扫描从 Project Catalog 的在用项目派生群 VID 并集；同一份清单关系同时决定群正文采集与项目索引，不用 Runtime 映射维护第二套 scope。
 - `lifeos_config` 负责本机私有模块设置和无副作用的能力检查。
 - `lifeos_web` 把现有 Work、上班簿、Reports 与项目需求、推进的读取入口投影为仅回环可达的只读页面；投影不落盘、不缓存，也不拥有任何个人事实。

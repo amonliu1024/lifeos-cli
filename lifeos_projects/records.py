@@ -10,11 +10,15 @@ that one project or item, never a guess and never a reason to hide the rest.
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .catalog import CatalogProject, ProjectCatalog
+from .groups import require_project
+
+TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 CURRENT_NAME = "CURRENT.md"
 REQUESTS_NAME = "docs/product/requests.md"
@@ -167,17 +171,27 @@ def _project(project: CatalogProject) -> tuple[list[dict[str, Any]], list[dict[s
     return requests, items, "；".join(warnings) or None
 
 
-def project_records(catalog: ProjectCatalog) -> dict[str, Any]:
+def project_records(
+    catalog: ProjectCatalog,
+    *,
+    project_key: str | None = None,
+    reference_date: date | None = None,
+) -> dict[str, Any]:
     """Collect unfinished requests and progress items of active projects.
 
     ``projects`` lists the projects with progress or a problem to show, problems
-    first, then by number of items.
+    first, then by number of items. When ``reference_date`` is given, each
+    request also carries ``days_until_due`` and the payload records ``as_of``.
     """
 
+    if project_key:
+        require_project(catalog, project_key)
     requests: list[dict[str, Any]] = []
     progress: list[dict[str, Any]] = []
     projects = []
     for project in catalog.active_projects:
+        if project_key and project.project_key != project_key:
+            continue
         project_requests, items, warning = _project(project)
         requests += project_requests
         progress += items
@@ -186,7 +200,19 @@ def project_records(catalog: ProjectCatalog) -> dict[str, Any]:
                 "key": project.project_key, "name": project.name, "warning": warning,
             }))
     projects.sort(key=lambda row: row[:2])
-    return {"requests": requests, "progress": progress, "projects": [row[2] for row in projects]}
+    payload: dict[str, Any] = {
+        "requests": requests,
+        "progress": progress,
+        "projects": [row[2] for row in projects],
+    }
+    if reference_date is not None:
+        payload["as_of"] = reference_date.isoformat()
+        for request in requests:
+            due = request.get("due")
+            request["days_until_due"] = (
+                (date.fromisoformat(due) - reference_date).days if due else None
+            )
+    return payload
 
 
-__all__ = ["CURRENT_NAME", "REQUESTS_NAME", "project_records"]
+__all__ = ["CURRENT_NAME", "REQUESTS_NAME", "TIMEZONE", "project_records"]

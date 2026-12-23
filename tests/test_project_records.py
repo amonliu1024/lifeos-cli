@@ -141,6 +141,61 @@ class ProjectRecordsTest(unittest.TestCase):
 
         self.assertEqual({"requests": [], "progress": [], "projects": []}, project_records(catalog(archived, bare, idle)))
 
+    def test_reference_date_and_project_filter_compute_due_days(self):
+        from datetime import date
+        from lifeos_projects.manifest import ProjectManifestError
+
+        good = write_project(self.root, "good", CURRENT, REQUESTS)
+        other = write_project(self.root, "other", CURRENT, REQUESTS.replace("Re2", "Re9"))
+        cat = catalog(good, other)
+
+        records = project_records(cat, project_key="good", reference_date=date(2026, 8, 29))
+
+        self.assertEqual("2026-08-29", records["as_of"])
+        self.assertEqual(["good"], [item["project"]["key"] for item in records["requests"]])
+        self.assertEqual(3, records["requests"][0]["days_until_due"])
+        self.assertEqual(["good"], [item["project"]["key"] for item in records["progress"]])
+        with self.assertRaisesRegex(ProjectManifestError, "没有找到项目：missing"):
+            project_records(cat, project_key="missing")
+
+    def test_project_records_cli_returns_active_requests_and_progress(self):
+        import json
+        import os
+        import subprocess
+        import sys
+        from lifeos_config.core import default_payload
+
+        repo_dir = Path(__file__).resolve().parents[1]
+        projects_root = self.root / "projects"
+        good = write_project(projects_root, "good", CURRENT, REQUESTS)
+        (Path(good.root) / "lifeos-project.json").write_text(
+            json.dumps({
+                "schema_version": 1,
+                "project_key": "good",
+                "name": "项目 good",
+                "aliases": [],
+                "scope": "project",
+                "status": "active",
+                "sources": {"dchat": {"groups": []}, "cooper": {"resources": []}},
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        config_path = self.root / "config.json"
+        payload = default_payload()
+        payload["modules"]["projects"]["roots"] = [str(projects_root)]
+        config_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        env = {**os.environ, "LIFEOS_CONFIG": str(config_path), "LIFEOS_HOME": str(self.root / "data")}
+
+        out = subprocess.run(
+            [sys.executable, str(repo_dir / "lifeos.py"), "project", "records", "--json"],
+            env=env, check=True, text=True, capture_output=True,
+        )
+        data = json.loads(out.stdout)
+        self.assertIn("as_of", data)
+        self.assertEqual(["Re2"], [item["code"] for item in data["requests"]])
+        self.assertIsInstance(data["requests"][0]["days_until_due"], int)
+        self.assertEqual(["上线导出报表"], [item["text"] for item in data["progress"]])
+
 
 if __name__ == "__main__":
     unittest.main()

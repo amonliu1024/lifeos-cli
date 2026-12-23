@@ -875,6 +875,36 @@ class PrepareWriteScanAndLintTest(ReportsCLITestCase):
         self.assertTrue(prepared["work"]["initialized"])
         self.assertEqual(1, len(prepared["work"]["same_day_entries"]))
         self.assertEqual(1, len(prepared["work"]["window_events"]))
+        self.assertIn("as_of", prepared["project_records"])
+        self.assertEqual([], prepared["project_records"]["requests"])
+
+    def test_prepare_includes_active_project_requests_and_progress(self):
+        from tests.test_project_records import CURRENT, REQUESTS, write_project
+
+        projects_root = self.data_dir / "projects"
+        good = write_project(projects_root, "good", CURRENT, REQUESTS)
+        (Path(good.root) / "lifeos-project.json").write_text(
+            json.dumps({
+                "schema_version": 1,
+                "project_key": "good",
+                "name": "合成项目",
+                "aliases": [],
+                "scope": "project",
+                "status": "active",
+                "sources": {"dchat": {"groups": []}, "cooper": {"resources": []}},
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+        cfg["modules"]["projects"]["roots"] = [str(projects_root)]
+        self.config_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+
+        prepared = json.loads(self.run_cli("prepare", "--day", "2026-08-09", "--json").stdout)
+        records = prepared["project_records"]
+        self.assertEqual(datetime.now(store.TIMEZONE).date().isoformat(), records["as_of"])
+        self.assertEqual(["Re2"], [item["code"] for item in records["requests"]])
+        self.assertIsInstance(records["requests"][0]["days_until_due"], int)
+        self.assertEqual(["上线导出报表"], [item["text"] for item in records["progress"]])
 
     def test_unfinished_days_stay_visible_after_a_later_day_settles(self):
         self.run_cli("begin", "--day", "2026-08-05")

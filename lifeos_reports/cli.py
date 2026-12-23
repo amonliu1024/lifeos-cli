@@ -524,6 +524,11 @@ def command_prepare(args: Any) -> None:
         ct_label = " · ".join(ct_parts)
     print(f"上班簿：{ct_label}")
     print(f"项目：{payload['projects']['valid_count']} 个有效 · findings {len(payload['projects']['findings'])}")
+    records = payload["project_records"]
+    print(
+        f"项目推进：{len(records['requests'])} 条未完成需求"
+        f" · {len(records['progress'])} 条推进项（截至 {records['as_of']}）"
+    )
     print(f"证据：{ready_flags}")
     unsettled = payload["unsettled"]
     if unsettled["missing_days"] or unsettled["draft_days"]:
@@ -648,7 +653,7 @@ def register_reports_parser(domains: Any, data_dir: Path) -> None:
         help="只读汇总某自然日的日报上下文与各路证据就绪状态",
         description=(
             "不创建或修改任何文件，一次性返回自然日窗口、当前日报状态、"
-            "上一篇已落定日报、项目清单摘要、各路证据 scan 就绪状态与当日 Work 动态。"
+            "上一篇已落定日报、项目清单摘要、在用项目未完成需求与 CURRENT 推进项、各路证据 scan 就绪状态与当日 Work 动态。"
         ),
     )
     command.add_argument(

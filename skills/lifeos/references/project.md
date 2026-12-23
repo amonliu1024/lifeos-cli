@@ -18,6 +18,7 @@
 | 查 Cooper 入口 | `lab lifeos project cooper list [--project KEY] [--query "名称、资源ID或链接"]` |
 | 登记 Cooper 入口 | `lab lifeos project cooper add "<链接>" --project KEY --name "资源名" --description "为什么是核心入口"` |
 | 移除 Cooper 入口 | `lab lifeos project cooper delete "<链接>" --project KEY` |
+| 查在用项目需求与推进 | `lab lifeos project records [--project KEY] [--json]` |
 | 改名称、别名、范围或归档 | 没有命令，只改清单里的 `name`、`aliases`、`scope`、`status`，改完校验 |
 
 改已登记的群说明或 Cooper 名称、说明时，先 `delete` 再 `add`。链接一律加引号，否则带 `?` 的链接会被 zsh 拦下。
