@@ -334,12 +334,15 @@ h1, h2, h3, p { margin-top: 0; }
 
 /* 每一笔：记号 | 正文 | 右侧信息。右侧与正文第一行共用一条中线；纯白卡片承接内容，行间以极淡细线分隔。 */
 .entry-lines {
+  --entry-pad-x: var(--space-4);
   display: grid;
-  padding: var(--space-1) var(--space-4);
+  padding: 0;
+  overflow: hidden;
   background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: 12px;
 }
+.entry-lines[data-scroll] { overflow-y: auto; }
 
 .entry-line {
   position: relative;
@@ -348,25 +351,26 @@ h1, h2, h3, p { margin-top: 0; }
   align-items: start;
   column-gap: var(--space-2);
   width: 100%;
-  padding: var(--space-3) 0;
+  padding: var(--space-3) var(--entry-pad-x);
   color: inherit;
   border: 0;
   background: transparent;
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background-color 120ms ease;
 }
 .entry-line + .entry-line::before {
   content: "";
   position: absolute;
   top: 0;
-  right: 0;
-  left: var(--space-6);
+  right: var(--entry-pad-x);
+  left: calc(var(--entry-pad-x) + var(--space-6));
   height: 1px;
   background: var(--hairline);
 }
-.entry-line:hover { background: rgba(31, 29, 38, .035); }
-.entry-line:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 6px; }
+.entry-line:hover { background: var(--paper); }
+.entry-line:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 
 .bullet { display: flex; height: var(--line-body); align-items: center; justify-content: center; color: var(--ink); }
 .bullet svg { width: var(--icon-inline); height: var(--icon-inline); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
@@ -504,7 +508,7 @@ h1, h2, h3, p { margin-top: 0; }
 .entry-line.is-dropped .entry-text { --strike: var(--hand-strike-muted); color: var(--faint); font-weight: var(--weight-body); }
 
 /* 随记与洞见：同一张白卡，背景说明完整显示，行距比待办宽一档。 */
-.entry-sheet .entry-line { padding: var(--space-4) 0; }
+.entry-sheet .entry-line { padding: var(--space-4) var(--entry-pad-x); }
 .entry-sheet .bullet, .entry-sheet .entry-aside { height: auto; min-height: var(--line-body); }
 .entry-sheet .entry-sub { margin-top: var(--space-1); color: var(--muted); white-space: normal; }
 
@@ -973,7 +977,7 @@ h1, h2, h3, p { margin-top: 0; }
   .entry-line > .entry-aside { grid-column: 2; min-height: 0; padding-top: var(--space-1); white-space: normal; }
   .entry-lines:not(.entry-sheet) .entry-line { grid-template-columns: var(--icon-inline) minmax(0, 1fr) auto; }
   .entry-lines:not(.entry-sheet) .entry-line > .entry-aside { grid-column: auto; min-height: var(--line-body); padding-top: 0; }
-  .entry-lines { padding: var(--space-1) var(--space-3); }
+  .entry-lines { --entry-pad-x: var(--space-3); }
   .project-layout { grid-template-columns: minmax(0, 1fr); }
   .project-paper { display: none; }
   .daily-layout { display: block; margin-bottom: 0; padding-bottom: var(--space-6); }
