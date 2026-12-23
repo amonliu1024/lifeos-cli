@@ -19,7 +19,6 @@ description: 读写 LifeOS 私有工作账本、上下班时间与请假，生�
 | --- | --- |
 | 查工作账本、提醒、月初盘点、已完成历史、周期复盘或洞见 | 读取 [`references/work.md`](references/work.md)，走读取分支 |
 | 明确记下或变更待办、随记、疑问、洞见、改期、补记进展 | 读取 [`references/work.md`](references/work.md) 和 [`references/work-model.md`](references/work-model.md)，走写入分支 |
-| 盘点 `（lifeos关注）` 标记或处理项目 CURRENT 联动候选 | 读取 [`references/current-sync.md`](references/current-sync.md)；候选经本人确认后转 Work 写入分支 |
 | 查询、补记或修改上下班时间与请假 | `lab lifeos company-time show YYYY-MM-DD` 核对；写入用 `lab lifeos company-time set YYYY-MM-DD [--start HH:MM] [--end ...] [--leave full\|am\|pm\|none]`，跨天下班填实际日期和时间。不记请假原因，不从空白推断请假 |
 | 生成、补写或重做日报，或回答日报短清单（如「1 去了，2–3 可以，4 不跟」） | 并行读取 [`references/daily.md`](references/daily.md) 和 [`references/daily-writing-guide.md`](references/daily-writing-guide.md) |
 | 只读问某一天做了什么，跨日回查某项目/某人/某决定，或核对项目进度与同事提交 | 读取 [`references/daily-readonly.md`](references/daily-readonly.md)，零写入 |
