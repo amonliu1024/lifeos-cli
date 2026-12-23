@@ -456,14 +456,14 @@ h1, h2, h3, p { margin-top: 0; }
 .tag-mark + .tag-mark, .tag-mark + .owner-mark { margin-left: var(--space-1); }
 .entry-sub.is-warning { color: var(--amber); }
 
-/* 项目：左边目录列全所有推进项，小一号不与正文抢；右边白纸读选中的那一件。 */
-.project-layout { grid-template-columns: minmax(240px, 28%) minmax(0, 1fr); }
+/* 项目：左边目录列全所有推进项；右边白纸读选中的那一件。 */
+.project-layout { grid-template-columns: minmax(260px, 32%) minmax(0, 1fr); }
 .project-directory, .project-paper {
   background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: 12px;
 }
-.project-directory { display: grid; align-content: start; gap: var(--space-3); padding: var(--space-3) var(--space-2); }
+.project-directory { display: grid; align-content: start; gap: var(--space-5); padding: var(--space-4) var(--space-2); }
 .directory-group { display: grid; font: var(--text-meta)/var(--line-meta) var(--font-ui); }
 .directory-project {
   display: flex;
@@ -475,18 +475,18 @@ h1, h2, h3, p { margin-top: 0; }
   font: inherit;
 }
 .directory-item {
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-8);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-8);
   border: 0;
   border-radius: 6px;
   background: transparent;
-  font: inherit;
+  font: var(--text-body)/var(--line-body) var(--font-ui);
   text-align: left;
   overflow-wrap: anywhere;
   cursor: pointer;
 }
 .directory-item:hover { background: rgba(31, 29, 38, .035); }
 .directory-item:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
-.directory-warning { display: block; color: var(--amber); }
+.directory-warning { display: block; color: var(--amber); font: var(--text-meta)/var(--line-meta) var(--font-ui); }
 .directory-project + .directory-warning { padding: 0 var(--space-2) var(--space-1) var(--space-8); }
 .project-paper {
   padding: var(--space-6) var(--space-8) 0;
@@ -989,7 +989,6 @@ h1, h2, h3, p { margin-top: 0; }
   .entry-lines { padding: var(--space-1) var(--space-3); }
   .project-layout { grid-template-columns: minmax(0, 1fr); }
   .project-paper { display: none; }
-  .directory-item { padding-block: var(--space-2); }
   .daily-layout { display: block; margin-bottom: 0; padding-bottom: var(--space-6); }
   .calendar-panel { margin-bottom: var(--space-3); }
   .report-paper { overflow: visible; }
