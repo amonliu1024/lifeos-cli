@@ -123,13 +123,13 @@ function listPanel(key, lines, className = "") {
 function viewHeading(label, count, controls = "") {
   return `<header class="view-heading">
     ${controls}
-    <p class="view-count">${esc(label)}<b>${count}</b></p>
+    ${label ? `<p class="view-count">${esc(label)}<b>${count}</b></p>` : ""}
   </header>`;
 }
 
 function segmented(name, active, options) {
   return `<div class="segmented" role="group" aria-label="${esc(name)}">
-    ${options.map(([value, label]) => `<button class="${active === value ? "is-active" : ""}" data-mode-group="${esc(name)}" data-mode="${esc(value)}" aria-pressed="${active === value ? "true" : "false"}">${esc(label)}</button>`).join("")}
+    ${options.map(([value, label, count]) => `<button class="${active === value ? "is-active" : ""}" data-mode-group="${esc(name)}" data-mode="${esc(value)}" aria-pressed="${active === value ? "true" : "false"}">${esc(label)}${count ? `<span class="segment-count">${count}</span>` : ""}</button>`).join("")}
   </div>`;
 }
 
@@ -283,11 +283,15 @@ function closedCards(tasks) {
   });
 }
 
+function isDoing(task, referenceDate) {
+  return task.current_from ? task.current_from <= referenceDate : task.current;
+}
+
 function renderTasks(referenceDate) {
   const mode = state.workMode;
   const visible = state.snapshot.entries.filter((entry) => {
     if (entry.kind !== "task") return false;
-    const current = entry.current_from ? entry.current_from <= referenceDate : entry.current;
+    const current = isDoing(entry, referenceDate);
     if (mode === "doing") return current;
     if (mode === "later") return entry.live && !current;
     return !entry.live;
@@ -346,7 +350,6 @@ function renderProjects() {
     ${progressDetail(selected)}
   </article>` : "";
   return {
-    label: "推进",
     count: progress.length,
     body: projects.length ? `<div class="project-layout"><nav class="project-directory" data-scroll="directory" aria-label="项目推进">${directory}</nav>${paper}</div>` : "",
     empty: "没有正在推进的事。",
@@ -355,9 +358,16 @@ function renderProjects() {
 
 function renderWork() {
   const board = state.board;
-  const { label, count, controls = "", body, lines, empty } = { tasks: renderTasks, requests: renderRequests, projects: renderProjects }[board](workDate());
-  const boards = segmented("board", board, [["tasks", "待办"], ["requests", "需求"], ["projects", "项目"]]);
-  const heading = viewHeading(label, count, controls ? `${boards}<span class="heading-divider"></span>${controls}` : boards);
+  const referenceDate = workDate();
+  const { label, count, controls = "", body, lines, empty } = { tasks: renderTasks, requests: renderRequests, projects: renderProjects }[board](referenceDate);
+  // 数量写在一级按钮上：在办的待办、推进中的需求、项目推进项；右上角不再重复。
+  const { entries, requests, progress } = state.snapshot;
+  const boards = segmented("board", board, [
+    ["tasks", "待办", entries.filter((entry) => entry.kind === "task" && isDoing(entry, referenceDate)).length],
+    ["requests", "需求", requests.filter((request) => request.state === "推进中").length],
+    ["projects", "项目", progress.length],
+  ]);
+  const heading = viewHeading("", 0, controls ? `${boards}<span class="heading-divider"></span>${controls}` : boards);
   if (board === "projects" && body) show(heading + body);
   else if (!count) show(heading + emptyState(empty));
   else show(heading + (lines ? listPanel(`${board}/${label}`, lines) : viewBody(`${board}/${label}`, `<div class="work-list">${body}</div>`)));

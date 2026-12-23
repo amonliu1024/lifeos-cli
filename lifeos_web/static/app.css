@@ -244,6 +244,8 @@ h1, h2, h3, p { margin-top: 0; }
   line-height: var(--line-meta);
 }
 
+.segment-count { margin-left: var(--space-1); color: var(--muted); font-weight: var(--weight-body); }
+
 .segmented button.is-active {
   color: var(--ink);
   background: var(--surface);
