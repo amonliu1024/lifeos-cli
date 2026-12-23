@@ -464,8 +464,8 @@ h1, h2, h3, p { margin-top: 0; }
   border: 1px solid var(--hairline);
   border-radius: 12px;
 }
-.project-directory { display: grid; align-content: start; gap: var(--space-5); padding: var(--space-4) var(--space-2); }
-.directory-group { display: grid; font: var(--text-meta)/var(--line-meta) var(--font-ui); }
+.project-directory { display: grid; align-content: start; gap: var(--space-6); padding: var(--space-4) var(--space-2); }
+.directory-group { display: grid; row-gap: var(--space-1); font: var(--text-meta)/var(--line-meta) var(--font-ui); }
 .directory-project {
   display: flex;
   align-items: center;
