@@ -244,6 +244,9 @@ h1, h2, h3, p { margin-top: 0; }
   font: var(--text-meta)/var(--line-meta) var(--font-ui);
 }
 
+.work-head-icon { display: flex; flex: 0 0 auto; color: var(--faint); }
+.work-head-icon svg { width: var(--icon-inline); height: var(--icon-inline); fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+
 .work-title {
   flex: 0 1 auto;
   min-width: 0;
@@ -299,7 +302,7 @@ h1, h2, h3, p { margin-top: 0; }
   align-items: center;
 }
 
-/* 每一笔：记号 | 正文 | 右侧信息。右侧与正文第一行共用一条中线；纯白卡片承接待办，行间以极淡细线分隔。 */
+/* 每一笔：记号 | 正文 | 右侧信息。右侧与正文第一行共用一条中线；纯白卡片承接内容，行间以极淡细线分隔。 */
 .entry-lines {
   display: grid;
   padding: var(--space-1) var(--space-4);
@@ -424,27 +427,55 @@ h1, h2, h3, p { margin-top: 0; }
   white-space: nowrap;
 }
 .tag-mark + .tag-mark, .tag-mark + .owner-mark { margin-left: var(--space-1); }
-.entry-sub.is-warning, .project-warning { color: var(--amber); }
+.entry-sub.is-warning { color: var(--amber); }
 
-/* 项目：主行是项目，展开后子行缩进一格。 */
-.project-group + .project-group { border-top: 1px solid var(--hairline); }
-.project-row {
+/* 项目：左边目录列全所有推进项，小一号不与正文抢；右边白纸读选中的那一件。 */
+.project-layout {
   display: grid;
-  width: 100%;
-  grid-template-columns: var(--icon-inline) max-content minmax(0, 1fr) auto;
+  grid-template-columns: minmax(240px, 28%) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-6);
+}
+.project-directory, .project-paper {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+}
+.project-directory { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-2); }
+.directory-group { display: grid; font: var(--text-meta)/var(--line-meta) var(--font-ui); }
+.directory-project {
+  display: flex;
   align-items: center;
-  column-gap: var(--space-2);
-  padding: var(--space-3) 0;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  color: var(--muted);
+  font: inherit;
+}
+.directory-item {
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-8);
   border: 0;
+  border-radius: 6px;
   background: transparent;
   font: inherit;
   text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
 }
-button.project-row { cursor: pointer; }
-.project-row:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 6px; }
-.project-count, .project-warning { font: var(--text-meta)/var(--line-meta) var(--font-ui); }
-.project-count { grid-column: 4; color: var(--faint); }
-.entry-line.is-child { width: calc(100% - var(--space-6)); margin-left: var(--space-6); }
+.directory-item:hover { background: rgba(31, 29, 38, .035); }
+.directory-item:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.directory-warning { display: block; color: var(--amber); }
+.directory-project + .directory-warning { padding: 0 var(--space-2) var(--space-1) var(--space-8); }
+.project-paper {
+  position: sticky;
+  top: calc(var(--topbar-height) + var(--space-4));
+  padding: var(--space-6) var(--space-8) 0;
+}
+.project-paper h2 { margin: 0; font-size: var(--text-section); line-height: var(--line-section); overflow-wrap: anywhere; }
+.project-paper header p { margin: var(--space-1) 0 0; color: var(--muted); font: var(--text-meta)/var(--line-meta) var(--font-ui); }
+@media (min-width: 761px) {
+  .directory-item.is-active { background: var(--fill); font-weight: var(--weight-control); }
+}
 
 .entry-line.is-waiting .bullet { color: var(--faint); }
 .entry-line.is-waiting .entry-text { color: var(--muted); }
@@ -452,13 +483,7 @@ button.project-row { cursor: pointer; }
 .entry-line.is-dropped .bullet { color: var(--faint); }
 .entry-line.is-dropped .entry-text { --strike: var(--hand-strike-muted); color: var(--faint); font-weight: var(--weight-body); }
 
-/* 随记与洞见：不套卡片，直接落在象牙白纸面上，行间以细线分隔。 */
-.entry-sheet {
-  display: grid;
-  padding: 0 var(--space-2);
-  background: var(--paper);
-  border-top: 1px solid var(--hairline);
-}
+/* 随记与洞见：同一张白卡，背景说明完整显示，行距比待办宽一档。 */
 .entry-sheet .entry-line { padding: var(--space-4) 0; }
 .entry-sheet .bullet, .entry-sheet .entry-aside { height: auto; min-height: var(--line-body); }
 .entry-sheet .entry-sub { margin-top: var(--space-1); color: var(--muted); white-space: normal; }
@@ -949,7 +974,9 @@ button.project-row { cursor: pointer; }
   .work-list .entry-line { grid-template-columns: var(--icon-inline) minmax(0, 1fr) auto; }
   .work-list .entry-line > .entry-aside { grid-column: auto; min-height: var(--line-body); padding-top: 0; }
   .entry-lines { padding: var(--space-1) var(--space-3); }
-  .entry-sheet { padding: 0 var(--space-1); }
+  .project-layout { grid-template-columns: minmax(0, 1fr); }
+  .project-paper { display: none; }
+  .directory-item { padding-block: var(--space-2); }
   .daily-layout { display: block; }
   .calendar-panel { position: static; width: 100%; margin-bottom: var(--space-3); }
   .report-paper { padding: var(--space-6) var(--space-5) var(--space-8); }
