@@ -82,12 +82,18 @@
 html[data-fonts="ready"] { --font-ui: "LXGW WenKai", var(--font-system); }
 html[data-fonts="loading"] body { visibility: hidden; }
 html[data-fonts="loading"] .skeleton-screen { visibility: visible; }
-html { background: var(--paper); scrollbar-width: none; }
-html::-webkit-scrollbar, .drawer-body::-webkit-scrollbar { display: none; width: 0; height: 0; }
+html { background: var(--paper); }
+[data-scroll] { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+[data-scroll]::-webkit-scrollbar, .drawer-body::-webkit-scrollbar { display: none; width: 0; height: 0; }
 
+/* 页面本身不滚：顶栏和筛选行固定，剩下的高度交给内容区。 */
 body {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
   margin: 0;
   min-width: 320px;
+  overflow: hidden;
   color: var(--ink);
   background: var(--paper);
   font-family: var(--font-ui);
@@ -98,17 +104,13 @@ body {
   line-height: var(--line-body);
   -webkit-font-smoothing: antialiased;
 }
-body.drawer-open { overflow: hidden; }
-body:has(.company-time-drawer[open]) { overflow: hidden; }
 
 button, a { font: inherit; }
 button { color: inherit; }
 
 .topbar {
-  position: sticky;
-  z-index: 20;
-  top: 0;
   display: grid;
+  flex: 0 0 auto;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   height: var(--topbar-height);
@@ -170,14 +172,39 @@ button { color: inherit; }
 }
 
 .workspace {
-  width: calc(100% - 2 * var(--workspace-gutter));
-  min-height: calc(100vh - var(--topbar-height));
-  margin: 0 auto;
-  padding: var(--space-4) 0 var(--space-12);
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding-top: var(--space-4);
+}
+.workspace > * { margin-inline: var(--workspace-gutter); }
+/* 滚动区占满整个宽度，鼠标停在两侧空白处也能滚。 */
+.view-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-inline: 0;
+  padding: 0 var(--workspace-gutter) var(--space-6);
+}
+.list-panel {
+  flex: 1 1 auto;
+  align-content: start;
+  min-height: 0;
+  margin-bottom: var(--space-6);
+}
+/* 左右两栏：占满剩余高度，各自滚动。 */
+.project-layout, .daily-layout {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--space-6);
+  min-height: 0;
+  margin-bottom: var(--space-6);
 }
 
 .view-heading {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: var(--space-4);
   min-height: var(--space-10);
@@ -297,7 +324,7 @@ h1, h2, h3, p { margin-top: 0; }
   letter-spacing: .02em;
 }
 
-.report-meta, .calendar-head, .daily-layout {
+.report-meta, .calendar-head {
   display: flex;
   align-items: center;
 }
@@ -430,18 +457,13 @@ h1, h2, h3, p { margin-top: 0; }
 .entry-sub.is-warning { color: var(--amber); }
 
 /* 项目：左边目录列全所有推进项，小一号不与正文抢；右边白纸读选中的那一件。 */
-.project-layout {
-  display: grid;
-  grid-template-columns: minmax(240px, 28%) minmax(0, 1fr);
-  align-items: start;
-  gap: var(--space-6);
-}
+.project-layout { grid-template-columns: minmax(240px, 28%) minmax(0, 1fr); }
 .project-directory, .project-paper {
   background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: 12px;
 }
-.project-directory { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-2); }
+.project-directory { display: grid; align-content: start; gap: var(--space-3); padding: var(--space-3) var(--space-2); }
 .directory-group { display: grid; font: var(--text-meta)/var(--line-meta) var(--font-ui); }
 .directory-project {
   display: flex;
@@ -467,8 +489,6 @@ h1, h2, h3, p { margin-top: 0; }
 .directory-warning { display: block; color: var(--amber); }
 .directory-project + .directory-warning { padding: 0 var(--space-2) var(--space-1) var(--space-8); }
 .project-paper {
-  position: sticky;
-  top: calc(var(--topbar-height) + var(--space-4));
   padding: var(--space-6) var(--space-8) 0;
 }
 .project-paper h2 { margin: 0; font-size: var(--text-section); line-height: var(--line-section); overflow-wrap: anywhere; }
@@ -488,15 +508,10 @@ h1, h2, h3, p { margin-top: 0; }
 .entry-sheet .bullet, .entry-sheet .entry-aside { height: auto; min-height: var(--line-body); }
 .entry-sheet .entry-sub { margin-top: var(--space-1); color: var(--muted); white-space: normal; }
 
-.daily-layout {
-  align-items: flex-start;
-  gap: var(--space-6);
-}
+.daily-layout { grid-template-columns: 260px minmax(0, 1fr); }
 
 .calendar-panel {
-  position: sticky;
-  top: calc(var(--topbar-height) + var(--space-4));
-  flex: 0 0 260px;
+  align-self: start;
   padding: var(--space-4);
   background: var(--surface);
   border: 1px solid var(--hairline);
@@ -547,9 +562,7 @@ h1, h2, h3, p { margin-top: 0; }
 }
 
 .report-paper {
-  flex: 1;
   min-width: 0;
-  min-height: 560px;
   padding: var(--space-6) clamp(var(--space-6), 5vw, var(--space-12)) var(--space-10);
   background: var(--surface);
   border: 1px solid var(--hairline);
@@ -602,7 +615,7 @@ h1, h2, h3, p { margin-top: 0; }
 
 .empty-state, .error-state {
   display: grid;
-  min-height: 48vh;
+  flex: 1 1 auto;
   place-content: center;
   color: var(--muted);
   text-align: center;
@@ -971,14 +984,15 @@ h1, h2, h3, p { margin-top: 0; }
   .work-list { gap: var(--space-4); }
   .entry-line { grid-template-columns: var(--icon-inline) minmax(0, 1fr); }
   .entry-line > .entry-aside { grid-column: 2; min-height: 0; padding-top: var(--space-1); white-space: normal; }
-  .work-list .entry-line { grid-template-columns: var(--icon-inline) minmax(0, 1fr) auto; }
-  .work-list .entry-line > .entry-aside { grid-column: auto; min-height: var(--line-body); padding-top: 0; }
+  .entry-lines:not(.entry-sheet) .entry-line { grid-template-columns: var(--icon-inline) minmax(0, 1fr) auto; }
+  .entry-lines:not(.entry-sheet) .entry-line > .entry-aside { grid-column: auto; min-height: var(--line-body); padding-top: 0; }
   .entry-lines { padding: var(--space-1) var(--space-3); }
   .project-layout { grid-template-columns: minmax(0, 1fr); }
   .project-paper { display: none; }
   .directory-item { padding-block: var(--space-2); }
-  .daily-layout { display: block; }
-  .calendar-panel { position: static; width: 100%; margin-bottom: var(--space-3); }
+  .daily-layout { display: block; margin-bottom: 0; padding-bottom: var(--space-6); }
+  .calendar-panel { margin-bottom: var(--space-3); }
+  .report-paper { overflow: visible; }
   .report-paper { padding: var(--space-6) var(--space-5) var(--space-8); }
   .report-header { align-items: center; }
   .drawer-head { padding: var(--space-6); }

@@ -19,7 +19,7 @@ const state = {
   workMode: "doing",
   requestMode: "推进中",
   foldedRequests: new Set(),
-  progressId: null,
+  progress: null,
   expanded: new Set(),
   expandedFor: null,
   noteMode: "open",
@@ -34,6 +34,7 @@ let focusBeforeDrawer = null;
 let reportRequest = 0;
 let snapshotRequest = null;
 let lastSnapshotAt = 0;
+let lastSnapshotKey = "";
 let pendingSnapshotRender = false;
 
 const TABS = ["work", "notes", "insights", "daily"];
@@ -93,6 +94,30 @@ function setTab(tab) {
   window.location.hash = tab;
   closeDrawer();
   render();
+}
+
+function dataSelector(element) {
+  return [...element.attributes].filter(({ name }) => name.startsWith("data-"))
+    .map(({ name, value }) => `[${name}="${CSS.escape(value)}"]`).join("");
+}
+
+// 顶栏和筛选行固定，内容在带 data-scroll 的区域里滚。重画时同一份内容停在原处、焦点不丢，换了内容就从头看。
+function show(html) {
+  const focused = app.contains(document.activeElement) ? dataSelector(document.activeElement) : "";
+  const offsets = new Map([...app.querySelectorAll("[data-scroll]")].map((area) => [area.dataset.scroll, area.scrollTop]));
+  app.innerHTML = html;
+  app.querySelectorAll("[data-scroll]").forEach((area) => { area.scrollTop = offsets.get(area.dataset.scroll) ?? 0; });
+  if (focused) app.querySelector(focused)?.focus({ preventScroll: true });
+}
+
+// 分组卡片整列一起滚。
+function viewBody(key, body) {
+  return `<section class="view-body" data-scroll="${esc(key)}">${body}</section>`;
+}
+
+// 单张清单：白卡占满剩余高度，行在卡片里滚。
+function listPanel(key, lines, className = "") {
+  return `<section class="entry-lines list-panel ${className}" data-scroll="${esc(key)}">${lines.join("")}</section>`;
 }
 
 function viewHeading(label, count, controls = "") {
@@ -271,7 +296,8 @@ function renderTasks(referenceDate) {
     label: { doing: "在办", later: "以后", closed: "已结束" }[mode],
     count: visible.length,
     controls: segmented("work", mode, [["doing", "在办"], ["later", "以后"], ["closed", "已结束"]]),
-    body: mode === "closed" ? closedCards(visible).join("") : sheet(taskLines(visible, referenceDate).join("")),
+    body: mode === "closed" ? closedCards(visible).join("") : "",
+    lines: mode === "closed" ? null : taskLines(visible, referenceDate),
     empty: { doing: "现在没有在办的待办。", later: "没有留到以后的待办。", closed: "还没有结束的待办。" }[mode],
   };
 }
@@ -305,30 +331,36 @@ function renderProjects() {
   const { projects, progress } = state.snapshot;
   const groups = groupBy(progress, (item) => item.project.key);
   const ordered = projects.flatMap(({ key }) => groups.get(key) || []);
-  const selected = ordered.find(({ id }) => id === state.progressId) || ordered[0];
+  // 推进项的 ID 按顺序编，资料里增删条目后会错位，所以先按项目和标题认回正在读的那一件。
+  const picked = state.progress;
+  const selected = ordered.find((item) => item.project.key === picked?.project.key && item.text === picked.text)
+    || ordered.find(({ id }) => id === picked?.id) || ordered[0];
+  state.progress = selected;
   const warningLine = (warning) => (warning ? `<span class="directory-warning">${esc(warning)}</span>` : "");
   const directory = projects.map(({ key, name, warning }) => `<section class="directory-group">
     <h2 class="directory-project"><span class="work-head-icon">${svg(ICONS.folder)}</span>${esc(name)}</h2>${warningLine(warning)}
     ${(groups.get(key) || []).map((item) => `<button class="directory-item${item === selected ? " is-active" : ""}" data-open-id="${esc(item.id)}">${esc(item.text)}${warningLine(item.warning)}</button>`).join("")}
   </section>`).join("");
-  const paper = selected ? `<article class="project-paper">
+  const paper = selected ? `<article class="project-paper" data-scroll="progress/${esc(selected.project.key)}/${esc(selected.text)}" tabindex="0" aria-label="推进详情">
     <header><h2>${esc(selected.text)}</h2><p>${esc(selected.project.name)}</p></header>
     ${progressDetail(selected)}
   </article>` : "";
   return {
     label: "推进",
     count: progress.length,
-    body: projects.length ? `<div class="project-layout"><nav class="project-directory" aria-label="项目推进">${directory}</nav>${paper}</div>` : "",
+    body: projects.length ? `<div class="project-layout"><nav class="project-directory" data-scroll="directory" aria-label="项目推进">${directory}</nav>${paper}</div>` : "",
     empty: "没有正在推进的事。",
   };
 }
 
 function renderWork() {
   const board = state.board;
-  const { label, count, controls = "", body, empty } = { tasks: renderTasks, requests: renderRequests, projects: renderProjects }[board](workDate());
+  const { label, count, controls = "", body, lines, empty } = { tasks: renderTasks, requests: renderRequests, projects: renderProjects }[board](workDate());
   const boards = segmented("board", board, [["tasks", "待办"], ["requests", "需求"], ["projects", "项目"]]);
-  app.innerHTML = `${viewHeading(label, count, controls ? `${boards}<span class="heading-divider"></span>${controls}` : boards)}
-    ${count || (board === "projects" && body) ? `<section class="work-list">${body}</section>` : emptyState(empty)}`;
+  const heading = viewHeading(label, count, controls ? `${boards}<span class="heading-divider"></span>${controls}` : boards);
+  if (board === "projects" && body) show(heading + body);
+  else if (!count) show(heading + emptyState(empty));
+  else show(heading + (lines ? listPanel(`${board}/${label}`, lines) : viewBody(`${board}/${label}`, `<div class="work-list">${body}</div>`)));
 }
 
 function reportMap() {
@@ -537,16 +569,16 @@ function markdown(value) {
 function renderDaily() {
   const reports = state.snapshot.reports;
   if (!reports.length) {
-    app.innerHTML = `${viewHeading("日报", 0)}${emptyState("还没有可展示的日报。")}`;
+    show(`${viewHeading("日报", 0)}${emptyState("还没有可展示的日报。")}`);
     return;
   }
   const report = state.report;
-  const paper = report ? `<article class="report-paper">
+  const paper = report ? `<article class="report-paper" data-scroll="report/${esc(report.day)}" tabindex="0" aria-label="日报正文">
     <header class="report-header"><div><h2 class="report-date">${esc(report.day)}</h2><div class="report-meta">${status(report.status)}</div></div>${state.snapshot?.published ? "" : '<button class="open-source" data-action="open-report">打开原文 ↗</button>'}</header>
     <div class="report-body">${markdown(report.body)}</div>
   </article>` : `<article class="report-paper report-skeleton" aria-label="正在读取日报"><span class="skeleton skeleton-report-date"></span><span class="skeleton skeleton-report-line"></span><span class="skeleton skeleton-report-line is-short"></span><span class="skeleton skeleton-report-line"></span></article>`;
-  app.innerHTML = `${viewHeading("日报", reports.length)}
-    <section class="daily-layout">${calendarMarkup()}${paper}</section>`;
+  show(`${viewHeading("日报", reports.length)}
+    <section class="daily-layout" data-scroll="daily">${calendarMarkup()}${paper}</section>`);
 }
 
 function closedNote(entry) {
@@ -570,16 +602,16 @@ function renderNotes() {
     aside: projectDay(entry.project, open ? entry.logged_on : entry.updated_at),
     sub: open ? entry.context || "" : closedNote(entry),
   }));
-  app.innerHTML = `${viewHeading(open ? "开着" : "已了结", items.length, segmented("notes", state.noteMode, [["open", "开着"], ["closed", "已了结"]]))}
-    ${items.length ? `<section class="entry-lines entry-sheet">${lines.join("")}</section>` : emptyState(open ? "没有还开着的随记和疑问。" : "还没有了结的随记和疑问。")}`;
+  show(`${viewHeading(open ? "开着" : "已了结", items.length, segmented("notes", state.noteMode, [["open", "开着"], ["closed", "已了结"]]))}
+    ${items.length ? listPanel(`notes/${state.noteMode}`, lines, "entry-sheet") : emptyState(open ? "没有还开着的随记和疑问。" : "还没有了结的随记和疑问。")}`);
 }
 
 function renderInsights() {
   const active = state.insightMode === "active";
   const items = state.snapshot.entries.filter((entry) => entry.kind === "insight" && ((entry.status === "open") === active));
   const lines = items.map((entry) => entryLine(entry, { sub: active ? entry.context || "" : closedNote(entry) }));
-  app.innerHTML = `${viewHeading(active ? "留着" : "退役", items.length, segmented("insights", state.insightMode, [["active", "留着的"], ["history", "退役的"]]))}
-    ${items.length ? `<section class="entry-lines entry-sheet">${lines.join("")}</section>` : emptyState(active ? "还没有留下的洞见。" : "没有退役的洞见。")}`;
+  show(`${viewHeading(active ? "留着" : "退役", items.length, segmented("insights", state.insightMode, [["active", "留着的"], ["history", "退役的"]]))}
+    ${items.length ? listPanel(`insights/${state.insightMode}`, lines, "entry-sheet") : emptyState(active ? "还没有留下的洞见。" : "没有退役的洞见。")}`);
 }
 
 function render() {
@@ -715,7 +747,6 @@ function openDetail(id) {
   drawer.classList.add("is-open");
   drawerScrim.classList.add("is-open");
   drawer.setAttribute("aria-hidden", "false");
-  document.body.classList.add("drawer-open");
   drawer.querySelector(".drawer-close").focus();
 }
 
@@ -728,7 +759,6 @@ function closeDrawer() {
   drawer.setAttribute("inert", "");
   document.querySelector(".topbar").removeAttribute("inert");
   app.removeAttribute("inert");
-  document.body.classList.remove("drawer-open");
   if (pendingSnapshotRender && state.snapshot) {
     pendingSnapshotRender = false;
     render();
@@ -744,14 +774,16 @@ function closeDrawer() {
 async function loadReport(day, { skeleton = true } = {}) {
   const requestId = ++reportRequest;
   state.reportDay = day;
-  state.calendarMonth = monthKey(day);
-  if (skeleton) state.report = null;
-  if (state.tab === "daily") renderDaily();
+  if (skeleton) {
+    state.calendarMonth = monthKey(day);
+    state.report = null;
+    if (state.tab === "daily") renderDaily();
+  }
   try {
     const response = await fetch(`api/reports/${encodeURIComponent(day)}`, { cache: "no-store" });
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error || "日报读取失败");
-    if (requestId !== reportRequest) return;
+    if (requestId !== reportRequest || JSON.stringify(payload) === JSON.stringify(state.report)) return;
     state.report = payload;
     if (state.tab === "daily") renderDaily();
   } catch (error) {
@@ -801,8 +833,7 @@ document.addEventListener("click", (event) => {
     const key = fold.dataset.fold;
     const keys = { tasks: state.expanded, requests: state.foldedRequests }[state.board];
     if (!keys.delete(key)) keys.add(key);
-    render();
-    app.querySelector(`[data-fold="${CSS.escape(key)}"]`)?.focus({ preventScroll: true }); return;
+    render(); return;
   }
   const progressToggle = event.target.closest("[data-progress-toggle]");
   if (progressToggle) {
@@ -817,9 +848,8 @@ document.addEventListener("click", (event) => {
     const id = open.dataset.openId;
     // 窄屏只有目录，和其他列表一样打开抽屉；宽屏在右边直接换内容。
     if (open.matches(".directory-item") && !narrowScreen.matches) {
-      state.progressId = id;
+      state.progress = findRecord(id);
       render();
-      app.querySelector(`[data-open-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
     } else openDetail(id);
     return;
   }
@@ -847,13 +877,21 @@ async function refreshSnapshot({ initial = false } = {}) {
   if (snapshotRequest) return snapshotRequest;
   snapshotRequest = (async () => {
     const response = await fetch("api/snapshot", { cache: "no-store" });
-    const payload = await response.json();
+    const body = await response.text();
+    const payload = JSON.parse(body);
     if (!response.ok) throw new Error(payload.error || "本地账本读取失败");
+    lastSnapshotAt = Date.now();
+    // 内容没变就不碰页面；日期单独算进去，跨天后截止提示要更新。
+    const snapshotKey = `${companyTimeToday()}\n${body}`;
+    if (snapshotKey === lastSnapshotKey) {
+      if (state.tab === "daily" && state.reportDay && !drawer.classList.contains("is-open")) loadReport(state.reportDay, { skeleton: false });
+      return;
+    }
+    lastSnapshotKey = snapshotKey;
     const initializing = initial || !state.snapshot;
     state.snapshot = payload;
     companyTimeTrigger.disabled = false;
     if (companyTimeDrawer.open) renderCompanyTime();
-    lastSnapshotAt = Date.now();
     if (initializing) {
       const hash = window.location.hash.slice(1);
       if (TABS.includes(hash)) state.tab = hash;
